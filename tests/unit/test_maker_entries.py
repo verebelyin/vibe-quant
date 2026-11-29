@@ -416,7 +416,6 @@ _MARKET_EXIT = """\
             time_in_force=TimeInForce.IOC,
             reduce_only=True,
         )
-        self._send_command(self.submit_order, order)
 """
 
 

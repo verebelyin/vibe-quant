@@ -38,26 +38,26 @@ if TYPE_CHECKING:
     from vibe_quant.dsl.schema import StrategyDSL
     from vibe_quant.metrics import PerformanceMetrics
 
-# Baseline since the 2026-11-03 costed-sizing break (vibe-quant-q3eq5.2: strategies size and
-# margin-check on NT balance minus modeled funding + slippage); was 0.7974716442710239/67.
+# Baseline since the 2026-11-29 BNB fee default break (vibe-quant-ugazp: VIP0 fees x0.9);
+# was 0.8004025908124951/67 (2026-11-03 costed sizing).
 # A re-pin is logged in docs/claude/discovery.md#comparability-breaks.
-EXPECTED_SHARPE = 0.8004025908124951
+EXPECTED_SHARPE = 0.815123882673061
 EXPECTED_TRADES = 67
-EXPECTED_TOTAL_RETURN = 0.16033190373604106
-EXPECTED_PROFIT_FACTOR = 1.6395342752619133
-EXPECTED_MAX_DRAWDOWN = 0.05714008057338487
+EXPECTED_TOTAL_RETURN = 0.16337707005604096
+EXPECTED_PROFIT_FACTOR = 1.6582975607064285
+EXPECTED_MAX_DRAWDOWN = 0.05672932085128226
 
-# Two-symbol validation baseline (--validation-multi). Re-pinned 2026-11-03 (declared break,
-# vibe-quant-q3eq5.2: costed sizing + causal slippage stats from primary bars before each fill).
+# Two-symbol validation baseline (--validation-multi). Re-pinned 2026-11-29 (declared break,
+# vibe-quant-ugazp BNB fee default; fixture now migrated before its run row is inserted).
 VALIDATION_SYMBOLS = ["BTCUSDT", "ETHUSDT"]
 VALIDATION_START = "2024-01-01"
 VALIDATION_END = "2026-03-17"
 EXPECTED_VALIDATION_MULTI = {
-    "sharpe": 0.4936201617334757,
+    "sharpe": 0.5332665863742938,
     "trades": 164,
-    "return": 0.13541173651121502,
-    "profit_factor": 1.1979894870367567,
-    "max_drawdown": 0.11605034195383758,
+    "return": 0.148667750995837,
+    "profit_factor": 1.2186832891981836,
+    "max_drawdown": 0.1142451375157913,
 }
 
 # Data paths are resolved from this script's repo root so the proof runs from any cwd.

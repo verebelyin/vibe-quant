@@ -1,7 +1,9 @@
-# Comparability breaks, 2026-10-19 and older
+# Comparability breaks, 2026-11-03 and older
 
 Moved from [`discovery.md`](discovery.md#comparability-breaks) (word budget); same rule: results from before each date are NOT comparable with results after it.
 
+- **2026-11-03 costed sizing** (q3eq5.1/.2): backtests size on the costed balance; validation slippage from bars before each fill. 239 screening `0.7974716442710239` -> `0.8004025908124951`, validation `0.780452281957465` -> `0.7847999777719458`, BTC+ETH `0.4956474374166028` -> `0.4936201617334757`.
+- **2026-10-27 funding exit per coin interval, ledger order** (vibe-quant-nxmxd.3): screening/discovery, mode off and on, fund a boundary SL/TP exit to its 1m instant whenever the execution bar is longer than the coin's funding interval (8h if unarchived); a refined coin lacking 1m LAST fails closed (`MissingExitBars`). SOLUSDT 239@4h 2022-06..2023-01 funding `-0.7586179717327` -> `0.008269317554700006`, Sharpe `-0.5764731164989252` -> `-0.5938515057405221`, PF `0.6901515415594952`. BTC 4h/1d unchanged. Screening open-mark/PF sums follow validation's order.
 - **2026-10-19 DSR q95 critical value** (vibe-quant-rf0y7): DSR passes iff the legacy PSR statistic >= the run's MC spread (`q95-mean` of the correlated max) instead of 1.6449; null FPR <= 0.0200 (G2); earlier champion counts stricter; `--dsr-rule emax` reproduces old runs.
 - **2026-10-19 explicit pool restricts MA genes** (vibe-quant-nn7i7): explicit `--indicator-pool` without KAMA/VIDYA/FRAMA draws no MA genes; `None` unchanged.
 - **2026-10-18 direction=both own short genes** (vibe-quant-inydc): both genomes get their own short genes (before, short copied long and never fired). Long/short-constrained runs bit-identical; stored both champions replay long-only.

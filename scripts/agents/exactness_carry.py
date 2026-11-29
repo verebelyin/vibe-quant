@@ -74,14 +74,15 @@ EXPECTED_DECISIONS = 225
 # Headline numbers of the engine run, recorded verbatim from the first passing
 # run (2026-10-15; MEASURED runtime 4.76 s real, and engine == reference with 0
 # mismatches over 413 fills, 9,487 payments, 1,580 daily and 225 weekly returns).
+# Re-pinned 2026-11-29 (BNB fee default break, vibe-quant-ugazp; 0 mismatches over 415 fills).
 RECORDED: dict[str, object] = {
-    "weekly_sharpe": 0.74651476705443,
-    "total_return": 1.2884394452088221,
-    "max_drawdown_daily": 0.3171670714370357,
-    "n_fills": 413,
+    "weekly_sharpe": 0.7525331004578113,
+    "total_return": 1.307260018961283,
+    "max_drawdown_daily": 0.315186885280183,
+    "n_fills": 415,
     "n_decisions": EXPECTED_DECISIONS,
-    "funding_paid_total": -5670.5484016181945,
-    "fees_total": 1743.22191953,
+    "funding_paid_total": -5694.848375602827,
+    "fees_total": 1577.28104599,
     "funding_fallback_settlements": 0,
 }
 
@@ -108,18 +109,19 @@ EXPECTED_TREND_DECISIONS = 1580
 # Headline numbers of the trend engine run, recorded verbatim from the first passing
 # run (2026-11-23, T6; MEASURED 15.82 s real, engine == reference with 0 mismatches
 # over 4,547 fills, 19,034 payments and 1,580 daily returns; prefix to 2025-06-01 equal).
+# Re-pinned 2026-11-29 (BNB fee default break, vibe-quant-ugazp; compare_runs [] and prefix []).
 TREND_RECORDED: dict[str, object] = {
-    "daily_sharpe_365": 0.7445681367535776,
-    "total_return": 1.545948380014671,
-    "max_drawdown_daily": 0.3916003681109057,
-    "n_fills": 4547,
+    "daily_sharpe_365": 0.7580395013017812,
+    "total_return": 1.604971844066629,
+    "max_drawdown_daily": 0.3890328030020941,
+    "n_fills": 4543,
     "n_decisions": EXPECTED_TREND_DECISIONS,
-    "fees_total": 34570.4587464,
-    "funding_paid_total": 17507.981677670963,
-    "spread_total": 3457.045874462,
+    "fees_total": 31524.26047415,
+    "funding_paid_total": 17665.68062137862,
+    "spread_total": 3502.6956078085,
     "funding_fallback_settlements": 3,
-    "band_skips": 2330,
-    "days_gross_above_cap": 245,
+    "band_skips": 2339,
+    "days_gross_above_cap": 241,
 }
 
 # Proof (b)'s threshold, USDT/day. Likely removes BNB (median daily quote volume
