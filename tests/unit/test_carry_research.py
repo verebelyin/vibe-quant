@@ -25,7 +25,7 @@ import math
 import sqlite3
 import statistics
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -1196,13 +1196,14 @@ def _trend_inputs(
     start: str = "2024-03-01",
     end: str = "2024-03-20",
     name: str = "trend.db",
+    spread: float = 0.0001,
 ) -> CarryInputs:
     """A 1h trend run on a tmp archive: BTC a 500-hour sawtooth (its signal and the
     BTC regime change sign), ETH climbing; 8h funding throughout."""
     from tests.unit.test_carry_bars import hourly, ms, use_snapshot, write_archive
     from vibe_quant.portfolio.ticks import load_carry_inputs
 
-    first, last = ms("2023-09-01T00:00:00"), ms("2024-03-25T00:00:00")
+    first, last = ms("2023-09-01T00:00:00"), ms(end) + 5 * 86_400_000
     archive = tmp_path / name
     if not archive.exists():
         write_archive(
@@ -1223,10 +1224,63 @@ def _trend_inputs(
         trend_filter=trend_filter,
         vol_target=vol_target,
         fill_granularity="1h",
-        spread=0.0001,
+        spread=spread,
     )
     clear_rate_cache()
     return load_carry_inputs(spec, tmp_path / "no-catalog", archive)
+
+
+def _lagged_trend_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    start: str,
+    end: str,
+    lag: int,
+    name: str,
+) -> CarryInputs:
+    """A ``lag``-day NC1 fixture: the trend book spans ``start..end`` and its closes are
+    the earlier load's from ``start - lag`` days (``extend_closes``, as NC1 builds it), so
+    every lagged signal is defined and the mask has no mismatches."""
+    from tests.unit.test_carry_bars import hourly, ms, use_snapshot, write_archive
+    from vibe_quant.portfolio.ticks import load_carry_inputs
+
+    start_day = datetime.fromisoformat(start).replace(tzinfo=UTC)
+    first = ms((start_day - timedelta(days=lag + 170)).date().isoformat())
+    earlier = (start_day - timedelta(days=lag)).date().isoformat()
+    last = ms(end) + 5 * 86_400_000
+    archive = tmp_path / name
+    if not archive.exists():
+        write_archive(
+            archive,
+            {"BTCUSDT": hourly(first, last, 100.0), "ETHUSDT": _climb(first, last, 50.0)},
+            dict.fromkeys(_T_PAIR, first),
+            funding_to_ms=last,
+        )
+    use_snapshot(tmp_path, monkeypatch, archive)
+
+    def load(begin: str) -> CarryInputs:
+        spec = CarrySpec.from_dates(
+            _T_PAIR,
+            begin,
+            end,
+            signal="trend",
+            schedule="daily",
+            weighting="time_series",
+            direction="long_flat",
+            trend_filter="BTCUSDT",
+            vol_target=0.4,
+            fill_granularity="1h",
+            spread=0.0001,
+        )
+        return load_carry_inputs(spec, tmp_path / "no-catalog", archive)
+
+    base, longer = load(start), load(earlier)
+    assert base.trend_closes is not None and longer.trend_closes is not None
+    clear_rate_cache()
+    return replace(
+        base, trend_closes=research.extend_closes(base.trend_closes, longer.trend_closes)
+    )
 
 
 def _family_file(path: Path, n_prior: object, arms: object) -> Path:
@@ -1250,17 +1304,18 @@ def _column(table: research.SignalTable, symbol: str) -> list[float | None]:
 def test_rotation_null() -> None:
     """R57 + C9-6 (R-c9t5-1): one u per draw; every segment of decisions with the same
     eligible set (and regime presence) shifts all its rows together by
-    ``k = 1 + floor(u (n - 1))``, so each coin stays inside its own mask, None stays
-    None and two coins keep their co-movement on the overlap."""
-    assert research.rotate(["v0", "v1", "v2", "v3", "v4"], 0.5) == ["v3", "v4", "v0", "v1", "v2"]
-    assert research.rotate(["v0", "v1", "v2", "v3", "v4"], 0.0) == ["v1", "v2", "v3", "v4", "v0"]
-    assert research.rotate(["only"], 0.99) == ["only"]
+    ``k = min_shift + floor(u (n - 2 min_shift + 1))``, so each coin stays inside its
+    own mask, None stays None and two coins keep their co-movement on the overlap.
+    ``min_shift=1`` here (a 100-decision fixture cannot rotate at the 161 default)."""
+    assert research.rotate(["v0", "v1", "v2", "v3", "v4"], 0.5, 1) == ["v3", "v4", "v0", "v1", "v2"]
+    assert research.rotate(["v0", "v1", "v2", "v3", "v4"], 0.0, 1) == ["v1", "v2", "v3", "v4", "v0"]
+    assert research.rotate(["only"], 0.99, 1) == ["only"]
 
     # a coin eligible only at decisions 50..99 rotates within its own 50
     late = [None] * 50 + [float(i) for i in range(50, 100)]
     early = [float(-i) for i in range(100)]
     table = _table([{"A": a, "B": b} for a, b in zip(early, late, strict=True)])
-    rotated, degenerate = research.rotate_table(table, 0.5)
+    rotated, degenerate = research.rotate_table(table, 0.5, min_shift=1)
     b_path = _column(rotated, "B")
     assert b_path[:50] == [None] * 50
     assert b_path[50:] == late[50 + 25 :] + late[50 : 50 + 25]  # k = 1 + floor(0.5 * 49) = 25
@@ -1269,13 +1324,13 @@ def test_rotation_null() -> None:
 
     # two identical paths and masks rotate identically
     same = _table([{"A": float(i % 4), "B": float(i % 4)} for i in range(9)])
-    twin, _ = research.rotate_table(same, 0.37)
+    twin, _ = research.rotate_table(same, 0.37, min_shift=1)
     assert _column(twin, "A") == _column(twin, "B")
     assert _column(twin, "A") != _column(same, "A")
 
     # a one-decision segment is the identity and is counted
     lone = _table([{"A": 1.0, "B": None}, {"A": 0.5, "B": 0.2}, {"A": 0.1, "B": 0.3}])
-    lone_rotated, lone_degenerate = research.rotate_table(lone, 0.9)
+    lone_rotated, lone_degenerate = research.rotate_table(lone, 0.9, min_shift=1)
     assert lone_rotated.signals[0] == {"A": 1.0, "B": None}
     assert lone_degenerate == 1
 
@@ -1294,7 +1349,7 @@ def test_rotation_keeps_staggered_listing_co_movement() -> None:
 
     assert agreement(first, listed_late) == (4, 2)
     for u in (0.3, 0.5):
-        rotated, _ = research.rotate_table(table, u)
+        rotated, _ = research.rotate_table(table, u, min_shift=1)
         a, b = _column(rotated, "A"), _column(rotated, "B")
         assert agreement(a, b) == (4, 2)
         assert [value is None for value in b] == [value is None for value in listed_late]
@@ -1304,10 +1359,106 @@ def test_rotation_keeps_staggered_listing_co_movement() -> None:
 def test_rotation_moves_the_regime_with_its_segment() -> None:
     """C9-6: the filter regime is one more column of the segment (None stays None)."""
     table = _table([{"A": float(i)} for i in range(5)], regime=[None, 0.2, -0.2, 0.6, 1.0])
-    rotated, degenerate = research.rotate_table(table, 0.5)
+    rotated, degenerate = research.rotate_table(table, 0.5, min_shift=1)
     # segments: [0] (regime None, degenerate), [1..4] (k = 1 + floor(0.5 * 3) = 2)
     assert rotated.regime == (None, 0.6, 1.0, 0.2, -0.2)
     assert _column(rotated, "A") == [0.0, 3.0, 4.0, 1.0, 2.0]
+    assert degenerate == 1
+
+
+def test_rotation_shift_stays_outside_the_signal_lookahead() -> None:
+    """R-c33-1 C2/C5: with the default shift every rotated row reads a source that is
+    itself or at least 161 decisions away, for any n in [2, 2000] and any u in [0, 1):
+    no null draw trades a trend signal that saw the next 160 days, nor a near copy of
+    its own signal."""
+    min_shift = research.ROTATION_MIN_SHIFT
+    assert min_shift == 161
+    cases = [(n, ((n * 37) % 2001) / 2001) for n in range(2, 2001)]
+    cases += [
+        (n, u) for n in (2, 321, 322, 323, 400, 1000, 2000) for u in (0.0, 1e-12, 0.5, 1 - 1e-12)
+    ]
+    for n, u in cases:
+        values = list(range(n))
+        rotated = research.rotate(values, u, min_shift)
+        assert sorted(rotated) == values  # a permutation: nothing lost or duplicated
+        if n < 2 * min_shift:
+            assert rotated == values
+            continue
+        gap = np.asarray(rotated) - np.arange(n)
+        assert np.all((gap == 0) | (np.abs(gap) >= min_shift)), (n, u)
+
+
+def test_rotation_shift_edges() -> None:
+    """R-c33-1 C2/C3: ``k = 161 + floor(u (n - 321))`` -- at the shortest rotating
+    length n = 322 k is 161 for every u; 321 is the identity; n <= 1 unchanged; u = 0
+    and just below 1 give the ends of ``[161, n - 161]``."""
+    values = list(range(322))
+    assert research.rotate(values, 0.0, 161) == values[161:] + values[:161]
+    assert research.rotate(values, 1 - 1e-12, 161) == values[161:] + values[:161]
+    longer = list(range(323))
+    assert research.rotate(longer, 0.0, 161) == longer[161:] + longer[:161]
+    assert research.rotate(longer, 0.5, 161) == longer[162:] + longer[:162]
+    assert research.rotate(longer, 0.9999, 161) == longer[162:] + longer[:162]
+    assert research.rotate(list(range(321)), 0.99, 161) == list(range(321))
+    assert research.rotate([], 0.5) == []
+    assert research.rotate(["only"], 0.5) == ["only"]
+    # the production default is the longest trend lookback + 1 day
+    assert research.rotate(list(range(400)), 0.0) == list(range(161, 400)) + list(range(161))
+    assert research.rotate(list(range(400)), 0.0, 1) == list(range(1, 400)) + [0]
+
+
+def test_rotate_table_leaves_every_short_segment_and_counts_it() -> None:
+    """R-c33-1 C4: a segment shorter than 322 decisions is the identity and counts as
+    degenerate (not only a 1-row one); a 323-row segment shifts by 161 at u = 0 and 162
+    at u = 0.5, moving the regime with it."""
+    lone = [{"A": 0.5, "B": None}]  # ({A}, no regime)
+    short = [{"A": 1.0, "B": None} for _ in range(321)]  # ({A}, regime on): no rotation
+    full = [{"A": float(i), "B": -float(i)} for i in range(323)]  # ({A, B}): rotates
+    regime = [None] + [0.5] * 321 + [float(i) for i in range(323)]
+    table = _table([*lone, *short, *full], regime=regime)
+
+    rotated, degenerate = research.rotate_table(table, 0.0)
+    assert degenerate == 2  # the 1-row and the 321-row segment
+    assert _column(rotated, "A")[:322] == [row["A"] for row in [*lone, *short]]
+    assert rotated.regime[:322] == table.regime[:322]
+    shift = 161
+    assert _column(rotated, "A")[322:] == [float((j + shift) % 323) for j in range(323)]
+    assert _column(rotated, "B")[322:] == [float(-((j + shift) % 323)) for j in range(323)]
+    assert rotated.regime[322:] == tuple(float((j + shift) % 323) for j in range(323))
+
+    later, _ = research.rotate_table(table, 0.5)
+    shift = 162
+    assert _column(later, "A")[322:] == [float((j + shift) % 323) for j in range(323)]
+
+
+def test_rotation_null_on_a_long_book_stays_outside_the_lookahead() -> None:
+    """R-c33-1 C8: on a 400-decision book the production rotate_table hands no row a
+    source within 160 decisions of itself for u = 0, 0.25, 0.5, 0.99; two unrelated
+    sizes give the literal shifted columns (at 600 a draw lands on k = n - 161); a
+    200-decision book is the identity and is counted degenerate."""
+    min_shift = research.ROTATION_MIN_SHIFT
+
+    def book(n: int) -> research.SignalTable:
+        return _table([{"A": float(i), "B": float(-i)} for i in range(n)])
+
+    long = book(400)
+    assert len(research._segments(long)) == 1
+    for u in (0.0, 0.25, 0.5, 0.99):
+        rotated, degenerate = research.rotate_table(long, u)
+        assert degenerate == 0
+        assert _column(rotated, "B") == [-value for value in _column(rotated, "A")]  # type: ignore[operator]
+        gap = np.asarray(_column(rotated, "A")) - np.arange(400)
+        assert np.all((gap == 0) | (np.abs(gap) >= min_shift)), u
+
+    first, _ = research.rotate_table(long, 0.0)
+    assert _column(first, "A") == [float((i + 161) % 400) for i in range(400)]
+    other, _ = research.rotate_table(book(600), 1 - 1e-12)  # k = n - 161 = 439
+    assert _column(other, "A") == [float((i + 439) % 600) for i in range(600)]
+
+    small = book(200)
+    unrotated, degenerate = research.rotate_table(small, 0.5)
+    assert unrotated.signals == small.signals
+    assert unrotated.regime == small.regime
     assert degenerate == 1
 
 
@@ -1318,6 +1469,207 @@ def test_rotation_null_draws_are_seeded() -> None:
     assert research.draw_fraction(0, 3) == random.Random(3).random()
     assert research.draw_fraction(7, 0) == research.draw_fraction(7, 0)
     assert research.draw_fraction(0, 1) != research.draw_fraction(0, 2)
+
+
+def _lagged_eligible_rows(days: tuple[int, ...]) -> research.SignalTable:
+    """An all-eligible table whose rows carry their own index (a rotatable fixture)."""
+    return research.SignalTable(
+        days,
+        tuple({"index": float(index)} for index in range(len(days))),
+        (None,) * len(days),
+    )
+
+
+def test_lagged_rotation_shift_clears_the_signal_days_own_lookahead() -> None:
+    """R-c33-3 C9: a lagged table's row j holds the signal of day j - lag, so the null
+    must keep that AS-OF day outside the destination's 160-day lookahead: with
+    ``min_shift = 161 + lag`` every rotated row's source s satisfies ``s == i`` or
+    ``|s - i| >= 526`` at lag 365, and hence ``|(s - lag) - i| >= 161``."""
+    lag = 365
+    min_shift = research.ROTATION_MIN_SHIFT + lag
+    assert min_shift == 526
+
+    n = 1096  # the production NC1 span (2022-06-01..2025-06-01) is 1096 decisions
+    days = tuple(_START + index * _DAY for index in range(n))
+    table = _lagged_eligible_rows(days)
+    assert [len(segment) for segment in research._segments(table)] == [n]
+
+    offsets = np.arange(n)
+    leaking: list[int] = []
+    for index in range(8):
+        u = research.draw_fraction(0, index)
+        rotated, degenerate = research.rotate_table(table, u, min_shift=min_shift)
+        assert degenerate == 0
+        source = np.asarray([int(row["index"]) for row in rotated.signals])
+        gap = source - offsets
+        assert np.all((gap == 0) | (np.abs(gap) >= min_shift)), (index, u)
+        # the invariant R-c33-3 exists for: the signal's own as-of day clears the lookahead
+        as_of = source - lag
+        assert np.all(
+            (as_of == offsets) | (np.abs(as_of - offsets) >= research.ROTATION_MIN_SHIFT)
+        ), (
+            index,
+            u,
+        )
+        # teeth: the pre-fix 161 shift leaks the destination's own future on some draws
+        leaked, _ = research.rotate_table(table, u, min_shift=research.ROTATION_MIN_SHIFT)
+        leaked_as_of = np.asarray([int(row["index"]) for row in leaked.signals]) - lag
+        if np.any(
+            (leaked_as_of != offsets)
+            & (np.abs(leaked_as_of - offsets) < research.ROTATION_MIN_SHIFT)
+        ):
+            leaking.append(index)
+    assert leaking  # a property that never failed pre-fix would be vacuous
+
+
+@pytest.mark.slow(reason="two real 731-decision lagged evaluates (365-day closes), ~5 s")
+def test_lagged_rotation_null_reports_an_untestable_short_segment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-c33-3 C9 through the production entry point: a 731-decision book rotates at lag 0
+    (>= 322) but not at lag 365 (needs 1052), so the lagged evaluate reports
+    p_value/null_percentile/p_value_pre_cost None (fail closed) and counts the segment
+    degenerate; the same book unlagged reports all three, and its own stats rotate."""
+    start, end, lag = "2023-06-01", "2025-06-01", 365
+    inputs = _lagged_trend_inputs(
+        tmp_path, monkeypatch, start=start, end=end, lag=lag, name="c9short.db"
+    )
+    family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
+    days = inputs.decisions
+    assert len(days) == 731
+    assert len(research._segments(research.signal_table(inputs, 0)[0])) == 1
+    assert len(research._segments(research.signal_table(inputs, lag)[0])) == 1
+
+    lagged = research.evaluate(
+        inputs,
+        draws=2,
+        seed=0,
+        trials_path=tmp_path / "t.jsonl",
+        family=family,
+        signal_lag_days=lag,
+    )
+    assert (lagged["p_value"], lagged["null_percentile"], lagged["p_value_pre_cost"]) == (
+        None,
+        None,
+        None,
+    )
+    assert lagged["degenerate_segments"] == 1
+    assert lagged["signal_lag_days"] == lag
+
+    unlagged = research.evaluate(
+        inputs, draws=2, seed=0, trials_path=tmp_path / "u.jsonl", family=family
+    )
+    assert all(
+        value is not None
+        for value in (
+            unlagged["p_value"],
+            unlagged["null_percentile"],
+            unlagged["p_value_pre_cost"],
+        )
+    )
+    assert unlagged["degenerate_segments"] == 0
+
+
+def _captured_min_shifts(
+    inputs: CarryInputs,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    lag: int,
+) -> list[int]:
+    """Every ``min_shift`` ``evaluate`` passes to ``rotate_table`` for ``lag`` (in call order)."""
+    seen: list[int] = []
+    real = research.rotate_table
+
+    def spy(
+        table: research.SignalTable,
+        u: float,
+        segments: object = None,
+        *,
+        min_shift: int = research.ROTATION_MIN_SHIFT,
+    ) -> object:
+        seen.append(min_shift)
+        return real(table, u, segments, min_shift=min_shift)  # type: ignore[arg-type]
+
+    family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
+    monkeypatch.setattr(research, "rotate_table", spy)
+    try:
+        research.evaluate(
+            inputs,
+            draws=2,
+            seed=0,
+            trials_path=tmp_path / f"shift{lag}.jsonl",
+            family=family,
+            signal_lag_days=lag,
+        )
+    finally:
+        monkeypatch.undo()
+    return seen
+
+
+@pytest.mark.slow(reason="two real 1096-decision evaluates with a 365-day lag, ~4 s")
+def test_lagged_evaluate_forwards_the_lag_into_the_rotation_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-c33-3 C9: ``evaluate`` passes ``min_shift = ROTATION_MIN_SHIFT + signal_lag_days``
+    to BOTH null passes' ``rotate_table`` calls, so a lagged table rotates clear of the
+    lookahead of the signal day it actually carries. Lag 0 keeps today's 161; lag 365
+    gives 526 -- literal values, the same book, two unrelated lags."""
+    inputs = _lagged_trend_inputs(
+        tmp_path, monkeypatch, start="2022-06-01", end="2025-06-01", lag=0, name="c9fwd.db"
+    )
+    assert (
+        _captured_min_shifts(inputs, monkeypatch, tmp_path, 0) == [research.ROTATION_MIN_SHIFT] * 4
+    )
+    assert (
+        _captured_min_shifts(inputs, monkeypatch, tmp_path, 365)
+        == [research.ROTATION_MIN_SHIFT + 365] * 4
+    )
+
+
+def test_lagged_evaluate_never_reads_the_destinations_next_days_close() -> None:
+    """R-c33-3 C9, the reviewer's B1 probe: on the production NC1 decision grid (1215
+    decisions) at lag 365, seed 0, draw 3, the pre-fix 161 shift gives row 0 source 373,
+    whose lagged signal is as-of day +8; raising only that close 100 -> 110 flips row 0's
+    signal and regime 0.0 -> 1.0. At ``min_shift = 161 + 365`` row 0 reads as-of +200, so
+    the same shock leaves it untouched."""
+    from scripts.research.trend_null_calibration import nc1_spec
+    from vibe_quant.portfolio.signal import trend_signal
+    from vibe_quant.portfolio.spec import DAY_NS, decision_times
+
+    spec = nc1_spec()
+    days = tuple(decision_times(spec.start_ns, spec.end_ns, spec.schedule))
+    boundaries = tuple(day - day % DAY_NS for day in days)
+    lag, draw = 365, 3
+    u = research.draw_fraction(0, draw)
+    assert len(days) == 1215
+
+    probe = _lagged_eligible_rows(days)
+    assert len(research._segments(probe)) == 1
+    closes = {boundaries[0] + index * DAY_NS: 100.0 for index in range(-lag - 159, len(days))}
+    shocked = {**closes, boundaries[0] + 8 * DAY_NS: 110.0}
+
+    def row_zero(values: dict[int, float], min_shift: int) -> tuple[object, object]:
+        series = tuple(trend_signal(values, day - lag * DAY_NS) for day in days)
+        table = research.SignalTable(days, tuple({"BTCUSDT": v} for v in series), series)
+        rotated, _ = research.rotate_table(table, u, min_shift=min_shift)
+        return rotated.signals[0]["BTCUSDT"], rotated.regime[0]
+
+    # the pre-fix rule hands row 0 its own +8 close's signal
+    old_source = int(
+        research.rotate_table(probe, u, min_shift=research.ROTATION_MIN_SHIFT)[0].signals[0][
+            "index"
+        ]
+    )
+    assert (old_source, old_source - lag) == (373, 8)
+    assert row_zero(closes, research.ROTATION_MIN_SHIFT) == (0.0, 0.0)
+    assert row_zero(shocked, research.ROTATION_MIN_SHIFT) == (1.0, 1.0)
+
+    # the fix: every draw's source keeps row 0 out of the lookahead, so the shock cannot land
+    fixed = research.ROTATION_MIN_SHIFT + lag
+    new_source = int(research.rotate_table(probe, u, min_shift=fixed)[0].signals[0]["index"])
+    assert new_source >= fixed
+    assert row_zero(closes, fixed) == (0.0, 0.0)
+    assert row_zero(shocked, fixed) == (0.0, 0.0)
 
 
 def test_cross_wired_placebo_keeps_the_true_regime() -> None:
@@ -1932,12 +2284,21 @@ def test_trend_p_value_and_percentile_from_the_rotation_null(
 ) -> None:
     """S1 / R58: p, null percentile and pre-cost p recomputed draw by draw from
     rotate_table + table_run + daily_sharpe_only -- the post-cost own Sharpe against the
-    post-cost draws, the pre-cost own (fees x0, spread 0) against the pre-cost draws."""
+    post-cost draws, the pre-cost own (fees x0, spread 0) against the pre-cost draws.
+    The book runs past 322 decisions so the draws really rotate (R-c33-1); the 1% spread
+    keeps the pre-cost draws apart from the post-cost ones."""
     from vibe_quant.portfolio.metrics import daily_sharpe_only
 
-    inputs = _trend_inputs(tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT")
+    inputs = _trend_inputs(
+        tmp_path,
+        monkeypatch,
+        direction="long_flat",
+        trend_filter="BTCUSDT",
+        end="2025-06-01",
+        spread=0.01,
+    )
     family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
-    draws, seed = 6, 0  # seed 0: 3 post-cost draws reach the own Sharpe, 4 pre-cost ones
+    draws, seed = 6, 0  # seed 0: 4 post-cost and 4 pre-cost draws reach their own Sharpe
     result = research.evaluate(
         inputs, draws=draws, seed=seed, trials_path=tmp_path / "t.jsonl", family=family
     )
@@ -1970,10 +2331,13 @@ def test_trend_ruined_and_undefined_draws(tmp_path: Path, monkeypatch: pytest.Mo
     """R58 / R-c9t5-3: a draw raising CarryEquityTooSmall is ruined: -inf (below own,
     it lowers p and raises the percentile), counted, never dropped. N1: a draw whose
     Sharpe is undefined (None) counts conservatively as >= own (raises p, never below
-    own in the percentile), counted in undefined_draws. Both passes see both draws."""
+    own in the percentile), counted in undefined_draws. Both passes see both draws. The
+    book runs past 322 decisions so the remaining draws rotate (R-c33-1)."""
     from vibe_quant.portfolio import metrics
 
-    inputs = _trend_inputs(tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT")
+    inputs = _trend_inputs(
+        tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT", end="2025-06-01"
+    )
     family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
     draws, seed, ruined_at, undefined_at = 6, 3, 1, 4
     table, _ = research.signal_table(inputs)
@@ -1987,8 +2351,8 @@ def test_trend_ruined_and_undefined_draws(tmp_path: Path, monkeypatch: pytest.Mo
     real_rotate, real_table_run = research.rotate_table, research.table_run
     real_sharpe = metrics.daily_sharpe_only
 
-    def rotate_table(given: research.SignalTable, u: float, *rest: object) -> object:
-        rotated = real_rotate(given, u, *rest)  # type: ignore[arg-type]
+    def rotate_table(given: research.SignalTable, u: float, *rest: object, **kw: object) -> object:
+        rotated = real_rotate(given, u, *rest, **kw)  # type: ignore[arg-type]
         if u in marks:
             marked.append((rotated[0], marks[u]))
         return rotated
@@ -2035,6 +2399,44 @@ def test_trend_ruined_and_undefined_draws(tmp_path: Path, monkeypatch: pytest.Mo
         1 + 1 + sum(n >= own_precost for n in precost_nulls)  # type: ignore[operator]
     ) / (1 + draws)
     assert (result["ruined_draws"], result["undefined_draws"]) == (1, 1)
+
+
+def test_all_short_segments_report_an_untestable_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-c33-2: draws only rotate a segment of >= 322 decisions, so a book whose every
+    segment is shorter has no real null: p_value, null_percentile and p_value_pre_cost
+    are None (an undefined criterion fails closed) and every segment counts degenerate.
+    ``test_trend_p_value_and_percentile_from_the_rotation_null`` is the other side: the
+    same book's one long segment reports all three."""
+    inputs = _trend_inputs(tmp_path, monkeypatch, end="2025-06-01", name="short.db")
+    family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
+    real, _ = research.signal_table(inputs)
+    # drop ETHUSDT in 2-row blocks: the eligible set flips every 2 rows, so every segment
+    # is 2 rows -- rotatable under a "longer than 1" gate, unrotatable under R-c33-1
+    choppy = research.SignalTable(
+        real.decisions,
+        tuple(
+            {**row, "ETHUSDT": None} if (index // 2) % 2 else dict(row)
+            for index, row in enumerate(real.signals)
+        ),
+        real.regime,
+    )
+    segments = research._segments(choppy)
+    assert max(len(segment) for segment in segments) < 2 * research.ROTATION_MIN_SHIFT
+    assert any(len(segment) > 1 for segment in segments)
+    monkeypatch.setattr(research, "signal_table", lambda given, lag_days=0: (choppy, 0))
+
+    result = research.evaluate(
+        inputs, draws=2, seed=0, trials_path=tmp_path / "a.jsonl", family=family
+    )
+
+    assert (result["p_value"], result["null_percentile"], result["p_value_pre_cost"]) == (
+        None,
+        None,
+        None,
+    )
+    assert result["degenerate_segments"] == len(segments)
 
 
 def test_lagged_evaluate_verdict_is_calibration(

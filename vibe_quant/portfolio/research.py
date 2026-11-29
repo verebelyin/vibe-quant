@@ -82,7 +82,12 @@ from vibe_quant.portfolio.metrics import (
 )
 from vibe_quant.portfolio.reference import simulate_reference
 from vibe_quant.portfolio.signal import Settlements, carry_hours, decision_signals, trend_signal
-from vibe_quant.portfolio.spec import DAY_NS, CarryEquityTooSmall, family_num_trials
+from vibe_quant.portfolio.spec import (
+    DAY_NS,
+    TREND_LOOKBACKS_DAYS,
+    CarryEquityTooSmall,
+    family_num_trials,
+)
 from vibe_quant.portfolio.ticks import sizing_price
 from vibe_quant.portfolio.trials import (
     completion_line,
@@ -110,6 +115,8 @@ if TYPE_CHECKING:
 DEFAULT_FUNDING_CAP = 0.001
 _WEEK_NS = 7 * DAY_NS
 PLACEBO_KIND = "reversal"  # R59: long the lowest trailing return
+# R-c33-1: a rotated row must not read a source inside the longest trend signal window.
+ROTATION_MIN_SHIFT = TREND_LOOKBACKS_DAYS[-1] + 1
 
 
 class Ranker(Protocol):
@@ -842,12 +849,17 @@ def signal_table(inputs: CarryInputs, lag_days: int = 0) -> tuple[SignalTable, i
     return SignalTable(tuple(inputs.decisions), tuple(rows), tuple(regimes)), mismatches
 
 
-def rotate[T](values: Sequence[T], u: float) -> list[T]:
-    """Circular shift by ``k = 1 + floor(u (n - 1))`` (never the identity); n <= 1 unchanged."""
+def rotate[T](values: Sequence[T], u: float, min_shift: int = ROTATION_MIN_SHIFT) -> list[T]:
+    """Circular shift by ``k = min_shift + floor(u (n - 2 min_shift + 1))``.
+
+    With the default shift (R-c33-1) a rotated row never reads a source within 160
+    decisions of itself, so the null cannot trade a trend signal that saw the next
+    days' moves; a sequence shorter than ``2 min_shift`` is the identity.
+    """
     n = len(values)
-    if n <= 1:
+    if n < 2 * min_shift:
         return list(values)
-    k = 1 + math.floor(u * (n - 1))
+    k = min_shift + math.floor(u * (n - 2 * min_shift + 1))
     return [*values[k:], *values[:k]]
 
 
@@ -867,22 +879,28 @@ def _segments(table: SignalTable) -> list[range]:
 
 
 def rotate_table(
-    table: SignalTable, u: float, segments: Sequence[range] | None = None
+    table: SignalTable,
+    u: float,
+    segments: Sequence[range] | None = None,
+    *,
+    min_shift: int = ROTATION_MIN_SHIFT,
 ) -> tuple[SignalTable, int]:
-    """The joint rotation null (C9-6, R-c9t5-1): each segment's rows shift together.
+    """The joint rotation null (C9-6, R-c9t5-1, R-c33-1): each segment's rows shift together.
 
     Every coin's values stay on its own eligible decisions (a segment lies inside each
     eligible coin's mask), None stays None, and coins (and the regime) keep their
-    co-movement on the overlap. Returns the rotated table and the one-decision
-    (identity) segments. ``segments`` (from :func:`_segments`) saves recomputing them
-    per draw.
+    co-movement on the overlap. Each segment shifts by :func:`rotate`'s ``k`` for the
+    same ``u``; a segment shorter than ``2 min_shift`` is the identity (it would read its
+    own future) and keeps the own book there. Returns the rotated table and the number
+    of segments left unrotated. ``segments`` (from :func:`_segments`) saves recomputing
+    them per draw.
     """
     order = list(range(len(table.decisions)))
     degenerate = 0
     for segment in _segments(table) if segments is None else segments:
-        if len(segment) == 1:
+        if len(segment) < 2 * min_shift:
             degenerate += 1
-        order[segment.start : segment.stop] = rotate(list(segment), u)
+        order[segment.start : segment.stop] = rotate(list(segment), u, min_shift)
     return (
         SignalTable(
             table.decisions,
@@ -1043,6 +1061,8 @@ def _trend_draws(
     seed: int,
     draws: int,
     fee_multiplier: float,
+    *,
+    min_shift: int = ROTATION_MIN_SHIFT,
 ) -> tuple[list[float], int, int, list[dict[str, Any]]]:
     """Daily Sharpes of the rotation null and the exposure block of every draw that
     completed. A ruined draw is -inf (its path really did worse than any survivor; R58,
@@ -1053,7 +1073,7 @@ def _trend_draws(
     undefined = 0
     exposures: list[dict[str, Any]] = []
     for index in range(draws):
-        rotated, _ = rotate_table(table, draw_fraction(seed, index), segments)
+        rotated, _ = rotate_table(table, draw_fraction(seed, index), segments, min_shift=min_shift)
         try:
             run = table_run(inputs, rotated, fee_multiplier=fee_multiplier)
             sharpe = daily_sharpe_only(run, inputs)
@@ -1122,16 +1142,24 @@ def evaluate_trend(
     else:
         run, report = _own_report(inputs, trials_path, lambda: own(inputs))
     sharpe = report.summary["daily_sharpe_365"]
+    # R-c33-3 C9: a lagged table's row j already holds the signal of day j - lag, so a
+    # rotated source s hands row i a signal whose as-of day is s - lag, not s. The shift
+    # must keep that day out of row i's 160-day lookahead (and off a near-copy). The
+    # ruling's min_shift + lag clears it in both directions: |s - i| >= 161 + lag implies
+    # |(s - lag) - i| >= 161. Lag 0 keeps today's 161.
+    min_shift = ROTATION_MIN_SHIFT + signal_lag_days
     segments = _segments(table)
-    rotatable = any(len(segment) > 1 for segment in segments)
-    degenerate = sum(1 for segment in segments if len(segment) == 1)
+    rotatable = any(len(segment) >= 2 * min_shift for segment in segments)
+    degenerate = sum(1 for segment in segments if len(segment) < 2 * min_shift)
 
     null_sharpes, ruined, undefined, null_exposures = _trend_draws(
-        inputs, table, segments, seed, draws, 1.0
+        inputs, table, segments, seed, draws, 1.0, min_shift=min_shift
     )
     precost = replace(inputs, spec=replace(spec, spread=0.0))
     precost_sharpe = daily_sharpe_only(own(precost, 0.0), precost)
-    precost_sharpes, _, _, _ = _trend_draws(precost, table, segments, seed, draws, 0.0)
+    precost_sharpes, _, _, _ = _trend_draws(
+        precost, table, segments, seed, draws, 0.0, min_shift=min_shift
+    )
 
     placebo = daily_sharpe_only(table_run(inputs, cross_wire(table)), inputs)
     fee2x = daily_sharpe_only(own(inputs, 2.0), inputs)

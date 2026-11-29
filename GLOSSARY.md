@@ -445,7 +445,7 @@ Portfolio-strategy runs at fill granularity 1h; their results are labelled resea
 _Avoid_: screening (another engine tier)
 
 **Rotation null**:
-The trend evaluator's random baseline: each draw circularly shifts every coin's signal sequence and the regime by one shared fraction inside each common-eligibility stretch (the coins eligible on those days shift together), keeping values, persistence and co-movement but breaking timing. `null_percentile` ranks the strategy's Sharpe against these draws.
+The trend evaluator's random baseline: each draw circularly shifts every coin's signal sequence and the regime inside each common-eligibility stretch (the coins eligible on those days shift together), keeping values, persistence and co-movement but breaking timing. The shift is `k` days with `k` in [161, n-161] for a stretch of `n` decisions, so no draw reads a signal from within the 160-day trend lookback ahead of its own day or copies a near-identical lag; on a lagged (`signal_lag_days = K`) calibration run the minimum is 161 + K, because a row then carries the signal of the day K earlier and the shift must clear the lookahead of that signal day; a stretch shorter than twice the minimum (322 decisions unlagged) is left unrotated (the own book there, conservative) and counted `degenerate_segments`. `null_percentile` ranks the strategy's Sharpe against these draws.
 _Avoid_: random null, shuffle
 
 **Frozen family**:
