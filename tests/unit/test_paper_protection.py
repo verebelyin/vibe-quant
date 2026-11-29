@@ -688,6 +688,33 @@ async def test_restart_adoption_rejected_leg_alerts_once(
 
 
 _RR = {"type": "risk_reward", "risk_reward_ratio": 2.0}
+_ATR_TRAIL = {"type": "atr_trailing", "atr_multiplier": 2.0, "indicator": "atr"}
+
+
+async def test_trailing_stop_is_not_resent_while_repairs_stop_is_in_flight() -> None:
+    """gg36l: the repair's ATR-trailing stop is SUBMITTED (in flight, not yet accepted)
+    when a bar closes and would improve the trail. Following that bar must send no second
+    stop: the in-flight one is counted like an open one. Before: only ``orders_open`` was
+    read, so a second stop went out and the position ended with two."""
+    async with _owned(
+        _compiled(sl=_ATR_TRAIL, tp=_FIXED_5), OrderSide.BUY, "0.400", "10000.0"
+    ) as live:
+        _healthy_venue(live)
+        inflight = _leg(live, "stop", "0.400", "9800.0", state="submitted")  # repair's stop
+        _bars(live, ["10000.0", "10000.0", "10000.0", "10600.0"])  # ATR(3) ready on the 3rd
+        sent = live.transport.writes()
+        live.kernel.exec_engine.process(
+            TestEventStubs.order_accepted(
+                inflight, account_id=_ACCOUNT, venue_order_id=VenueOrderId("88")
+            )
+        )
+        await live.drain()
+        stops = [o for o in live.kernel.cache.orders() if o.order_type.name == "STOP_MARKET"]
+        statuses = sorted(o.status.name for o in stops)
+
+    assert sent == [], "no second stop while the first is unanswered"
+    assert len(stops) == 1, [(str(o.quantity), str(o.trigger_price), o.status.name) for o in stops]
+    assert statuses == ["ACCEPTED"]
 
 
 @pytest.mark.parametrize("tp_rests", [True, False], ids=["tp_rests", "no_leg"])

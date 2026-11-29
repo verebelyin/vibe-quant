@@ -211,6 +211,14 @@ class _Live:
         return self.accepted(sl), self.accepted(tp)
 
 
+def _allow_all(_client_order_id: str) -> bool:
+    """The gate's own-id predicate for tests that rest no hand order: every id is own.
+
+    ``install_write_gate`` requires ``is_own`` (no fail-open default); a test that does
+    not model a hand order says so with this explicit allow-all."""
+    return True
+
+
 @contextlib.asynccontextmanager
 async def _live(
     *,
@@ -223,7 +231,8 @@ async def _live(
     ledger: OwnershipLedger | None = None,
 ) -> AsyncIterator[_Live]:
     """``ledger``: the bot's own-order record the wire gate refuses foreign cancels by
-    (None = the gate has no own-id filter, as most tests here need no hand order)."""
+    (None = every id counts as own: ``_allow_all``, as most tests here need no hand
+    order; the gate has no fail-open default)."""
     loop = asyncio.get_running_loop()
     node = TradingNode(
         TradingNodeConfig(trader_id="PAPER-007", logging=LoggingConfig(log_level="ERROR")),
@@ -266,8 +275,8 @@ async def _live(
     install_write_gate(
         client,
         live.hold,
-        live.unchecked,
-        is_own=None if ledger is None else ledger.is_own,
+        unchecked=live.unchecked,
+        is_own=ledger.is_own if ledger is not None else _allow_all,
     )
     if guard:
         live.guard = TradingGuard(
@@ -561,7 +570,44 @@ def test_non_binance_client_refuses_install() -> None:
     ``request`` (an NT bump renamed it), cannot be gated: the install refuses."""
     stand_in = SimpleNamespace(_http_client=SimpleNamespace(_client=_Transport()))
     with pytest.raises(ConfigurationError, match="write gate not installable on SimpleNamespace"):
-        install_write_gate(stand_in, lambda: None)
+        install_write_gate(stand_in, lambda: None, is_own=_allow_all)
+
+
+def test_install_write_gate_requires_is_own() -> None:
+    """gg36l: ``is_own`` has no fail-open default. A caller that forgets the own-id
+    predicate is a TypeError at the call, never a gate that cancels a hand order."""
+    stand_in = SimpleNamespace(_http_client=SimpleNamespace(_client=_Transport()))
+    with pytest.raises(TypeError, match="is_own"):
+        install_write_gate(stand_in, lambda: None)  # type: ignore[call-arg]
+
+
+async def test_legacy_positional_unchecked_cannot_stand_in_for_ownership() -> None:
+    """B3 (rev-exit-1): the old ``install_write_gate(client, hold, unchecked)`` call shape
+    bound the callback to ``is_own`` and left the gate unfiltered (and dropped the
+    recoverable hold). ``is_own`` is keyword-only -- mypy rejects the shape -- and the
+    runtime TypeError names ``is_own``; the client is not mutated."""
+    async with _live() as live:
+        before = live.http._client
+        with pytest.raises(TypeError, match="is_own"):
+            install_write_gate(live.client, lambda: None, lambda: "unverified")  # type: ignore[call-arg]
+        assert live.http._client is before
+
+
+async def test_explicit_null_ownership_cannot_cancel_a_hand_order() -> None:
+    """B3 (rev-exit-1): ``is_own=None`` used to install a gate with no ownership filter, and
+    a real adapter then submitted a DELETE for a claimed hand order. A null predicate is a
+    TypeError before the install mutates the client, so the gate left in place (own ids
+    only) still refuses the hand id and nothing reaches the wire."""
+    async with _live(strategy=_claiming(), ledger=OwnershipLedger()) as live:
+        hand = _hand_limit_arrives(live)
+        seen = _cancel_ids(live)
+        before = live.http._client
+        with pytest.raises(TypeError, match="is_own"):
+            install_write_gate(live.client, lambda: None, is_own=None)  # type: ignore[arg-type]
+        assert live.http._client is before
+        live.strategy.cancel_order(hand)
+        await live.drain()
+        assert seen == [], seen
 
 
 async def test_install_refuses_a_binance_client_without_its_transport() -> None:
@@ -569,7 +615,7 @@ async def test_install_refuses_a_binance_client_without_its_transport() -> None:
     async with _live() as live:
         live.http._client = object()
         with pytest.raises(ConfigurationError, match="write gate not installable"):
-            install_write_gate(live.client, lambda: None)
+            install_write_gate(live.client, lambda: None, is_own=_allow_all)
 
 
 async def test_production_build_gates_the_real_binance_client(
@@ -707,7 +753,7 @@ async def test_write_queued_for_quota_is_not_sent_after_the_hold() -> None:
             base_url=url,
             ratelimiter_quotas=[(key, Quota.rate_per_second(1))],
         )
-        http._client = WriteGate(http._client, flag.hold, {key: (1, 1.0)})
+        http._client = WriteGate(http._client, flag.hold, {key: (1, 1.0)}, is_own=_allow_all)
 
         async def submit() -> Any:
             return await http.sign_request(
@@ -732,7 +778,7 @@ async def test_raw_transport_queue_refuses_after_the_hold() -> None:
 
     async with _loopback() as (url, received, flag):
         raw = HttpClient(keyed_quotas=[("orders", Quota.rate_per_second(1))])
-        client = WriteGate(raw, flag.hold, {"orders": (1, 1.0)})
+        client = WriteGate(raw, flag.hold, {"orders": (1, 1.0)}, is_own=_allow_all)
         await client.request(HttpMethod.POST, url=f"{url}/prime", keys=["orders"])
         queued = asyncio.ensure_future(
             client.request(HttpMethod.POST, url=f"{url}/queued-before-latch", keys=["orders"])
@@ -779,7 +825,11 @@ async def test_default_futures_quotas_send_nothing_after_the_hold() -> None:
             base_url=url,
         )
         client._client = WriteGate(
-            client._client, flag.hold, BINANCE_FUTURES_QUOTAS, BINANCE_FUTURES_DEFAULT_QUOTA
+            client._client,
+            flag.hold,
+            BINANCE_FUTURES_QUOTAS,
+            BINANCE_FUTURES_DEFAULT_QUOTA,
+            is_own=_allow_all,
         )
         endpoint = BinanceHttpEndpoint(
             client, {HttpMethod.POST: BinanceSecurityType.TRADE}, "/fapi/v1/order"
@@ -1183,8 +1233,11 @@ def _compiled() -> Strategy:
     return strategy
 
 
-#: #8044 R-W2: the exit cancels its own SL (algo) and TP by id, then closes.
-_EXIT_WRITES = [
+#: #8044 R-W2 / 0m4xm: the ordinary exit sends the reduce-only close FIRST (a venue hold
+#: between the requests must never strand the close); the SL/TP are left to its fill. The
+#: ``on_stop`` shutdown still cancels by id, then closes.
+_EXIT_WRITES = [("POST", "/fapi/v1/order")]
+_STOP_WRITES = [
     ("DELETE", "/fapi/v1/algoOrder"),
     ("DELETE", "/fapi/v1/order"),
     ("POST", "/fapi/v1/order"),
@@ -1196,10 +1249,12 @@ _EXIT_WRITES = [
 async def test_compiled_exit_and_stop_send_nothing_before_the_venue_check(
     operation: str, verified: bool
 ) -> None:
-    """P1-R8 / B5: before the node's first agreeing venue check, the compiled strategy's
-    ordinary exit and its ``on_stop`` (SIGTERM) cancel-all + close reach the wire gate and
-    are refused there: 0 writes, SL/TP stay ACCEPTED on Binance, the position stays open,
-    no latch. After agreement both send one cancel per own leg (by id) and the close."""
+    """P1-R8 / B5 / 0m4xm: before the node's first agreeing venue check, the compiled
+    strategy's ordinary exit and its ``on_stop`` (SIGTERM) cancel-all + close reach the
+    wire gate and are refused there: 0 writes, SL/TP stay ACCEPTED on Binance, the
+    position stays open, no latch. After agreement the ordinary exit sends one reduce-only
+    close and no cancel (the legs follow the fill); ``on_stop`` still cancels one per own
+    leg (by id) then closes."""
     from vibe_quant.paper.guard import WIRE_UNCHECKED_PREFIX
 
     async with _live(guard=True, strategy=_compiled(), verified=verified) as live:
@@ -1219,12 +1274,12 @@ async def test_compiled_exit_and_stop_send_nothing_before_the_venue_check(
         ]
 
     if verified:
-        assert sent == _EXIT_WRITES
+        assert sent == (_EXIT_WRITES if operation == "ordinary_exit" else _STOP_WRITES)
         return
     assert sent == []
     # No cancel reached Binance: SL/TP rest there. Locally NT restores them after the
-    # refused on_stop cancel; the exit's refused cancel-all leaves them PENDING_CANCEL
-    # (the same as under the latch, S1).
+    # refused on_stop cancel; the ordinary exit's own close is refused too, and the
+    # teardown's on_stop cancel-all leaves them PENDING_CANCEL (the same as under a latch).
     local = OrderStatus.ACCEPTED if operation == "on_stop" else OrderStatus.PENDING_CANCEL
     assert (sl.status, tp.status) == (local, local)
     assert [o.status for o in closes] == [OrderStatus.REJECTED]
@@ -1318,7 +1373,12 @@ async def _restarted(
             verified=False,
             before_start=before_start,
         ) as live:
-            install_write_gate(live.client, paper._venue_hold, paper._venue_unchecked)
+            install_write_gate(
+                live.client,
+                paper._venue_hold,
+                unchecked=paper._venue_unchecked,
+                is_own=_allow_all,
+            )
             paper._guard = live.guard
             paper._resolved = ResolvedRunConfig(["BTCUSDT"], {}, 5, "CROSSED")
             paper._compiled_strategies = [live.strategy]
@@ -1701,7 +1761,7 @@ async def test_first_agreement_across_the_startup_legs_leaves_no_silent_one_legg
                 return unchecked_text
             return paper._venue_unchecked()
 
-        install_write_gate(live.client, paper._venue_hold, unchecked)
+        install_write_gate(live.client, paper._venue_hold, unchecked=unchecked, is_own=_allow_all)
         if agree_at is None:
             await _settle(live, paper)
             assert _agree(paper) is True
@@ -1835,6 +1895,185 @@ async def test_first_agreement_places_no_leg_for_a_closing_position(
                 ("DELETE", "/fapi/v1/order"),
             ]
         )
+
+
+# ------------------------- exit-before-cancel (0m4xm): the close precedes the cancels
+
+
+def _accept_cancels(live: _Live) -> None:
+    """Binance accepting every DELETE: answer it like the venue and process the CANCELED
+    the user stream would send. A test that latches the hold AFTER the first DELETE shows
+    the protective leg gone; a test whose close goes first never reaches this."""
+    from nautilus_trader.model.identifiers import ClientOrderId
+
+    fake = live.transport.request
+
+    async def request(method: Any, url: str, **kwargs: Any) -> Any:
+        path = urlparse(url).path
+        if str(method).endswith("DELETE"):
+            from urllib.parse import parse_qs
+
+            query = parse_qs(urlparse(url).query)
+            cid = (query.get("origClientOrderId") or query.get("clientAlgoId") or [""])[0]
+            order = live.kernel.cache.order(ClientOrderId(cid)) if cid else None
+            live.transport.calls.append(("DELETE", path))
+            if order is not None:
+                live.kernel.exec_engine.process(
+                    TestEventStubs.order_canceled(order, account_id=_ACCOUNT)
+                )
+            if path.endswith("/algoOrder"):
+                body: dict[str, Any] = {
+                    "algoId": 900,
+                    "clientAlgoId": cid,
+                    "code": "200",
+                    "msg": "success",
+                }
+            else:
+                body = {
+                    "orderId": int(order.venue_order_id.value) if order else 0,
+                    "clientOrderId": cid,
+                    "symbol": "BTCUSDT",
+                    "side": "SELL",
+                    "positionSide": "BOTH",
+                    "timeInForce": "GTC",
+                    "reduceOnly": True,
+                    "price": str(order.price) if order is not None and order.has_price else "0",
+                    "origQty": str(order.quantity) if order is not None else "0",
+                    "executedQty": "0",
+                    "status": "CANCELED",
+                    "type": order.order_type.name if order is not None else "LIMIT",
+                }
+            return SimpleNamespace(status=200, body=json.dumps(body).encode(), headers={})
+        return await fake(method, url, **kwargs)
+
+    live.transport.request = request  # type: ignore[method-assign,assignment]
+
+
+def _latch_after_first_write(live: _Live, paper: PaperTradingNode) -> dict[str, bool]:
+    """Armable latch: the first non-GET request of the exit reaches the transport (its
+    final gate check already passed), then the node latches -- exactly the opspt window
+    between the exit's first and second requests."""
+    armed = {"on": False}
+    fake = live.transport.request
+
+    async def request(method: Any, url: str, **kwargs: Any) -> Any:
+        out = await fake(method, url, **kwargs)
+        if armed["on"] and not str(method).endswith("GET") and paper._venue_hold() is None:
+            paper._latch(H, kind="test")
+        return out
+
+    live.transport.request = request  # type: ignore[method-assign,assignment]
+    return armed
+
+
+@pytest.mark.parametrize("fill", [False, True], ids=["close_unfilled", "close_filled"])
+async def test_exit_sends_the_close_before_any_protective_cancel(
+    seeded: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    fill: bool,
+) -> None:
+    """0m4xm: a resting SL/TP must not be cancelled before the reduce-only close leaves.
+    The venue hold latches right after the exit's first request. The close goes first, so
+    the hold can only strand a cancel, never the close: ``close_unfilled`` leaves the
+    position open WITH its stop at Binance; ``close_filled`` ends flat. Either way the
+    close is the exit's FIRST request (before: the first request was the SL cancel, the
+    close was then refused, and the position had no stop)."""
+
+    async def adopted(live: _Live) -> None:
+        live.venue = _healthy_venue(live, fill=fill)  # type: ignore[attr-defined]
+        _accept_cancels(live)
+        await _long(live)
+        live.sl_tp()  # the bot's SL @ 9000 and TP @ 11000 rest for the long 1.000
+
+    async with _restarted(seeded, adopted, strategy=_exiting()) as (paper, live):
+        assert _agree(paper) is True
+        await _settle(live, paper)
+        held = _protection(live)
+        assert sorted(held) == [("LIMIT", "ACCEPTED"), ("STOP_MARKET", "ACCEPTED")], held
+        assert live.transport.writes() == [], "the resting legs needed no write"
+
+        armed = _latch_after_first_write(live, paper)
+        armed["on"] = True
+        _bar(live, "10000.0", 1)
+        _bar(live, "10000.0", 2)
+        _bar(live, "10200.0", 3)  # exit signal: reduce-only market close
+        await _settle(live, paper)
+        writes = live.transport.writes()
+        ended = _protection(live)
+        stop_status = [
+            o.status.name for o in live.kernel.cache.orders() if o.order_type.name == "STOP_MARKET"
+        ]
+        flat = live.kernel.cache.positions_open() == []
+
+    # The reduce-only close is the exit's FIRST request; the hold latches after it, so the
+    # protective cancels it would have sent are refused at the wire and never leave.
+    assert writes == [("POST", "/fapi/v1/order")], writes
+    assert stop_status == ["ACCEPTED"], "the resting stop stays at Binance"
+    assert flat is fill
+    if not fill:
+        assert ("STOP_MARKET", "ACCEPTED") in ended, ended
+
+
+def _partial_fill(live: _Live, order: Any, qty: str, px: str) -> None:
+    """The market close ``order`` fills ``qty`` of its size at ``px`` (a partial fill)."""
+    kernel = live.kernel
+    [position] = kernel.cache.positions_open()
+    kernel.exec_engine.process(
+        TestEventStubs.order_filled(
+            order,
+            instrument=kernel.cache.instrument(live.iid),
+            account_id=_ACCOUNT,
+            venue_order_id=order.venue_order_id,
+            position_id=position.id,
+            last_qty=Quantity.from_str(qty),
+            last_px=Price.from_str(px),
+        )
+    )
+
+
+async def test_a_partially_filled_close_leaves_the_stop_sized_to_the_rest(
+    seeded: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0m4xm edge: the close fills 0.400 of the long 1.000 and the 0.600 rest stays open.
+    The exit leaves the resting SL alone (no cancel before the close), so the partial fill
+    resizes it to the remaining 0.600 instead of leaving the coin without a stop."""
+
+    async def adopted(live: _Live) -> None:
+        live.venue = _healthy_venue(live, fill=False)  # the close is accepted, not filled
+        _accept_cancels(live)
+        await _long(live)
+        live.sl_tp()
+
+    async with _restarted(seeded, adopted, strategy=_exiting()) as (paper, live):
+        assert _agree(paper) is True
+        await _settle(live, paper)
+        before = {o.client_order_id for o in live.kernel.cache.orders()}
+        _bar(live, "10000.0", 1)
+        _bar(live, "10000.0", 2)
+        _bar(live, "10200.0", 3)  # exit signal: reduce-only market close for the long 1.000
+        await _settle(live, paper)
+        [close] = live.venue  # type: ignore[attr-defined]
+        assert close.status == OrderStatus.ACCEPTED
+        sent_before_fill = live.transport.writes()
+        _partial_fill(live, close, "0.400", "10200.0")  # 0.400 closed, 0.600 left
+        await _settle(live, paper)
+        writes = live.transport.writes()
+        legs = _new_legs(live, before)
+        stop_qtys = sorted(
+            str(o.quantity)
+            for o in live.kernel.cache.orders()
+            if o.order_type.name == "STOP_MARKET"
+        )
+        left = [p.quantity for p in live.kernel.cache.positions_open()]
+
+    assert sent_before_fill[0] == ("POST", "/fapi/v1/order"), "the close leaves first"
+    assert not any(verb == "DELETE" for verb, _ in sent_before_fill), "no cancel before it"
+    assert left == [Quantity.from_str("0.600")]
+    assert "0.600" in stop_qtys, stop_qtys  # the stop covers the remaining position
+    assert not all(qty == "1.000" for qty in stop_qtys), "the 1.000 stop was resized"
+    assert any(leg[0] == "STOP_MARKET" and "0.600" in leg[2] for leg in legs), legs
+    assert not any(verb == "DELETE" and path == "/fapi/v1/algoOrder" for verb, path in writes[:1])
 
 
 async def _unanswered_stop(live: _Live) -> None:
@@ -2161,7 +2400,11 @@ async def test_binance_rate_limit_answer_surfaces_unretried(answer: bytes, statu
     async with _loopback(answer=answer) as (url, received, flag):
         http = BinanceHttpClient(LiveClock(), api_key="k", api_secret="s", base_url=url)
         http._client = WriteGate(
-            http._client, flag.hold, BINANCE_FUTURES_QUOTAS, BINANCE_FUTURES_DEFAULT_QUOTA
+            http._client,
+            flag.hold,
+            BINANCE_FUTURES_QUOTAS,
+            BINANCE_FUTURES_DEFAULT_QUOTA,
+            is_own=_allow_all,
         )
         with pytest.raises(BinanceClientError) as raised:
             await http.sign_request(
@@ -2315,7 +2558,12 @@ async def owned_restart(
             before_start=reconcile,
             listener=bridge,
         ) as live:
-            install_write_gate(live.client, paper._venue_hold, paper._venue_unchecked)
+            install_write_gate(
+                live.client,
+                paper._venue_hold,
+                unchecked=paper._venue_unchecked,
+                is_own=_allow_all,
+            )
             paper._guard = live.guard
             paper._compiled_strategies = [live.strategy]
             # The node's own open-order reads go through the gated client's transport.
@@ -2713,7 +2961,11 @@ async def test_account_config_writes_pass_only_before_the_first_pass(
         from vibe_quant.paper.wire_gate import install_write_gate
 
         install_write_gate(
-            live.client, paper._venue_hold, paper._venue_unchecked, paper._venue_connect_open
+            live.client,
+            paper._venue_hold,
+            unchecked=paper._venue_unchecked,
+            connect_open=paper._venue_connect_open,
+            is_own=_allow_all,
         )
         for path in ("/fapi/v1/leverage", "/fapi/v1/marginType"):
             with pytest.raises(BinanceClientError, match="test venue reject"):
@@ -2793,8 +3045,9 @@ async def test_recoverable_hold_failures_log_the_class_only(
                 install_write_gate(
                     live.client,
                     paper._venue_hold,
-                    paper._venue_unchecked,
-                    paper._venue_connect_open,
+                    unchecked=paper._venue_unchecked,
+                    connect_open=paper._venue_connect_open,
+                    is_own=_allow_all,
                 )
                 with pytest.raises(BinanceClientError, match="account config writes"):
                     await live.http.send_request(HttpMethod.POST, "/fapi/v1/leverage")

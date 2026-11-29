@@ -1756,10 +1756,10 @@ class PaperTradingNode:
         install_write_gate(
             clients[0],
             self._venue_hold,
-            self._venue_unchecked,
-            self._venue_connect_open,
             # a lambda: the ledger is replaced by the checkpoint restore after this
-            lambda client_order_id: self._ownership.is_own(client_order_id),
+            is_own=lambda client_order_id: self._ownership.is_own(client_order_id),
+            unchecked=self._venue_unchecked,
+            connect_open=self._venue_connect_open,
         )
 
     def _venue_unchecked(self) -> str | None:

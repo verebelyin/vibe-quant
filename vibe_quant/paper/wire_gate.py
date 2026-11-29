@@ -94,6 +94,7 @@ NOT_OWN_REFUSED = "VQ cancel refused: the order is not the bot's own"
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
+    from typing import Never
 
     from nautilus_trader.execution.messages import CancelAllOrders
 
@@ -178,22 +179,24 @@ class WriteGate:
         default_quota: QuotaSpec | None = None,
         unchecked: Callable[[], str | None] | None = None,
         connect_open: Callable[[], bool] | None = None,
-        is_own: Callable[[str], bool] | None = None,
+        *,
+        is_own: Callable[[str], bool],
     ) -> None:
         self._inner = inner
         self._hold = hold
         self._unchecked = unchecked
         self._connect_open = connect_open
-        self._is_own = is_own
+        self._is_own = _require_is_own(is_own)
         self._limiter = QuotaLimiter(quotas, default_quota)
 
     def _refuse_foreign_cancel(self, method: Any, url: str, params: Any) -> None:
-        """Refuse a DELETE of an order the bot did not place (None ``is_own``: no filter).
+        """Refuse a DELETE of an order the bot did not place.
 
         Every id the request names must be own; a cancel naming no client id (a venue
-        order id alone) cannot be proven own and is refused. Fails closed."""
+        order id alone) cannot be proven own and is refused. Fails closed: there is no
+        unfiltered path, ``is_own`` is required and callable by construction."""
         key = _CANCEL_ID_KEYS.get(urlparse(url).path)
-        if self._is_own is None or key is None or method != HttpMethod.DELETE:
+        if key is None or method != HttpMethod.DELETE:
             return
         ids = _cancel_client_ids(key, url, params)
         try:
@@ -280,25 +283,53 @@ def _still_connecting(connect_open: Callable[[], bool]) -> bool:
         return False
 
 
+def _require_is_own(is_own: object) -> Callable[[str], bool]:
+    """``is_own`` itself, or a ``TypeError``: the own-id predicate has no fail-open default
+    and no null form. Raising here, before the client is touched, keeps a bad install from
+    leaving a half-installed gate (or one that cancels a hand order)."""
+    if not callable(is_own):
+        raise TypeError(
+            "install_write_gate() needs a callable is_own (the own-order cancel check); a "
+            "test that models no hand order passes an explicit allow-all lambda"
+        )
+    return is_own  # type: ignore[return-value]
+
+
 def install_write_gate(
     exec_client: Any,
     hold: Callable[[], str | None],
+    *legacy: Never,
+    is_own: Callable[[str], bool],
     unchecked: Callable[[], str | None] | None = None,
     connect_open: Callable[[], bool] | None = None,
-    is_own: Callable[[str], bool] | None = None,
 ) -> WriteGate:
     """Wrap ``exec_client``'s Binance transport with a :class:`WriteGate` asking ``hold``
-    (terminal), ``unchecked`` (the recoverable hold: before the first agreeing venue
-    check, P1-R8, and opspt P4's expired / unpublished verification) and
-    ``connect_open`` (R67: leverage/margin-type writes only while it is True; None =
-    whenever not held) and ``is_own`` (B1: a cancel passes only for an own client order
-    id and the client's cancel-all cancels only own orders; None = no own-id filter, for
-    tests: the node always passes its ownership ledger).
+    (terminal), ``is_own`` (B1: a cancel passes only for an own client order id and the
+    client's cancel-all cancels only own orders; required keyword-only, no fail-open
+    default -- a test that models no hand order passes an explicit allow-all) and
+    ``unchecked`` (the recoverable hold: before the first agreeing venue check, P1-R8, and
+    opspt P4's expired / unpublished verification) and ``connect_open`` (R67:
+    leverage/margin-type writes only while it is True; None = whenever not held).
 
-    Re-installing on the same (cached, shared) HTTP client replaces the previous gate
-    instead of stacking gates. Raises ConfigurationError when the client is not a
-    Binance futures execution client or its transport has no ``request``.
+    ``is_own`` is keyword-only on purpose (B3): the previous positional signature let an
+    old ``install_write_gate(client, hold, unchecked)`` call bind the callback to ``is_own``
+    and silently drop the recoverable hold. ``*legacy: Never`` types the third positional
+    argument as impossible (mypy rejects the shape) and the runtime raises a TypeError that
+    names it.
+
+    Everything is validated before the client is touched: a missing ``is_own`` is a
+    ``TypeError`` at the call and a non-callable one a ``TypeError`` from
+    :func:`_require_is_own`, never a half-installed gate. Re-installing on the same (cached,
+    shared) HTTP client replaces the previous gate instead of stacking gates. Raises
+    ConfigurationError when the client is not a Binance futures execution client or its
+    transport has no ``request``.
     """
+    if legacy:
+        raise TypeError(
+            "install_write_gate() takes 2 positional arguments; is_own, unchecked and "
+            "connect_open are keyword-only"
+        )
+    is_own = _require_is_own(is_own)
     http = getattr(exec_client, "_http_client", None)
     inner = getattr(http, "_client", None)
     if isinstance(inner, WriteGate):
@@ -319,7 +350,7 @@ def install_write_gate(
         BINANCE_FUTURES_DEFAULT_QUOTA,
         unchecked,
         connect_open,
-        is_own,
+        is_own=is_own,
     )
     http._client = gate  # type: ignore[union-attr]
     # NT's LiveExecutionClient.cancel_all_orders awaits ``self._cancel_all_orders``.
@@ -328,7 +359,7 @@ def install_write_gate(
 
 
 def _cancel_all_by_id(
-    exec_client: Any, is_own: Callable[[str], bool] | None
+    exec_client: Any, is_own: Callable[[str], bool]
 ) -> Callable[[CancelAllOrders], Awaitable[None]]:
     """#8044 R-W2 / B1: ``exec_client``'s cancel-all as one cancel per open or submitted
     order of the command's strategy and instrument that the bot OWNS, by its id (NT's own
@@ -343,7 +374,7 @@ def _cancel_all_by_id(
         orders = list(cache.orders_open(**mine))
         orders += [o for o in cache.orders_inflight(**mine) if o.status == OrderStatus.SUBMITTED]
         for order in orders:
-            if is_own is not None and not _own(is_own, order):
+            if not _own(is_own, order):
                 # never sent: NT's cancel-all already marked it pending-cancel, so restore it
                 logger.warning("cancel-all leaves order %s alone: not own", order.client_order_id)
                 _restore(exec_client, order, "not the bot's own order")

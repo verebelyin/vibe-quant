@@ -773,9 +773,6 @@ class TakerScalarStrategy(Strategy):
                 self._withdraw_entries()  # exit signal: no entry should be resting
             return
 
-        # Cancel existing SL/TP orders
-        self._send_command(self.cancel_all_orders, self.instrument_id)
-
         # Determine exit side and get actual position quantity from cache
         exit_side = OrderSide.SELL if self._position_side == OrderSide.BUY else OrderSide.BUY
         quantity = None
@@ -797,6 +794,11 @@ class TakerScalarStrategy(Strategy):
             time_in_force=TimeInForce.IOC,
             reduce_only=True,
         )
+        # Exit before cancel (bead 0m4xm): a venue hold that latches between the two
+        # requests must strand a cancel, never the close. The SL/TP are left to the fill:
+        # a partial close keeps them sized to the remaining position (PositionChanged ->
+        # _sync_protective_orders); a full close reaches PositionClosed, which cancels
+        # whatever is left.
         self._send_command(self.submit_order, order)
 
     def _place_entry_intent(self, side: OrderSide, qty: Quantity) -> None:
@@ -1078,6 +1080,12 @@ class TakerScalarStrategy(Strategy):
         sl_ind = getattr(self.config, f'{prefix}_indicator', None)
         if sl_ind is None:
             return
+        # A stop still on its way (repair's SUBMITTED stop, or one being cancelled) is the
+        # position's stop: moving the trail now would send a second one (gg36l).
+        for order in self.cache.orders_inflight(
+                instrument_id=self.instrument_id, strategy_id=self.id):
+            if order.is_reduce_only and order.order_type == OrderType.STOP_MARKET:
+                return
         atr_value = self._get_indicator_value(sl_ind)
         multiplier = getattr(self.config, f'{prefix}_atr_multiplier')
         current_price = float(bar.close.as_double())
