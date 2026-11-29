@@ -4,6 +4,18 @@ Research diary tracking GA strategy discovery experiments, screening verificatio
 
 ---
 
+## 2026-11-29: RESULT NC1b — PASS (0 of 50 lagged no-edge books flagged); the trend null criterion may be used again, with a power caveat
+
+Binding run of the NC1b PRE-REGISTRATION (dc35eb7d), unchanged: `PYTHONPATH=$PWD .venv/bin/python scripts/research/trend_null_calibration.py --workers 4` from the main checkout at dc35eb7d, started 19:52 CET, exit 0, wall 1411.4 s, `evaluated=50`, output `data/research/portfolio/nc1b/nc1.json` (fresh, gitignored). Seeded calibration only; no strategy is judged.
+
+**Verdict line (stdout):** `NC1: X=0/50 fail_at=6 verdict=PASS`. All 50 percentiles defined (0 untestable).
+
+**Disclosed observations (not bars).** (1) The percentiles skew low: 22 of 50 below 0.1, median 0.125, max 0.88 (uniform would put ~5 below 0.1). The 50 lags are 4 days apart, so they are a few clusters, not 50 independent draws; the skew is either a genuinely negative edge of year-old trend signals against random timing or a null that is still strong. Either way it is the conservative direction: it cannot create a false PASS, it can cost power (a real edge may read as a lower percentile). (2) `lag_mask_mismatches` total 30,300 (~606 decisions per lag): decisions where a tradable coin has no year-old history yet; those coins sit out, as the pre-registration's coverage note declared. No deviations from the pre-registration.
+
+**Consequence:** the trend `null_percentile` bar may be used for clmmc.34 (re-test at vol target 0.25), read as a conservative bar.
+
+---
+
 ## 2026-11-29: PRE-REGISTRATION NC1b — trend rotation-null calibration after the clmmc.33 fix (null criterion stays unusable until RESULT)
 
 Written and committed before any run, in the same commit as the constants it uses. Why: the clmmc.10 run exposed a look-ahead in the rotation null (bead vibe-quant-clmmc.33, fixed in 489b06fd: shift >= 161 + lag days each way); the first NC1 (`data/research/portfolio/nc1/`) ran on the broken null and its PASS says nothing. Under the fixed rule the first NC1 window (2023-06..2026-09, 1,215 decisions) cannot rotate most of its 365..708-day lags, so the user chose A-prime (2026-11-29).
