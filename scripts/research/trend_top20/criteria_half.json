@@ -1,0 +1,1 @@
+{"sharpe": {"op": ">", "bar": 0.5}, "coins_with_data": {"op": ">=", "bar": 8}}

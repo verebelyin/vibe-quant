@@ -1,0 +1,9 @@
+# clmmc.10 selection-bias subset: the 8 legacy coins (vibe_quant/data/catalog.py INSTRUMENT_CONFIGS), all in universe_top20.txt
+BTCUSDT
+ETHUSDT
+SOLUSDT
+BNBUSDT
+NEARUSDT
+ZECUSDT
+HYPEUSDT
+SUIUSDT

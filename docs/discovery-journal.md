@@ -4,6 +4,45 @@ Research diary tracking GA strategy discovery experiments, screening verificatio
 
 ---
 
+## 2026-11-29: PRE-REGISTRATION clmmc.10 — diversified volatility-targeted trend on the top-20 universe (family closes on FAIL)
+
+Written and committed before any run of this test (bead vibe-quant-clmmc.10; job 20261129-bnb-exit-trend). Engine: the portfolio engine of clmmc.9 (design `data/swarm/20261122-edge/designs/arch-c9-2.md` §2/§5), main checkout. No price, return or signal of these books has been looked at; only coverage facts (first/last archived 1h bar and funding row per coin). Frozen inputs are committed with this entry in `scripts/research/trend_top20/` (table below); the binding command is `scripts/research/trend_top20/run.sh 8` (36 evaluates: 3 arms × 3 cohorts × 4 windows).
+
+| file | sha256 |
+|---|---|
+| `vibe_quant/data/universe_top20.txt` | 4c4fb616f497bab75890a420edde30850e985362ed06c6ac9a1616e9e0390978 |
+| `trend_top20/family.json` | c0c6db06b04daa5fe74db7b2a02c9352d74dcb4a6321e8c17a895e16a6dab4a3 |
+| `trend_top20/criteria_full.json` | d82891749f3d569d78a56cec165645d4815189d011b767f63a2c94c44126c63f |
+| `trend_top20/criteria_half.json` | b3bf1579f080b5ee9341cf07cd0c58029c2bdc74eadf48e737baac35a09d331a |
+| `trend_top20/pre2021.txt` | 4b0959e837931dea20589e11a1145518f1e83cce44f82e47a4d9eb1840c6790b |
+| `trend_top20/legacy8.txt` | d45b72a53005c9e92f47a3dce19987e51e4fe0c8b91e096efe41980a59976aa7 |
+| `trend_top20/run.sh` | 6daab8e8450ee07370226c9485bb844b645a0e4af23d0a34ddbde07623e30d3e |
+
+**Hypothesis.** A diversified, long-biased, volatility-targeted trend book on liquid perps earns a net, risk-adjusted return BTC buy-and-hold and random timing do not explain (Zarattini/Pagani/Barbon, SSRN 5209907, author-reported; not verified at the source). Counter-evidence kept in view: H-2b (long-only TREND_ENSEMBLE) REJECTED; cross-sectional momentum decayed after mid-2022 (H-8/H-9). Prior ≈ 15%.
+
+**Book (fixed, no tuning after results).** Signal = mean over L ∈ {10, 20, 40, 80, 160} days of sign(daily close − SMA_L) (engine constant `TREND_LOOKBACKS_DAYS`). Daily decisions at 01:00 UTC; weights `time_series`; portfolio vol target 0.40/yr on a 30-day book-vol lookback; gross cap 1.0; band 0.10; E0 100,000 USDT; fees = engine default `FeeSchedule` (VIP0 taker, BNB discount on — the user's default since 2026-11-29); spread 0.0001 (DEFAULT_SPREAD, spread table not landed); funding charged per coin interval; tier `fill_granularity=1h` (archive 1h bars, research instrument snapshot).
+
+**Arms (N_arms = 3; arm hashes in `family.json`).** `long_flat` (a951d8a2…), `long_short` (30f5c8f7…), `long_flat_btc` = long_flat flat whenever BTC's own signal ≤ 0 (ca3340f9…).
+
+**DSR trial count N = 16** = n_prior 13 + 3 arms. n_prior = every earlier pre-registered multi-coin book evaluated on real data: H-2b, H-8, H-9, H-10, H-10b, H-11 (189 coins), H-11 66-coin secondary, H-11F4 in-sample, H-12, H-20261029-1 (one hypothesis, stages 1+2), H-20261029-2, wave-4 carry K, wave-5 carry K. NC1 is a calibration, not a trial. Implied bar (theoretical variance, skew 0, kurtosis 3; the engine clamps moments, so the real bar is at least this): annual Sharpe ≥ 1.313 over the full window (~2,518 days).
+
+**Cohorts.** `top20` = universe_top20.txt (20 coins, chosen on 2026-10-23..11-21 volume → hindsight-biased); `pre2021` = the 10 of them with a first 1h bar before 2021-01-01; `legacy8` = the 8 catalog coins.
+
+**Windows.** full 2020-01-01..2026-11-23; h1 2020-01-01..2022-06-01; h2 2022-06-01..2026-11-23; y2026 2026-01-01..2026-11-23 (end = 00:00 UTC; the last archived bar is 2026-11-23 11:59). The 160-day warm-up comes from bars before the start where they exist; coins become eligible as their history allows (coverage is written per run).
+
+**Bars (`criteria_full.json` on full, `criteria_half.json` on h1/h2; statistic `daily_sharpe_365`).**
+- full: Sharpe ≥ 1.0; null_percentile ≥ 0.95 (rotation null, 200 draws, seed 0); alpha t vs BTC ≥ 2.0; max daily drawdown ≤ 0.30 (user, 2026-11-29); DSR p < 0.05 at N = 16; coins_with_data ≥ 8.
+- h1, h2: Sharpe > 0.5; coins_with_data ≥ 8 (the minimum coin count for a half; top20 and pre2021 have 10 coins listed before 2021, so h1 is judged on those).
+- y2026 and every legacy8 run: reported, no bar (2026 alone cannot pass DSR below Sharpe ~3.6; legacy8 h1 has 6 coins).
+
+**Verdict rule.** An arm is a **1h candidate** only if all six judged runs pass every criterion: top20 {full, h1, h2} and pre2021 {full, h1, h2}. Requiring pre2021 is the hindsight control: a pass carried by coins listed after 2021 is FAIL. At 1h the engine prints `research_only`, never PASS. A 1h candidate goes to the conditional 1m re-run (folded clmmc.19: build the 1m path for its coins, same arm, universe and decision clock); **the 1m result is the verdict** (1h pass + 1m fail = FAIL), then overfit-auditor, shadow tracker; paper only with risk-officer PASS and the user's approval. No 1h candidate → family **REJECT**, clmmc.10 and clmmc.19 close, no variants (other lookbacks, vol targets, filters, coins or windows) after the result.
+
+**Falsifier.** No arm reaches 1h-candidate status, or the 1m re-run fails any full-window bar.
+
+**Pre-declared deviations.** (1) NC1 null calibration PASSED (flagged 1 of 50, cutoff 6; `data/research/portfolio/nc1/nc1.json`) but ran before the 2026-11-29 fee change (BNB discount now default), at 1m on 4 coins 2023-06..2026-09: it is not re-run; the null here runs at 1h on up to 20 coins 2020–2026, outside the calibrated setting. (2) A run that fails on data (a 1h hole at a held coin, CarryDataError) is fixed by data repair only, re-run unchanged and disclosed; never by changing the book. (3) Results (per-coin numbers, research.json) go only to `data/research/trend-top20/` (gitignored); the RESULT entry carries counts and verdicts.
+
+---
+
 ## 2026-11-24: RESULT G-null2 — PASS: the cost-matched, jointly re-timed timing-null gate is calibrated on all 24 lines (flip point B goes to the user)
 
 Binding run of the G-null2 PRE-REGISTRATION (2026-11-23) with the exact command written there, from the main checkout, stream tag 0x7151; the report records `"seed_tag": 29009`, `"quick": false`, `"retiming": "joint"`, `"null_costs": "per case (= real side)"`, K = 167, 400 single reps, 200 selection reps, all 12 configs; no top-up needed. Wall 10890.9 s (3.0 h), exit 0. Seeded synthetic zero-edge controls only; no strategy or coin result.

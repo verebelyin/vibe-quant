@@ -1,0 +1,1 @@
+{"sharpe": {"op": ">=", "bar": 1.0}, "null_percentile": {"op": ">=", "bar": 0.95}, "alpha_t_btc": {"op": ">=", "bar": 2.0}, "max_drawdown_daily": {"op": "<=", "bar": 0.30}, "dsr_p_value": {"op": "<", "bar": 0.05}, "coins_with_data": {"op": ">=", "bar": 8}}

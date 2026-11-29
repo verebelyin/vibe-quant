@@ -1,0 +1,11 @@
+# clmmc.10 selection-bias subset: the coins of universe_top20.txt (sha256 4c4fb616...0390978) whose first archived 1h bar is before 2021-01-01
+BTCUSDT
+ETHUSDT
+ZECUSDT
+SOLUSDT
+XRPUSDT
+NEARUSDT
+BNBUSDT
+DOGEUSDT
+UNIUSDT
+ADAUSDT
