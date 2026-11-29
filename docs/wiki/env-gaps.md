@@ -30,3 +30,4 @@
 - 2026-11-18: no design-mode review template; the chief hand-wrote rev-pw-design-1's brief (mkbrief has no design template). Status: candidate self-improve.
 - 2026-11-18: the chief started a bus tail with `&` in a foreground Bash call (no completion notification); recovered with `tail --stop`. Status: seen once.
 - 2026-11-18: a T3 child (DeepSeek) died on a provider network error with uncommitted green work; one same-provider retry continuing in the same worktree finished it. Status: protocol worked.
+- 2026-11-29: recurred with a DeepSeek maker (cc-bnbdefault-2 ended its turn 'waiting' on its gate, work uncommitted; resumed via t3_thread_send). cmd-task.md gate line now names the blocking until-loop (job 20261129-bnb-exit-trend, self-improve).

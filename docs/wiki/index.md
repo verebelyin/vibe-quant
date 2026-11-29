@@ -6,6 +6,7 @@ Historical record kept by the chief-of-staff session (started 2026-11-05). Every
 - [test-suite-speed.md](test-suite-speed.md) — dated measurements and goals for the tests/unit wall time; what moved it
 
 ## Jobs
+- [job-2026-11-29-bnb-exit-trend.md](job-2026-11-29-bnb-exit-trend.md) — BNB fee default everywhere, paper exit fixes, trend test clmmc.10
 - [job-2026-11-21-bugs6.md](job-2026-11-21-bugs6.md) — bug/perf/tooling beads; opspt paper guard (8 fix rounds); approval-prompt fix
 - [job-2026-11-20-testspeed.md](job-2026-11-20-testspeed.md) — cccc test rule, test prune, fast gate, parity removed
 - [job-2026-11-20-board.md](job-2026-11-20-board.md) — bus -> local Vercel Board cutover
