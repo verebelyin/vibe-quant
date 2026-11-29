@@ -4,6 +4,30 @@ Research diary tracking GA strategy discovery experiments, screening verificatio
 
 ---
 
+## 2026-11-29: RESULT clmmc.10 — REJECT: every arm breaks the 30% drawdown bar on the full window (top-20 and pre-2021); the trend-portfolio family is closed
+
+Binding run of the PRE-REGISTRATION below (commit e0037962), unchanged: `nohup scripts/research/trend_top20/run.sh 8` from the main checkout at e0037962 (`data/research/trend-top20/HEAD`), started 2026-11-29 15:31 CET, all 36 evaluates done 15:52 (longest 787 s). Exit codes (`exits.txt`): 32 × 0, 4 × 2. Results, per-run numbers and the summary live only in `data/research/trend-top20/` (gitignored, `git check-ignore` prints the path). Every run reports `fill_granularity=1h`, `verdict: research_only`, family sha256 c0c6db06…, `dsr_num_trials` 16.
+
+**Deviations (before the verdict).**
+1. A first launch at 15:28 was killed after ≤ 11 s (the chief feared the 2 h background-shell limit), 0 results written; its folder is kept as `data/research/trend-top20-aborted-launch/`. The binding launch is the 15:31 one.
+2. **Engine bug in the null, found by this run (bead vibe-quant-clmmc.33).** 4 runs (long_flat top20 full; long_short top20 full, top20 h2, pre2021 full) exited 2 with NT `QUANTITY_MAX` inside a rotation-null draw. Cause: `research.rotate` shifts each segment *forward*, so null decision i trades on the signal of decision i + k; a small k is a near-future trend signal (seed 0 draw 31, u = 0.0123: one draw's equity went from 1e5 to ~1e9 by 2024-04, then the order size overflowed). For each crashed run the own book had already finished and its trial line holds its max drawdown. The null is biased toward FAIL (null Sharpes too high), never toward PASS, so **no `null_percentile` result here is reliable in either direction**, and NC1's PASS cannot detect this kind of bias. Not fixed or re-run here: the verdict below does not use the null.
+
+**Bars on the 6 judged runs per arm (top20 and pre2021 × full/h1/h2).**
+
+| arm | full: max DD ≤ 0.30 (top20 / pre2021) | full: other bars | h1 Sharpe > 0.5 (both cohorts) | h2 Sharpe > 0.5 (both cohorts) | 1h candidate |
+|---|---|---|---|---|---|
+| long_flat | FAIL 0.434 / FAIL 0.434 | top20 undefined (null crash); pre2021: Sharpe, alpha t, DSR p pass, null pass | PASS / PASS | PASS / PASS | no |
+| long_short | FAIL 0.479 / FAIL 0.479 | both undefined (null crash) | PASS / PASS | top20 undefined (null crash) / PASS | no |
+| long_flat_btc | FAIL 0.360 / FAIL 0.372 | Sharpe, alpha t, DSR p pass in both; null: top20 fail, pre2021 pass | PASS / PASS | PASS / PASS | no |
+
+Coins with data ≥ 8 held on every judged run (h1 = 10). The drawdown is the engine's `max_drawdown_daily` on the own book; the null doesn't affect it. The values for the crashed runs come from their trial lines, which equal `research.json` exactly on the two completed runs checked.
+
+**Report-only runs.** legacy8 full: max DD > 0.30 for all 3 arms. legacy8 h1: 6 coins, as declared. y2026: no bar; DSR is not reachable there, as declared.
+
+**Verdict: REJECT.** 0 of 3 arms reach 1h-candidate status. Each one fails the full-window drawdown bar in both judged cohorts, so the result holds whatever a fixed null would say. Per the pre-registration, the family is closed: no other vol target, lookback, filter, coin list or window is run. A lower vol target would cut drawdown mechanically, which is exactly the post-hoc variant the pre-registration rules out; it would have to be a new pre-registration, counted in N, and only with the user's OK. clmmc.19 (1m finalist path) stays closed won't-do. Reading: on these coins a vol-targeted trend book's risk-adjusted numbers clear the Sharpe/alpha/DSR bars, but its drawdown at a 0.40 vol target is 36–48%, not the ≤ 30% the user set.
+
+---
+
 ## 2026-11-29: PRE-REGISTRATION clmmc.10 — diversified volatility-targeted trend on the top-20 universe (family closes on FAIL)
 
 Written and committed before any run of this test (bead vibe-quant-clmmc.10; job 20261129-bnb-exit-trend). Engine: the portfolio engine of clmmc.9 (design `data/swarm/20261122-edge/designs/arch-c9-2.md` §2/§5), main checkout. No price, return or signal of these books has been looked at; only coverage facts (first/last archived 1h bar and funding row per coin). Frozen inputs are committed with this entry in `scripts/research/trend_top20/` (table below); the binding command is `scripts/research/trend_top20/run.sh 8` (36 evaluates: 3 arms × 3 cohorts × 4 windows).
