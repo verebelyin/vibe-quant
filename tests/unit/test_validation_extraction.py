@@ -957,4 +957,4 @@ def test_cost_edge_notes_match_ledger(tmp_path: Any) -> None:
     assert stored["cost_edge"] == ce.to_notes()
 
 
-TURNOVER_T3 = 6291.92  # MEASURED: the first green run (fill notional + the run-end marks)
+TURNOVER_T3 = 6292.16  # MEASURED: the first green run (fill notional + the run-end marks)

@@ -74,8 +74,8 @@ def test_bnb_flag_reaches_worker_venue() -> None:
     assert runner._venue_config().fee_schedule.taker_rate == Decimal("0.00045")
 
 
-def test_screening_runner_default_schedule_unchanged() -> None:
-    """No fee_schedule -> default VIP0 schedule on NT's MakerTakerFeeModel path."""
+def test_screening_runner_default_schedule_is_bnb() -> None:
+    """No fee_schedule -> the default VIP0+BNB schedule on ScheduleFeeModel."""
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.screening.nt_runner import NTScreeningRunner
     from vibe_quant.validation.venue import create_backtest_venue_config
@@ -83,12 +83,12 @@ def test_screening_runner_default_schedule_unchanged() -> None:
     runner = NTScreeningRunner({}, ["BTCUSDT"], "2024-01-01", "2024-02-01")
     venue = runner._venue_config()
     assert venue.fee_schedule == FeeSchedule()
-    assert venue.fee_schedule.is_default
-    assert venue.taker_fee == Decimal("0.0005")
-    assert venue.maker_fee == Decimal("0.0002")
+    assert not venue.fee_schedule.is_instrument_rate
+    assert venue.taker_fee == Decimal("0.00045")
+    assert venue.maker_fee == Decimal("0.00018")
 
     built = create_backtest_venue_config(venue)
-    assert built.fee_model.fee_model_path == ("nautilus_trader.backtest.models:MakerTakerFeeModel")
+    assert built.fee_model.fee_model_path == ("vibe_quant.validation.fee_model:ScheduleFeeModel")
 
     # The worker factory's default is the same schedule.
     fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01")
@@ -135,21 +135,21 @@ def test_discovery_refuses_post_only() -> None:
 
 
 def test_cli_bnb_discount_flag() -> None:
-    """--bnb-discount opts in; --fee-tier defaults to VIP0 and BNB is off by default."""
+    """--no-bnb-discount opts out; the default is the BNB discount at VIP0."""
     from vibe_quant.discovery.run_spec import build_parser
 
     parser = build_parser()
-    opted_in = parser.parse_args(["--run-id", "1", "--bnb-discount"])
+    opted_out = parser.parse_args(["--run-id", "1", "--no-bnb-discount"])
     default = parser.parse_args(["--run-id", "1"])
 
-    assert opted_in.bnb_discount is True
-    assert opted_in.fee_tier == "VIP0"
-    assert default.bnb_discount is False
+    assert opted_out.bnb_discount is False
+    assert opted_out.fee_tier == "VIP0"
+    assert default.bnb_discount is True
     assert default.fee_tier == "VIP0"
 
     assert FeeSchedule(
-        tier=opted_in.fee_tier, bnb_discount=opted_in.bnb_discount
-    ).taker_rate == Decimal("0.00045")
+        tier=opted_out.fee_tier, bnb_discount=opted_out.bnb_discount
+    ).taker_rate == Decimal("0.0005")
     assert FeeSchedule(tier=default.fee_tier, bnb_discount=default.bnb_discount) == FeeSchedule()
 
 
@@ -190,7 +190,7 @@ def test_discovery_notes_record_fee_schedule() -> None:
         "fee_tier": "VIP0",
         "bnb_discount": True,
     }
-    assert notes_for(FeeSchedule())["fee_schedule"] == {
+    assert notes_for(FeeSchedule(bnb_discount=False))["fee_schedule"] == {
         "fee_tier": "VIP0",
         "bnb_discount": False,
     }
@@ -378,7 +378,7 @@ def _run_live_discovery_cli(
 
 def test_live_cli_bnb_reaches_every_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Train, holdout, cross/WFA factory, headline and efficiency runners all carry BNB."""
-    built, notes = _run_live_discovery_cli(tmp_path, monkeypatch, "--bnb-discount")
+    built, notes = _run_live_discovery_cli(tmp_path, monkeypatch)
 
     # train GA fn, holdout, factory call, full-range headline, train-range efficiency
     spans = {(fn.start_date, fn.end_date) for fn in built}
@@ -391,13 +391,14 @@ def test_live_cli_bnb_reaches_every_runner(tmp_path: Path, monkeypatch: pytest.M
     assert notes["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
 
 
-def test_live_cli_default_keeps_vip0_everywhere(
+def test_live_cli_no_bnb_discount_reaches_every_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built, notes = _run_live_discovery_cli(tmp_path, monkeypatch)
+    built, notes = _run_live_discovery_cli(tmp_path, monkeypatch, "--no-bnb-discount")
 
     assert len(built) >= 5
-    assert [fn.fee_schedule for fn in built] == [FeeSchedule()] * len(built)
+    tier = FeeSchedule(bnb_discount=False)
+    assert [fn.fee_schedule for fn in built] == [tier] * len(built)
     assert notes["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": False}
 
 
@@ -510,8 +511,10 @@ def test_screening_open_mark_uses_run_schedule_taker() -> None:
             metrics = runner._extract_metrics({}, engine.get_result(), engine, 0.0)
             return metrics.total_fees
 
-        assert total_fees(FeeSchedule()) == pytest.approx(entry_fee + 0.05 * last_close * 0.0005)
-        assert total_fees(BNB) == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
+        assert total_fees(FeeSchedule()) == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
+        assert total_fees(FeeSchedule(bnb_discount=False)) == pytest.approx(
+            entry_fee + 0.05 * last_close * 0.0005
+        )
     finally:
         engine.reset()
         engine.dispose()
@@ -568,10 +571,11 @@ def _run_screening_cli(
     return run, {"trades": row[0], "fees": row[1], "return": row[2]}
 
 
+@pytest.mark.slow(reason="two real NT screening runs on the BTCUSDT 4h catalog")
 def test_screening_cli_run_completes_and_charges_bnb_fees(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """parameters.bnb_discount -> pipeline -> runner -> a completed run with 0.9x fees."""
+    """No fee key -> pipeline -> runner -> a completed run at the 0.9x BNB fees."""
     from vibe_quant.db.state_manager import StateManager
 
     db = tmp_path / "screening.db"
@@ -581,18 +585,18 @@ def test_screening_cli_run_completes_and_charges_bnb_fees(
 
     default_run, default = _run_screening_cli(db, strategy_id, {})
     default_out = capsys.readouterr().out
-    bnb_run, bnb = _run_screening_cli(db, strategy_id, {"bnb_discount": True})
-    bnb_out = capsys.readouterr().out
+    opt_out_run, opt_out = _run_screening_cli(db, strategy_id, {"bnb_discount": False})
+    opt_out_out = capsys.readouterr().out
 
-    assert default_run["status"] == bnb_run["status"] == "completed"
-    assert default["trades"] == bnb["trades"] > 0
-    assert default["fees"] > 0
-    assert bnb["fees"] == pytest.approx(0.9 * default["fees"], rel=1e-6)
-    assert bnb["return"] > default["return"]
+    assert default_run["status"] == opt_out_run["status"] == "completed"
+    assert default["trades"] == opt_out["trades"] > 0
+    assert opt_out["fees"] > 0
+    assert default["fees"] == pytest.approx(0.9 * opt_out["fees"], rel=1e-6)
+    assert default["return"] > opt_out["return"]
     # The schedule is logged (no fee_schedule key lands in backtest_runs.parameters).
-    assert "'bnb_discount': True" in bnb_out
-    assert "'bnb_discount': False" in default_out
-    assert "fee_schedule" not in bnb_run["parameters"]
+    assert "'bnb_discount': True" in default_out
+    assert "'bnb_discount': False" in opt_out_out
+    assert "fee_schedule" not in default_run["parameters"]
 
 
 def test_discovery_cli_tiny_real_run_completes_and_records_bnb(
@@ -611,7 +615,7 @@ def test_discovery_cli_tiny_real_run_completes_and_records_bnb(
         timeframe="4h",
         start_date="2024-01-01",
         end_date="2024-03-01",
-        parameters={"bnb_discount": True},
+        parameters={},
     )
     state.close()
     monkeypatch.setattr(
@@ -622,7 +626,7 @@ def test_discovery_cli_tiny_real_run_completes_and_records_bnb(
             "--timeframe", "4h", "--start-date", "2024-01-01", "--end-date", "2024-03-01",
             "--eval-windows", "1", "--train-test-split", "0", "--max-workers", "-1",
             "--no-dsr", "--no-bootstrap-ci", "--no-buy-hold-gate", "--seed", "7",
-            "--bnb-discount", "--db", str(db),
+            "--db", str(db),
         ],
     )  # fmt: skip
     assert cli.main() == 0

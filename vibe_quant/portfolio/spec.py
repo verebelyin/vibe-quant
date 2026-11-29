@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from vibe_quant.errors import DataUnavailableError
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.overfitting.dsr import DeflatedSharpeRatio
 
 if TYPE_CHECKING:
@@ -334,10 +335,12 @@ class CarrySpec:
         return cls(symbols=tuple(symbols), start_ns=_date_ns(start), end_ns=_date_ns(end), **kw)
 
     def to_json(self) -> dict[str, Any]:
-        """The 7 base keys; a variant adds its own keys only when on (default hash kept).
+        """The 7 base keys, ``fee_schedule`` and any variant's own on keys.
 
-        A trend spec adds every economic input, including the frozen SMA
-        lookbacks and its vol lookback (C9-7).
+        ``fee_schedule`` is an economic input: a run's results depend on the rate it
+        charges, so two fee bases must not share a spec hash (B8). A trend spec adds
+        every economic input too, including the frozen SMA lookbacks and its vol
+        lookback (C9-7).
         """
         payload: dict[str, Any] = {
             "symbols": list(self.symbols),
@@ -347,6 +350,7 @@ class CarrySpec:
             "legs_divisor": self.legs_divisor,
             "gross": self.gross,
             "band": self.band,
+            "fee_schedule": FeeSchedule().to_notes(),
         }
         if self.weighting == "inverse_vol":
             payload["weighting"] = self.weighting

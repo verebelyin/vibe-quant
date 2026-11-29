@@ -23,6 +23,7 @@ from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 from tests.unit.fake_engine import FakePosition, fake_engine, fake_slippage, fake_venue
 from tests.unit.test_audit_metrics_fills import IID
 from vibe_quant.data.catalog import create_instrument, get_bar_type
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.modeled_costs import DEFAULT_AVG_BAR_VOLUME, DEFAULT_BAR_VOLATILITY
 from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.extraction import extract_results, extract_trades
@@ -125,8 +126,10 @@ def test_open_position_at_end_is_marked_not_dropped(latency_engine: BacktestEngi
     assert trade.exit_reason == "end_of_data"
     assert trade.exit_price == 10400.0
     unrealized = 0.05 * (10400.0 - entry)
+    # The default schedule (VIP0 + BNB): NT charged the entry at the instrument's own
+    # 0.0005, and the run-end mark uses the schedule's 0.00045 taker.
     entry_fee = 0.05 * entry * 0.0005
-    exit_fee = 0.05 * 10400.0 * 0.0005
+    exit_fee = 0.05 * 10400.0 * float(FeeSchedule().taker_rate)
     assert trade.net_pnl == pytest.approx(unrealized - entry_fee - exit_fee)
     # headline return now includes the open trade (NT's PnL% only had -entry_fee)
     assert result.total_return == pytest.approx((unrealized - entry_fee - exit_fee) / 1000.0)

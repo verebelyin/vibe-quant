@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from vibe_quant.validation.random_baseline import (
+    DEFAULT_TAKER_FEE,
     BaselineConfig,
     OHLCBar,
     _compute_metrics,
@@ -160,6 +161,20 @@ class TestComputeMetrics:
         metrics = _compute_metrics(trades, taker_fee=0.0, bars=_daily_bars(15))
         assert isfinite(metrics.profit_factor)
         assert metrics.profit_factor == PROFIT_FACTOR_CAP
+
+
+class TestDefaultFeeBasis:
+    """The default taker rate is the current schedule; a known champion keeps its own."""
+
+    def test_default_taker_fee_is_the_schedule(self):
+        """A new baseline charges the default (VIP0 + BNB) rate, not the old 0.05%."""
+        from vibe_quant.fees import FeeSchedule
+        from vibe_quant.validation.random_baseline import CHAMPION_CONFIGS
+
+        assert DEFAULT_TAKER_FEE == float(FeeSchedule().taker_rate) == 0.00045
+        assert BaselineConfig(sl_pct=2.0, tp_pct=3.0).taker_fee == 0.00045
+        # A historical champion comparison keeps the rate the champion was found under.
+        assert {c.taker_fee for c in CHAMPION_CONFIGS.values()} == {0.0005}
 
 
 class TestRunRandomShortBaseline:

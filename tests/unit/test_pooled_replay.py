@@ -77,7 +77,14 @@ def _discovery_run(state: StateManager, entries: list[dict[str, Any]], grid: boo
     )  # fmt: skip
     state.update_backtest_run_status(run_id, "completed")
     state.save_backtest_result(run_id, {"total_trades": 0}, trades=[])
-    notes: dict[str, Any] = {"type": "discovery", "symbol_agg": "pooled", "top_strategies": entries}
+    notes: dict[str, Any] = {
+        "type": "discovery",
+        "symbol_agg": "pooled",
+        "top_strategies": entries,
+        # The effective schedule: without it the parent reads as a legacy no-BNB run and
+        # the replay child is built at a different cost than the headline it repeats.
+        "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
+    }
     if grid:
         notes["bankroll_grid"] = {"cells": [CELL]}
     state.update_result_notes(run_id, json.dumps(notes))

@@ -1570,11 +1570,12 @@ class PaperTradingNode:
                     ),
                 }
             )
-        # A non-default validated fee schedule cannot be reproduced by paper: the
-        # live Binance account charges the exchange's own commission. Surface it
-        # so a completed BNB run never claims an exact match without fee evidence.
+        # Paper's Binance account charges the exchange's own commission, which is
+        # the default schedule (VIP0, fees paid in BNB: the user's account setting,
+        # bd vibe-quant-ugazp). Any other validated schedule cannot be reproduced:
+        # surface it so such a run never claims an exact match without fee evidence.
         fee = validated.get("fee_schedule")
-        if isinstance(fee, dict) and not FeeSchedule.from_params(fee).is_default:
+        if isinstance(fee, dict) and FeeSchedule.from_params(fee) != FeeSchedule():
             diff.append(
                 {
                     "field": "fee_schedule",

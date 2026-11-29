@@ -1411,6 +1411,7 @@ def test_default_artifacts_unchanged(
         "legs_divisor": 3,
         "gross": 1.0,
         "band": 0.10,
+        "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
     }
     fills = pd.read_parquet(out_dir / "fills.parquet")
     assert list(fills.columns) == ["ts", "symbol", "steps", "qty", "price", "fee", "reduce_only"]
@@ -1524,7 +1525,7 @@ def test_trend_hour_run_is_labelled_research_with_provenance(
     """R53: stdout line 1 is the research label; R54/R50/R64: the trend summary carries
     sources, the snapshot, data fingerprints, costs, coverage, the gross drift, the
     spread and both funding counters; fills carry their spread (R48)."""
-    from vibe_quant.portfolio.instruments import FEE_SOURCE, load_snapshot
+    from vibe_quant.portfolio.instruments import CHARGED_FEE_SOURCE, load_snapshot
 
     archive = _trend_archive(tmp_path, monkeypatch)
     out_dir = tmp_path / "out"
@@ -1545,8 +1546,8 @@ def test_trend_hour_run_is_labelled_research_with_provenance(
     assert summary["instruments"] == {"path": snapshot.path.name, "sha256": snapshot.sha256}
     assert summary["universe"] is None
     assert summary["costs"] == {
-        "fee_source": FEE_SOURCE,
-        "taker_fee": dict.fromkeys(_SYMBOLS, "0.0005"),
+        "fee_source": CHARGED_FEE_SOURCE,
+        "taker_fee": dict.fromkeys(_SYMBOLS, "0.00045"),
         "spread": 0.0001,
         "spread_source": "DEFAULT_SPREAD (spread table not landed)",
         "funding": "per-interval, causal fallback",

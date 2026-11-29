@@ -620,19 +620,20 @@ class DiscoveryRecord:
         The parent's ``notes.fee_schedule`` is authoritative: a promoted or replayed
         child must be judged at the schedule the champion was found under. A run
         that predates the schedule (no ``fee_schedule`` in its notes) was found at
-        VIP0 without BNB, so the child gets no fee keys and is tagged
+        VIP0 without BNB, so the child gets ``bnb_discount: false`` and is tagged
         ``legacy_default_vip0``. A recorded schedule that cannot be parsed fails
-        closed (409) instead of silently reverting to VIP0.
+        closed (409) instead of silently reverting to the default.
 
         Returns:
-            ``(fee run parameters, source tag)``; the parameters are empty for the
-            default schedule so default children keep their stored parameters.
+            ``(fee run parameters, source tag)``; only off-default keys are given
+            (``bnb_discount: false``, a non-VIP0 tier), so a default child keeps
+            its stored parameters.
         """
         from vibe_quant.fees import DEFAULT_TIER, FeeSchedule
 
         raw = self.payload.get("fee_schedule")
         if raw is None:
-            return {}, "legacy_default_vip0"
+            return {"bnb_discount": False}, "legacy_default_vip0"
         try:
             if not isinstance(raw, dict):
                 raise ValueError(f"expected an object, got {raw!r}")
@@ -642,8 +643,8 @@ class DiscoveryRecord:
                 f"discovery run {self.run_id} has an unreadable notes.fee_schedule: {exc}"
             ) from exc
         fee_params: dict[str, object] = {}
-        if schedule.bnb_discount:
-            fee_params["bnb_discount"] = True
+        if not schedule.bnb_discount:
+            fee_params["bnb_discount"] = False
         if schedule.tier != DEFAULT_TIER:
             fee_params["fee_tier"] = schedule.tier
         return fee_params, "discovery_notes"

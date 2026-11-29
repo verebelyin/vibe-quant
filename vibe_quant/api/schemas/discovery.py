@@ -146,9 +146,9 @@ class DiscoveryLaunchRequest(BaseModel):
     # the run; forwarded and stored only when true, so a default launch is unchanged.
     null_gate: StrictBool = False
     # Charge the BNB-discounted (x0.9) fee schedule on every screening backtest
-    # of this discovery (bd vibe-quant-2gyk1.4). Recorded in run parameters and
-    # forwarded to the CLI only when true; the default keeps VIP0.
-    bnb_discount: StrictBool = False
+    # of this discovery: the default (bd vibe-quant-ugazp). Recorded in run
+    # parameters and forwarded to the CLI only when false (the opt-out).
+    bnb_discount: StrictBool = True
     # The VIP fee tier of every screening backtest; forwarded and stored only when it is
     # not the VIP0 default, so a default launch keeps its stored params and argv unchanged.
     fee_tier: FeeTier = "VIP0"

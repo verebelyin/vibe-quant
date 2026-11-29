@@ -45,7 +45,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 SNAPSHOT_PATH = Path(__file__).with_name("research_instruments.json")
+#: The snapshot's instrument fee: the VIP0 tier rate, like the catalog instruments.
+#: A run charges :data:`CHARGED_FEE_SOURCE` on top (:func:`with_fee_schedule`).
 FEE_SOURCE = "FeeSchedule VIP0 (no BNB discount)"
+#: What a portfolio run charges: the default fee schedule (VIP0 + BNB, bd vibe-quant-ugazp).
+CHARGED_FEE_SOURCE = "FeeSchedule default (VIP0, BNB discount)"
 DERIVATION = (
     "price_increment = PRICE_FILTER tickSize when every archived 1h close with open_time < "
     "cutoff is a multiple of it, else 10^-p with p the most decimal places of tickSize and "
@@ -126,6 +130,20 @@ def research_instrument(snapshot: ResearchSnapshot, symbol: str) -> CryptoPerpet
     )
 
 
+def with_fee_schedule(instrument: CryptoPerpetual) -> CryptoPerpetual:
+    """``instrument`` with its maker/taker fee set to the default :class:`FeeSchedule`.
+
+    Both carry executors charge ``instrument.taker_fee`` (NT's MakerTakerFeeModel and
+    :func:`~vibe_quant.portfolio.sizing.nt_commission`), so the loaders apply the run's
+    schedule here, once, for the snapshot (1h) and the catalog (1m) instruments alike.
+    """
+    fees = FeeSchedule()
+    data = CryptoPerpetual.to_dict(instrument)
+    data["maker_fee"] = str(fees.maker_rate)
+    data["taker_fee"] = str(fees.taker_rate)
+    return CryptoPerpetual.from_dict(data)
+
+
 # ---------------------------------------------------------------------------
 # Offline builder
 # ---------------------------------------------------------------------------
@@ -193,7 +211,7 @@ def _symbol_entry(
     initial = _positive(symbol, "requiredMarginPercent", entry.get("requiredMarginPercent"))
     maint = _positive(symbol, "maintMarginPercent", entry.get("maintMarginPercent"))
     increment = _increment(tick, closes)
-    fees = FeeSchedule()
+    fees = FeeSchedule(bnb_discount=False)  # the tier rate (FEE_SOURCE), not the run's charge
     digest = hashlib.sha256(
         "".join(f"{open_ms}:{close!r}\n" for open_ms, close in closes).encode()
     ).hexdigest()

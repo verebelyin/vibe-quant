@@ -18,7 +18,7 @@ import pytest
 
 from vibe_quant.db import run_lifecycle, state_manager
 from vibe_quant.db.connection import get_connection
-from vibe_quant.db.schema import _USER_VERSION_V16
+from vibe_quant.db.schema import _USER_VERSION_V17
 from vibe_quant.db.state_manager import (
     BANKROLL_JOB_ID_BASE,
     BankrollAdmission,
@@ -848,7 +848,7 @@ def test_schema(db_path: Path) -> None:
     before = {t: raw.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
     user_version = raw.execute("PRAGMA user_version").fetchone()[0]
     raw.close()
-    assert user_version == _USER_VERSION_V16
+    assert user_version == _USER_VERSION_V17
 
     errors: list[BaseException] = []
     barrier = threading.Barrier(2)

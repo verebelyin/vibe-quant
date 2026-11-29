@@ -210,7 +210,7 @@ def test_from_params_defaults_match_launchsettings() -> None:
     for entry_point, order in PARSE_ORDER.items():
         launch = LaunchSettings.from_params({}, order)
         assert launch == LaunchSettings(), entry_point
-        assert (launch.fee_schedule.tier, launch.fee_schedule.bnb_discount) == ("VIP0", False)
+        assert (launch.fee_schedule.tier, launch.fee_schedule.bnb_discount) == ("VIP0", True)
         assert (launch.liquidation.mode, launch.liquidation.leverage) == ("off", 10.0)
         assert (
             launch.sizing.max_position_pct,

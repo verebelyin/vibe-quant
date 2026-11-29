@@ -90,7 +90,8 @@ export function BacktestLaunchForm() {
   const [timeframe, setTimeframe] = useState("1m");
   // Validation-only fields
   const [latencyPreset, setLatencyPreset] = useState("");
-  const [bnbDiscount, setBnbDiscount] = useState(false);
+  // The user pays fees in BNB: checked by default, so a default run sends no key.
+  const [bnbDiscount, setBnbDiscount] = useState(true);
   // Validation-only: post-only maker entries (D3-6), with their knobs.
   const [entryOrder, setEntryOrder] = useState<BacktestLaunchRequestEntryOrder>("market");
   const [makerOffsetTicks, setMakerOffsetTicks] = useState(1);

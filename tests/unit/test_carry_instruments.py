@@ -185,7 +185,11 @@ def test_missing_symbol_names_the_snapshot_sha(tmp_path: Path) -> None:
 
 
 def test_snapshot_instrument_matches_its_entry(tmp_path: Path) -> None:
-    """R50: the instrument carries the snapshot filters and the VIP0 taker fee."""
+    """R50: the instrument carries the snapshot filters and the VIP0 tier taker fee.
+
+    The snapshot stores the TIER rate (its FEE_SOURCE); a run applies the default
+    BNB schedule on top with ``with_fee_schedule``.
+    """
     out = tmp_path / "research_instruments.json"
     out.write_bytes(
         _build(
@@ -197,8 +201,9 @@ def test_snapshot_instrument_matches_its_entry(tmp_path: Path) -> None:
     instrument = research_instrument(load_snapshot(out), "ADAUSDT")
     spec = InstrumentSpec.from_instrument(instrument)
     assert spec == InstrumentSpec("ADAUSDT", Decimal("1"), Decimal("1"), 5.0, Decimal("0.0005"))
-    assert spec.taker_fee == FeeSchedule().taker_rate
-    assert instrument.maker_fee == FeeSchedule().maker_rate
+    tier = FeeSchedule(bnb_discount=False)
+    assert spec.taker_fee == tier.taker_rate
+    assert instrument.maker_fee == tier.maker_rate
     assert instrument.price_increment.as_decimal() == Decimal("0.0001")
     assert float(instrument.make_price(0.6175)) == 0.6175
     assert str(instrument.id) == "ADAUSDT-PERP.BINANCE"
@@ -217,9 +222,10 @@ def test_committed_snapshot_covers_the_universe() -> None:
         if line.strip() and not line.startswith("#")
     ]
     assert sorted(data["symbols"]) == sorted(symbols)
+    tier = FeeSchedule(bnb_discount=False)
     for symbol in symbols:
         instrument = research_instrument(snapshot, symbol)
-        assert instrument.taker_fee == FeeSchedule().taker_rate
+        assert instrument.taker_fee == tier.taker_rate
 
 
 def test_snapshot_records_the_local_fetch_time(tmp_path: Path) -> None:

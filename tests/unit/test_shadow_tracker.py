@@ -60,7 +60,7 @@ NOW = datetime(2026, 11, 22, 18, tzinfo=UTC)
 F = date(2026, 11, 23)  # first forward day of a row enrolled at NOW
 RUN_START = date(2026, 5, 27)  # F - 180 days
 FAR = date(2030, 1, 1)  # `today` far ahead: the faked coverage day C decides
-VENUE = '{"taker_fee":0.0005}'
+VENUE = '{"fee_schedule":{"bnb_discount":false,"tier":"VIP0"},"taker_fee":0.0005}'
 
 
 def _idx(d: date) -> int:
@@ -97,7 +97,7 @@ class World:
     default: Callable[[date], float] = flat
     C: date = F
     reason: str | None = None
-    venue: str = VENUE
+    taker_fee: float = 0.0005
     runs: list[dict[str, object]] = field(default_factory=list)
     coverage_calls: list[dict[str, object]] = field(default_factory=list)
     force_stop: str | None = None
@@ -108,9 +108,21 @@ class World:
     fallback: int = 0
     perturb: dict[date, float] = field(default_factory=dict)
 
+    def venue(self, params: object) -> str:
+        """The resolved venue, as ``_create_venue_config`` builds it from the run params.
+
+        The fee basis comes from the run's parameters (a missing ``bnb_discount`` is the
+        current default, BNB), so an old row that stored ``{}`` resolves BNB while its
+        frozen no-BNB venue still says otherwise.
+        """
+        bnb = params.get("bnb_discount", True) if isinstance(params, dict) else True
+        fee: dict[str, object] = {"fee_tier": "VIP0", "bnb_discount": bnb}
+        return json.dumps({"fee_schedule": fee, "taker_fee": self.taker_fee}, sort_keys=True)
+
     def identity(
         self, name: str, rc: dict[str, object], detail: str | None, latency: str | None
     ) -> dict[str, object]:
+        params = rc["parameters"]
         return {
             "v": 1,
             "strategy_name": name,
@@ -122,8 +134,8 @@ class World:
             "end_date": rc["end_date"],
             "detail_timeframe": detail or "1m",
             "latency_preset": latency or "cloud",
-            "venue": self.venue,
-            "launch": json.dumps(rc["parameters"], sort_keys=True, separators=(",", ":")),
+            "venue": self.venue(params),
+            "launch": json.dumps(params, sort_keys=True, separators=(",", ":")),
             "entry_order": "market",
         }
 
@@ -916,7 +928,7 @@ def test_flat_prefix_input_change(env: Env) -> None:
     """R29: every stored day reproduces, but a frozen input (the venue fee) changed: retired."""
     sid = env.enrol()
     env.update(F + timedelta(days=10))
-    env.world.venue = '{"taker_fee":0.0004}'
+    env.world.taker_fee = 0.0004
     env.update(F + timedelta(days=11))
     row = env.row(sid)
     assert (row["state"], row["state_reason"]) == ("retired", "inputs changed: venue")
@@ -929,6 +941,72 @@ def test_instrument_change_retires(env: Env, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(tracker, "_instrument_identity", lambda syms: {"BTCUSDT": "{}"})
     env.update(F + timedelta(days=11))
     assert env.row(sid)["state_reason"] == "inputs changed: instrument"
+
+
+def test_legacy_row_written_before_the_v17_stamp_still_tracks(env: Env) -> None:
+    """A pre-v17 shadow row stored ``parameters: {}`` while its frozen venue says no-BNB.
+
+    Before the BNB default, an empty launch meant no-BNB, so such a row froze that venue.
+    The daily update resolves the CURRENT default (BNB) from the empty parameters and
+    retired the row as ``inputs changed: venue``; recovering the fee from the frozen venue
+    keeps it tracking.
+    """
+    sid = env.enrol()
+    env.update(F + timedelta(days=10))
+    assert len(env.days(sid)) == 10
+
+    # Rewrite the row exactly as v16 code wrote it: empty launch, no-BNB venue.
+    conn = env.sm.conn
+    raw = json.loads(conn.execute("SELECT frozen_identity FROM shadow_strategies").fetchone()[0])
+    raw["launch"] = "{}"
+    raw["venue"] = '{"fee_schedule":{"bnb_discount":false,"tier":"VIP0"},"taker_fee":0.0005}'
+    conn.execute(
+        "UPDATE shadow_strategies SET parameters = '{}', frozen_identity = ?",
+        (json.dumps(raw),),
+    )
+    conn.commit()
+
+    env.update(F + timedelta(days=11))
+    row = env.row(sid)
+    assert (row["state"], row["state_reason"]) == ("tracking", None)
+
+
+def test_a_real_fee_change_still_retires(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit fee basis that differs from the frozen one is an economic change."""
+    frozen = env.world.identity(
+        "rsi-btc",
+        {
+            "symbols": ["BTCUSDT"],
+            "parameters": {"bnb_discount": False},
+            "start_date": RUN_START.isoformat(),
+            "end_date": "2026-11-27",
+        },
+        "1m",
+        "cloud",
+    )
+    current = {**frozen, "launch": json.dumps({"bnb_discount": True})}
+    monkeypatch.setattr(tracker, "_frozen_extras", lambda syms, arch: {})
+    change = tracker._check_run(
+        {"symbols": ["BTCUSDT"], "frozen_identity": frozen},
+        ValidationResult(run_id=1, strategy_name="rsi-btc"),
+        current,
+        run_start=RUN_START,
+        first=F,
+        c_day=date(2026, 11, 30),
+        archive=env.arch,
+    )
+    assert change is not None
+    assert (change.to_state, change.reason) == ("retired", "inputs changed: launch")
+
+
+def test_a_real_taker_fee_change_still_retires(env: Env) -> None:
+    """The venue's taker rate changing is still a changed input (not a fee-key spelling)."""
+    sid = env.enrol()
+    env.update(F + timedelta(days=10))
+    env.world.taker_fee = 0.0004
+    env.update(F + timedelta(days=11))
+    row = env.row(sid)
+    assert (row["state"], row["state_reason"]) == ("retired", "inputs changed: venue")
 
 
 def test_epoch_identical_keeps(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -982,7 +1060,7 @@ def test_reenrol_fresh_clock(env: Env) -> None:
     env.world.default = small
     old = env.enrol()
     env.update(F + timedelta(days=10))
-    env.world.venue = '{"taker_fee":0.0004}'
+    env.world.taker_fee = 0.0004
     env.update(F + timedelta(days=11))
     assert env.row(old)["state"] == "retired"
     later = datetime(2026, 12, 24, 6, tzinfo=UTC)

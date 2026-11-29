@@ -196,7 +196,7 @@ def test_non_grid_forwards_the_run_launch(tmp_path: Path) -> None:
         tmp_path,
         [
             "--fee-tier", "VIP0",
-            "--bnb-discount",
+            "--no-bnb-discount",
             "--leverage", "5",
             "--liquidation-mode", "isolated",
             "--max-position-pct", "2",
@@ -208,7 +208,7 @@ def test_non_grid_forwards_the_run_launch(tmp_path: Path) -> None:
         assert exit_code == 0
         assert launches == [
             LaunchSettings(
-                fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=True),
+                fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
                 liquidation=LiquidationSettings(mode="isolated", leverage=5.0),
                 sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
                 entry_order="market",
@@ -225,7 +225,7 @@ def test_non_grid_forwards_the_run_rows_entry_order(tmp_path: Path) -> None:
         tmp_path,
         [
             "--fee-tier", "VIP0",
-            "--bnb-discount",
+            "--no-bnb-discount",
             "--leverage", "5",
             "--liquidation-mode", "isolated",
             "--max-position-pct", "2",
@@ -237,7 +237,7 @@ def test_non_grid_forwards_the_run_rows_entry_order(tmp_path: Path) -> None:
         assert exit_code == 0
         assert launches == [
             LaunchSettings(
-                fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=True),
+                fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
                 liquidation=LiquidationSettings(mode="isolated", leverage=5.0),
                 sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
                 entry_order="limit",

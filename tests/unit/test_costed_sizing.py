@@ -238,12 +238,12 @@ def test_screening_entry_sized_on_costed_balance(
     paid = 3 * RATE * first[2] * first[3]
     assert paid == pytest.approx(0.3)
     nt_balance = 1000.0 + run.positions[0].realized_pnl.as_double()
-    assert nt_balance == pytest.approx(1098.2802)
-    # sized on the bar close 120.0 in 0.001 steps: costed balance 1097.9802, NT balance 1098.2802
-    assert second[2] == 9.149
+    assert nt_balance == pytest.approx(1098.35218)  # the 0.9x fees leave 0.072 more than VIP0
+    # sized on the bar close 120.0 in 0.001 steps: costed balance 1098.05218, NT 1098.35218
+    assert second[2] == 9.15
     # outbox mode returns early from on_stop, yet the ledger was told the run stopped first
     assert run.ledgers[0].stopped_ns is not None
-    assert math.floor(nt_balance / 120.0 * 1000) / 1000 == 9.152  # the pre-fix size
+    assert math.floor(nt_balance / 120.0 * 1000) / 1000 == 9.152  # NT balance alone (pre-fix)
 
 
 # ---------------------------------------------------------------- 1d refined exit (R5/R6/R7/R7b)
@@ -274,10 +274,10 @@ def test_close_finalized_before_same_bar_sizing(
     assert sells[0][4] == 1_704_585_599_999_000_000  # Jan-6 23:59:59.999, the boundary
     assert buys[1][4] - sells[0][4] == 60_000_000_000  # the next fill tick
     nt_balance = 1000.0 + run.positions[0].realized_pnl.as_double()
-    assert nt_balance == pytest.approx(1098.2802)
-    # costed 1098.2802 - 0.7 = 1097.5802 -> 9.146 (boundary funding 0.8 would size 9.145; the
-    # unfinalized close, i.e. NT's balance alone, 9.152)
-    assert buys[1][2] == 9.146
+    assert nt_balance == pytest.approx(1098.35218)
+    # costed 1098.35218 - 0.7 = 1097.65218 -> 9.147 (boundary funding 0.8 would size lower;
+    # the unfinalized close, i.e. NT's balance alone)
+    assert buys[1][2] == 9.147
     assert run.ledgers[0].finalized[next(iter(run.ledgers[0].finalized))] == pytest.approx(0.7)
 
 
@@ -318,7 +318,7 @@ def test_costed_nonpositive_skips_entries(tmp_path: Path, monkeypatch: pytest.Mo
     assert set(skips) == {"no_equity"}
     assert skips["no_equity"] >= 10
     nt_balance = 1000.0 + run.positions[0].realized_pnl.as_double()
-    assert nt_balance == pytest.approx(1098.2802)  # NT alone would have re-entered
+    assert nt_balance == pytest.approx(1098.35218)  # NT alone would have re-entered
 
 
 def test_costed_nonpositive_log_text() -> None:
@@ -395,15 +395,15 @@ def test_zero_costs_bit_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     ]
     m = run.metrics
     assert (m.sharpe_ratio, m.total_trades, m.total_return) == (
-        7.739837154601049,
+        7.750752380730687,
         2,
-        0.09626630239999995,
+        0.09644815216000012,
     )
     assert (m.profit_factor, m.max_drawdown, m.total_funding, m.total_fees) == (
-        48.80099166909108,
-        0.0018336828798334555,
+        51.65480143399725,
+        0.0017335312613482735,
         0.0,
-        1.8184976,
+        1.63664784,
     )
 
 
@@ -418,7 +418,7 @@ def test_overlay_on_sizes_on_costed_balance(
         liquidation=LiquidationSettings(mode="isolated"),
     )
     run = run_screening(monkeypatch, catalog, _archive(tmp_path), _dsl(), launch=launch)
-    assert [f[2] for f in _entries(run)] == [10.0, 9.149]
+    assert [f[2] for f in _entries(run)] == [10.0, 9.15]
     assert run.metrics.liquidation_count == 0
 
 

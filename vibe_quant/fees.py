@@ -1,8 +1,12 @@
 """Binance USDT-M perpetual fee schedule (bd vibe-quant-2gyk1.4, D3-1).
 
 A single immutable schedule is threaded through the backtest stack. The default
-(VIP0, no BNB discount) keeps NT's ``MakerTakerFeeModel`` path, so every
-pre-existing number stays bit-identical; the discounts are opt-in.
+is VIP0 WITH the BNB discount (user 2026-11-29, bd vibe-quant-ugazp: the user
+pays futures fees in BNB); ``bnb_discount=False`` is the opt-out and is the
+only value stored in run parameters. Runs created before that default flipped
+were stamped ``bnb_discount: false`` by schema migration v17, so a missing key
+always means the current default. VIP0 without BNB is the instrument
+definitions' own rate (NT's ``MakerTakerFeeModel`` path).
 """
 
 from __future__ import annotations
@@ -25,6 +29,9 @@ BNB_DISCOUNT_FACTOR = Decimal("0.9")
 
 DEFAULT_TIER = "VIP0"
 
+#: The user pays USDT-M fees in BNB (user 2026-11-29, bd vibe-quant-ugazp).
+DEFAULT_BNB_DISCOUNT = True
+
 #: The tier names the launch APIs accept; mirrors the keys of :data:`BINANCE_USDTM_TIERS`.
 FeeTier = Literal["VIP0"]
 
@@ -39,7 +46,7 @@ class FeeSchedule:
     """
 
     tier: str = DEFAULT_TIER
-    bnb_discount: bool = False
+    bnb_discount: bool = DEFAULT_BNB_DISCOUNT
 
     def __post_init__(self) -> None:
         # A list/dict tier would raise TypeError (unhashable) at the lookup; runners and
@@ -64,8 +71,9 @@ class FeeSchedule:
         return rate * BNB_DISCOUNT_FACTOR if self.bnb_discount else rate
 
     @property
-    def is_default(self) -> bool:
-        """True for VIP0 without the BNB discount (the NT MakerTakerFeeModel path)."""
+    def is_instrument_rate(self) -> bool:
+        """True for VIP0 without the BNB discount: the rates on the instrument
+        definitions, so NT's MakerTakerFeeModel charges it unchanged."""
         return self.tier == DEFAULT_TIER and not self.bnb_discount
 
     def to_notes(self) -> dict[str, Any]:
@@ -77,5 +85,5 @@ class FeeSchedule:
         """Build a schedule from run parameters (``fee_tier``, ``bnb_discount``)."""
         return cls(
             tier=params.get("fee_tier", DEFAULT_TIER),
-            bnb_discount=params.get("bnb_discount", False),
+            bnb_discount=params.get("bnb_discount", DEFAULT_BNB_DISCOUNT),
         )

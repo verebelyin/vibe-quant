@@ -263,15 +263,20 @@ _GENOME_DSL: dict[str, object] = {
 @pytest.mark.parametrize(
     ("notes", "expected"),
     [
-        ({}, ("ok", ({}, "legacy_default_vip0"))),
-        ({"fee_schedule": None}, ("ok", ({}, "legacy_default_vip0"))),
+        ({}, ("ok", ({"bnb_discount": False}, "legacy_default_vip0"))),
+        ({"fee_schedule": None}, ("ok", ({"bnb_discount": False}, "legacy_default_vip0"))),
         ({"fee_schedule": []}, unreadable("fee_schedule", "expected an object, got []")),
+        # The default (VIP0 + BNB) stores no fee key, so a child keeps the default.
         (
             {"fee_schedule": {"tier": "VIP0", "bnb_discount": True}},
-            ("ok", ({"bnb_discount": True}, "discovery_notes")),
+            ("ok", ({}, "discovery_notes")),
+        ),
+        (
+            {"fee_schedule": {"tier": "VIP0", "bnb_discount": False}},
+            ("ok", ({"bnb_discount": False}, "discovery_notes")),
         ),
     ],
-    ids=["absent", "null", "list", "bnb_discount"],
+    ids=["absent", "null", "list", "bnb_default", "no_bnb"],
 )
 def test_fee_rows(
     state: StateManager, notes: dict[str, object], expected: tuple[object, ...]
@@ -1097,19 +1102,23 @@ def test_rejection_ledger_top_k_is_unchanged() -> None:
 @pytest.mark.parametrize(
     ("payload", "screening", "validation"),
     [
-        ({"symbol_agg": "pooled"}, {"symbol_agg": "pooled"}, {}),
-        ({"symbol_agg": "worst"}, {}, {}),
-        ({}, {}, {}),
+        ({"symbol_agg": "pooled"}, {"bnb_discount": False, "symbol_agg": "pooled"},
+         {"bnb_discount": False}),
+        ({"symbol_agg": "worst"}, {"bnb_discount": False}, {"bnb_discount": False}),
+        ({}, {"bnb_discount": False}, {"bnb_discount": False}),
         ({"symbol_agg": "pooled", "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True}},
-         {"bnb_discount": True, "symbol_agg": "pooled"}, {"bnb_discount": True}),
+         {"symbol_agg": "pooled"}, {}),
+        ({"symbol_agg": "pooled", "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": False}},
+         {"bnb_discount": False, "symbol_agg": "pooled"}, {"bnb_discount": False}),
     ],
-    ids=["pooled", "worst", "legacy", "pooled-with-fees"],
+    ids=["pooled", "worst", "legacy", "pooled-with-fees", "pooled-no-bnb"],
 )  # fmt: skip
 def test_child_params_symbol_agg_screening_children_only(
     payload: dict[str, Any], screening: dict[str, object], validation: dict[str, object]
 ) -> None:
     """Q12 exact replay: a screening child of a pooled run runs the pooled evaluator; a
-    validation child stays one shared account (no ``symbol_agg`` key)."""
+    validation child stays one shared account (no ``symbol_agg`` key). A run whose notes
+    carry no ``fee_schedule`` ran without BNB, so its child is stamped ``bnb_discount: false``."""
     child = DiscoveryRecord(7, payload).child_params(0)
     assert child.run_parameters(screening=True) == screening
     assert child.run_parameters() == validation

@@ -26,7 +26,7 @@ from vibe_quant.discovery.config_check import (
     parse_cross_window_months,
     plan_windows,
 )
-from vibe_quant.fees import DEFAULT_TIER, FeeSchedule
+from vibe_quant.fees import DEFAULT_BNB_DISCOUNT, DEFAULT_TIER, FeeSchedule
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import (
     DEFAULT_LEVERAGE,
@@ -354,9 +354,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--bnb-discount",
+        dest="bnb_discount",
         action="store_true",
-        help="Charge the BNB-discounted fee rate (x0.9: VIP0 maker 0.00018 / "
-        "taker 0.00045) instead of the tier rate.",
+        default=DEFAULT_BNB_DISCOUNT,
+        help="Charge the BNB-discounted fee rate (the default). Accepted as the "
+        "historic positive spelling; an enabled discount is not stored.",
+    )
+    parser.add_argument(
+        "--no-bnb-discount",
+        dest="bnb_discount",
+        action="store_false",
+        default=argparse.SUPPRESS,
+        help="Charge the full tier rate instead of the default BNB-discounted "
+        "rate (x0.9: VIP0 maker 0.00018 / taker 0.00045).",
     )
     parser.add_argument(
         "--liquidation-mode",
@@ -581,7 +591,7 @@ _ARGV_FIELDS: tuple[tuple[str, str], ...] = (
     ("seed", "--seed"),
     ("require_bootstrap_ci", "--no-bootstrap-ci"),
     ("bootstrap_min_sharpe", "--bootstrap-min-sharpe"),
-    ("bnb_discount", "--bnb-discount"),
+    ("bnb_discount", "--no-bnb-discount"),
     ("evaluator", "--evaluator"),
     ("gate_pool", "--gate-pool"),
     ("fitness", "--fitness"),
@@ -785,8 +795,8 @@ class DiscoveryRunSpec:
             _give("require_bootstrap_ci", False)
         if body.bootstrap_min_sharpe is not None:
             _give("bootstrap_min_sharpe", body.bootstrap_min_sharpe)
-        if body.bnb_discount:
-            _give("bnb_discount", True)
+        if not body.bnb_discount:
+            _give("bnb_discount", False)
         if body.fee_tier != DEFAULT_TIER:
             _give("fee_tier", body.fee_tier)
         if body.evaluator != "nt":
@@ -833,6 +843,10 @@ class DiscoveryRunSpec:
         argv: list[str] = []
         for dest, flag in _ARGV_FIELDS:
             if dest not in self.given:
+                continue
+            # Only the opt-out is a flag: the historic positive spelling means the
+            # default, so re-emitting it would be noise (S2).
+            if dest == "bnb_discount" and self.bnb_discount:
                 continue
             value = str(getattr(self, dest))
             if dest in _BARE_FLAGS:
@@ -889,8 +903,8 @@ class DiscoveryRunSpec:
             params["no_bootstrap_ci"] = True
         if "bootstrap_min_sharpe" in self.given:
             params["bootstrap_min_sharpe"] = self.bootstrap_min_sharpe
-        if "bnb_discount" in self.given:
-            params["bnb_discount"] = True
+        if "bnb_discount" in self.given and not self.bnb_discount:
+            params["bnb_discount"] = False
         if "fee_tier" in self.given:
             params["fee_tier"] = self.fee_tier
         if "evaluator" in self.given:

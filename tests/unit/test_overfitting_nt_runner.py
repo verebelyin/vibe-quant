@@ -223,14 +223,14 @@ def fee_runner_kwargs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]
 def test_wfa_runner_builds_default_fee_schedule(
     tmp_path: Path, fee_runner_kwargs: list[dict[str, object]]
 ) -> None:
-    """E2 row 1: no fee params -> VIP0/no-BNB, so numbers stay unchanged."""
+    """E2 row 1: no fee params -> the default VIP0+BNB schedule."""
     import datetime
 
     runner = NTWFARunner(run_id=42, db_path=_seed_fee_run(tmp_path, parameters={}))
     runner.backtest("x", datetime.date(2024, 2, 1), datetime.date(2024, 3, 1), {})
 
     assert fee_runner_kwargs[0]["launch"].fee_schedule == FeeSchedule()
-    assert fee_runner_kwargs[0]["launch"].fee_schedule.is_default is True  # type: ignore[union-attr]
+    assert fee_runner_kwargs[0]["launch"].fee_schedule == FeeSchedule(bnb_discount=True)  # type: ignore[union-attr]
 
 
 def test_wfa_runner_reads_bnb_discount(

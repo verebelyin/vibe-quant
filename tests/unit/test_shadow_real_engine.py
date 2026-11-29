@@ -437,7 +437,7 @@ DSL_LOSER: dict[str, object] = {
 
 @pytest.mark.slow(reason="one enrolled 4h BTC row, one real update pass, ~8 s")
 def test_losing_row_goes_futile_on_drawdown_day(market: Market, tmp_path: Path) -> None:
-    """Forward drawdown 2.91% on 09-12, 3.32% on 09-14 (probed): futile on 09-14, no day later."""
+    """Forward drawdown 2.89% on 09-12, 3.30% on 09-14 (probed): futile on 09-14, no day later."""
     state = StateManager(tmp_path / "state.db")
     sid = enrol(
         state,
@@ -467,7 +467,7 @@ def test_losing_row_goes_futile_on_drawdown_day(market: Market, tmp_path: Path) 
         "2026-09-14",
         "2026-09-14",
     ), row
-    assert row["state_reason"] == "max drawdown 3.32% > limit 3.00%"
+    assert row["state_reason"] == "max drawdown 3.30% > limit 3.00%"
     days = state.get_shadow_days(sid)
     assert [d for d, _ in days] == list(range(_epoch_day("2026-09-03"), _epoch_day("2026-09-15")))
 

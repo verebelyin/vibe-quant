@@ -16,14 +16,17 @@ before any engine is built.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import PARSE_ORDER
 from vibe_quant.validation.funding import FundingCalculator
 from vibe_quant.validation.runner import (
     ValidationRunner,
     ValidationRunnerError,
+    _canonical_json,
     _launch_params,
     _parse_launch_fields,
     validation_input_identity,
@@ -196,6 +199,89 @@ def _frozen_config(run_config: Mapping[str, object]) -> dict[str, object]:
     return config
 
 
+_FEE_KEYS: frozenset[str] = frozenset({"bnb_discount", "fee_tier"})
+"""The launch-parameter keys that spell the fee basis; the venue owns them."""
+
+logger = logging.getLogger(__name__)
+
+
+def _fee_from_venue(venue: object) -> dict[str, object] | None:
+    """The recorded ``venue`` schedule's fee params, or ``None`` when unreadable."""
+    if not isinstance(venue, str):
+        return None
+    try:
+        payload = json.loads(venue)
+    except ValueError:
+        logger.warning("recorded venue is not JSON; no fee basis to recover: %r", venue[:80])
+        return None
+    if not isinstance(payload, dict) or "fee_schedule" not in payload:
+        return None
+    try:
+        return FeeSchedule.from_params(payload["fee_schedule"]).to_notes()
+    except (ValueError, TypeError) as error:
+        logger.warning("recorded venue fee_schedule is unreadable (%s)", error)
+        return None
+
+
+def restore_fee_params(
+    parameters: Mapping[str, object], identity: Mapping[str, object]
+) -> dict[str, object]:
+    """``parameters`` with the fee basis its recorded venue proves, when it records none.
+
+    A run created before the BNB default flipped stored no ``bnb_discount`` key because
+    no-BNB was then the default; the current default makes the same stored parameters
+    read as a different fee basis. The frozen identity's ``venue`` is authoritative, so
+    its schedule fills the missing keys and the run resolves on the basis it really ran.
+    Only a NON-default basis is added (the default needs no key), and an explicit
+    ``bnb_discount``/``fee_tier`` in ``parameters`` is never overridden.
+    """
+    params = dict(parameters)
+    if "bnb_discount" in params or "fee_tier" in params:
+        return params
+    fee = _fee_from_venue(identity.get("venue"))
+    if fee is None or fee == FeeSchedule().to_notes():
+        return params
+    return {**params, **fee}
+
+
+def _strip_fee_keys(launch: object) -> object:
+    """``launch`` JSON without its fee keys: the fee is the venue's, not a launch spelling.
+
+    A legacy snapshot recorded ``{}`` (no-BNB was the default); a current one records
+    ``{"bnb_discount": false}`` for the same run. Comparing the launch with its fee keys
+    removed and the venue (which carries the schedule) keeps that representation-only
+    difference from reading as a changed input, while a real fee change still shows up in
+    the venue.
+    """
+    if not isinstance(launch, str):
+        return launch
+    try:
+        payload = json.loads(launch)
+    except ValueError:
+        return launch
+    if not isinstance(payload, dict):
+        return launch
+    return json.dumps(
+        {k: v for k, v in payload.items() if k not in _FEE_KEYS},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def normalized_identity(identity: Mapping[str, object]) -> dict[str, object]:
+    """An identity whose ``launch`` carries no fee keys and whose ``venue`` does.
+
+    The fee is venue-level: a stored row that predates the BNB default recorded ``{}``
+    (no-BNB was the default) while the same run written now records
+    ``{"bnb_discount": false}``. Removing the fee keys from both launches makes that
+    representation-only difference invisible, and the fee still shows through ``venue``
+    (which carries ``fee_schedule``), so a real fee change still differs.
+    """
+    normalized = dict(identity)
+    normalized["launch"] = _strip_fee_keys(normalized.get("launch"))
+    return normalized
+
+
 def resolve_frozen(
     *,
     strategy_name: str,
@@ -297,9 +383,14 @@ def run_variant(
         ValidationRunnerError: The same first error ``run()`` raises for these inputs.
     """
     run_config: dict[str, object] = json.loads(inp.run_config_json)
-    run_config["parameters"] = {**_launch_params(run_config), **overrides}
-    runner = ValidationRunner.detached(catalog_path, archive_path)
     parent = inp.parent_identity
+    stored = _launch_params(run_config)
+    # The caller's launch parameters: what the identity records as `launch`.
+    launch = {**stored, **overrides}
+    # A parent that predates the BNB default stored no fee key; its frozen venue says
+    # which basis it really ran, so the ENGINE resolves on that one (B4).
+    run_config["parameters"] = {**restore_fee_params(stored, parent), **overrides}
+    runner = ValidationRunner.detached(catalog_path, archive_path)
     detail_override = parent.get("detail_timeframe")
     latency_override = parent.get("latency_preset")
     r = _resolve(
@@ -310,11 +401,14 @@ def run_variant(
         detail_override=detail_override if isinstance(detail_override, str) else None,
         latency_override=latency_override if isinstance(latency_override, str) else None,
     )
+    # The fee is venue-level: the identity records the caller's launch parameters, not
+    # the venue-derived fee keys the engine resolved with.
+    r.identity["launch"] = _canonical_json(launch)
     if not overrides:
+        current = normalized_identity(r.identity)
+        recorded = normalized_identity(parent)
         differing = tuple(
-            sorted(
-                k for k in r.identity.keys() | parent.keys() if r.identity.get(k) != parent.get(k)
-            )
+            sorted(k for k in current.keys() | recorded.keys() if current.get(k) != recorded.get(k))
         )
         if differing:
             raise VariantInputsMismatch(differing)

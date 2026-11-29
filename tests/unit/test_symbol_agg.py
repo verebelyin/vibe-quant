@@ -407,7 +407,16 @@ def _worst_discovery_run(state: StateManager, **entry_extra: Any) -> int:
 
     state.save_backtest_result(run_id, {"total_trades": 0}, trades=[])
     state.update_result_notes(
-        run_id, json.dumps({"symbol_agg": "worst", "top_strategies": [entry]})
+        run_id,
+        json.dumps(
+            {
+                "symbol_agg": "worst",
+                "top_strategies": [entry],
+                # The discovery run's effective schedule (the BNB default): the validation
+                # only compares against a reference at its own schedule.
+                "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
+            }
+        ),
     )
     return run_id
 
@@ -1438,9 +1447,13 @@ def _check_consistency(state: StateManager, val_sharpe: float, val_trades: int) 
 def _set_agg(state: StateManager, rid: int, agg: str) -> None:
     import json
 
-    state.update_result_notes(rid, json.dumps({"symbol_agg": agg, "top_strategies": [{
-        "dsl": {"name": "genome_abc123"}, "full_range_sharpe": 2.0, "full_range_trades": 60,
-        "full_range_trades_sum": 60}]}))  # fmt: skip
+    state.update_result_notes(rid, json.dumps({
+        "symbol_agg": agg,
+        # The BNB default the validation run under test also uses.
+        "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
+        "top_strategies": [{
+            "dsl": {"name": "genome_abc123"}, "full_range_sharpe": 2.0, "full_range_trades": 60,
+            "full_range_trades_sum": 60}]}))  # fmt: skip
 
 
 def test_pooled_validation_persists_the_note_unflagged(state: StateManager) -> None:

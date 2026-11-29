@@ -783,7 +783,6 @@ def _catalog_instruments_sha(inputs: CarryInputs) -> str:
     return hashlib.sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
 
 
-CATALOG_FEE_SOURCE = "catalog instrument taker_fee"
 CAUSAL_FUNDING = "per-interval, causal fallback"
 
 
@@ -803,10 +802,9 @@ def provenance(
     file, the costs (fee source and each instrument's effective taker fee, the spread
     and its source, the funding rule) and :func:`run_coverage`.
     """
-    from vibe_quant.portfolio.instruments import FEE_SOURCE
+    from vibe_quant.portfolio.instruments import CHARGED_FEE_SOURCE
 
     spec = run.spec
-    hour = inputs.instruments_source is not None
     listings = inputs.listings or {}
     unlisted = {s for s in spec.symbols if listings.get(s, spec.start_ns) >= spec.end_ns}
     return {
@@ -822,7 +820,7 @@ def provenance(
         "data_fingerprint": data_fingerprint(inputs),
         "universe": None if universe is None else dict(universe),
         "costs": {
-            "fee_source": FEE_SOURCE if hour else CATALOG_FEE_SOURCE,
+            "fee_source": CHARGED_FEE_SOURCE,
             "taker_fee": {
                 symbol: format(inputs.specs[symbol].taker_fee.normalize(), "f")
                 for symbol in spec.symbols

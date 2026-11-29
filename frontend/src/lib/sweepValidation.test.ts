@@ -84,9 +84,10 @@ describe("sweepValidationBody", () => {
           risk_per_trade: 0.01,
         },
         liquidation_mode: "isolated",
-        bnb_discount: true,
       },
     });
+    // The recorded default (BNB on) is the launch default, so it is omitted (D3-1).
+    expect(res.ok && "bnb_discount" in res.body).toBe(false);
     // The parent's sweep grid spec is never forwarded.
     expect(res.ok && "sweep" in res.body.parameters).toBe(false);
   });
@@ -136,6 +137,19 @@ describe("sweepValidationBody", () => {
     // No liquidation_mode, no bnb_discount on a legacy parent.
     expect(res.ok && "liquidation_mode" in res.body).toBe(false);
     expect(res.ok && "bnb_discount" in res.body).toBe(false);
+  });
+
+  it("forwards the parent fee opt-out", () => {
+    // A parent that opted out records bnb_discount: false, and its child must run on
+    // the same fee basis, so the explicit false is forwarded (D3-1).
+    const run = makeRun({
+      parameters: { initial_balance: 1000, leverage: 10, bnb_discount: false },
+    });
+    const sweep = makeSweep({ rsi_period: 14 });
+
+    const res = sweepValidationBody(run, sweep);
+
+    expect(res).toMatchObject({ ok: true, body: { bnb_discount: false } });
   });
 
   it("an ATR parent keeps its ATR sizing on the validation run", () => {

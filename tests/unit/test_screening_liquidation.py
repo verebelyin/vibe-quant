@@ -543,8 +543,8 @@ def test_end_of_run_exit_fee_is_a_valuation_cost_never_a_liquidation_trigger(
     tmp_path: Path,
 ) -> None:
     """Cross wallet 270, 1 BTC long at 40000 (no commission, no funding), calm market: the
-    scan without the survivor's exit fee finds nothing. The modeled exit fee (20) is booked
-    afterwards: net -20, fees 20, equity 250 (it would bust a 270 wallet if it were scanned)."""
+    scan without the survivor's exit fee finds nothing. The modeled exit fee (18, the
+    default BNB taker rate) is booked afterwards: net -18, fees 18, equity 252."""
     catalog = write_marks(tmp_path, CALM)
     runner = make_runner(tmp_path, "cross", catalog=catalog)
     nt_flat = fake_bt_result(  # NT realized nothing: 0% PnL, so the return is the modeled costs
@@ -553,12 +553,12 @@ def test_end_of_run_exit_fee_is_a_valuation_cost_never_a_liquidation_trigger(
     engine = engine_for([open_long("S", N_BARS - 2)], CALM)
     m = runner._extract_metrics({}, nt_flat, engine, time.time(), 270.0)
     exit_fee = 40000.0 * float(runner._fee_schedule.taker_rate)
-    assert exit_fee == pytest.approx(20.0)
+    assert exit_fee == pytest.approx(18.0)
     assert m.liquidation_count == 0
     assert m.total_trades == 1
     assert m.total_fees == pytest.approx(exit_fee)
-    assert m.total_return == pytest.approx(-20.0 / 270.0)
-    assert 270.0 * (1.0 + m.total_return) == pytest.approx(250.0)
+    assert m.total_return == pytest.approx(-18.0 / 270.0)
+    assert 270.0 * (1.0 + m.total_return) == pytest.approx(252.0)
     assert runner.last_liquidation_notes is not None
     assert runner.last_liquidation_notes["count"] == 0
 
@@ -595,7 +595,7 @@ def test_unpriceable_open_position_is_excluded_from_fees_when_the_mode_is_off(
     m = make_runner(tmp_path, "off", catalog=catalog)._extract_metrics(
         {}, bt_result(2), engine, time.time(), BALANCE
     )
-    assert m.total_fees == pytest.approx(20.0)  # BTC's exit fee only: ETH is excluded
+    assert m.total_fees == pytest.approx(18.0)  # BTC's exit fee only: ETH is excluded
 
 
 def test_funding_paid_by_an_open_position_before_its_hit_is_counted_once_without_last_bars(
@@ -683,8 +683,8 @@ def test_open_position_whose_last_bars_stop_before_the_run_end_fails_closed_when
     off = receiving_runner(tmp_path, "off", catalog)
     engine = last_bars_until(engine_for([open_long("S", 360)], DIP), 421)
     m = off._extract_metrics({}, flat_bt(1), engine, time.time(), BALANCE)
-    assert (m.total_trades, m.total_fees, m.total_funding) == (1, 20.0, 0.0)
-    assert m.total_return == pytest.approx(-20.0 / BALANCE)  # the exit fee at the 07:00 mark
+    assert (m.total_trades, m.total_fees, m.total_funding) == (1, 18.0, 0.0)
+    assert m.total_return == pytest.approx(-18.0 / BALANCE)  # the exit fee at the 07:00 mark
 
 
 def test_received_funding_keeps_a_survivor_alive_in_the_single_scan(
@@ -703,7 +703,7 @@ def test_received_funding_keeps_a_survivor_alive_in_the_single_scan(
     # 8 settlements received (08:00 day 0 .. 16:00 day 2); the one at the run end is after
     # the mark (end - 1 ms), so neither mode charges it
     assert on.total_funding == pytest.approx(-8 * 12.0)
-    assert on.total_return == pytest.approx((8 * 12.0 - 20.0) / BALANCE)
+    assert on.total_return == pytest.approx((8 * 12.0 - 18.0) / BALANCE)
     off = receiving_runner(tmp_path, "off", catalog)._extract_metrics(
         {}, flat_bt(1), engine_for([open_long("S", 360)], DIP), time.time(), BALANCE
     )
@@ -828,7 +828,7 @@ def test_a_mark_crash_in_the_final_minute_hits_and_one_at_the_run_end_does_not(
 ) -> None:
     """S (commission 20) opens 23:58 on the last day. A 30000 mark low in the bar opening at
     23:59 is inside the run: hit, net -4020. The bar opening at the run end is not: S survives,
-    marked at 40000 with its 20 exit fee (net -40)."""
+    marked at 40000 with its 18 exit fee (net -38)."""
     calm = flat_bars()
     marks = Bars(*(column + [column[0]] for column in calm))
     marks.low[crash_minute] = 30000.0
@@ -845,8 +845,8 @@ def test_a_mark_crash_in_the_final_minute_hits_and_one_at_the_run_end_does_not(
         assert m.total_fees == pytest.approx(20.0 + m.liquidation_forfeited)
     else:
         assert m.liquidation_count == 0
-        assert m.total_return == pytest.approx(-40.0 / BALANCE)
-        assert m.total_fees == pytest.approx(40.0)
+        assert m.total_return == pytest.approx(-38.0 / BALANCE)
+        assert m.total_fees == pytest.approx(38.0)
 
 
 def test_the_settlement_at_the_run_end_is_never_charged_to_a_position_without_last_bars(

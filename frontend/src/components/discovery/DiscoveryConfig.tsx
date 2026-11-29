@@ -138,8 +138,9 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
   const [noBootstrapCi, setNoBootstrapCi] = useState(false);
   const [bootstrapMinSharpe, setBootstrapMinSharpe] = useState<string>("");
 
-  // Fee schedule (bd vibe-quant-2gyk1.4): charge the BNB-discounted rate.
-  const [bnbDiscount, setBnbDiscount] = useState(false);
+  // Fee schedule (bd vibe-quant-ugazp): the BNB discount is the default (the user
+  // pays fees in BNB); unchecking sends the opt-out.
+  const [bnbDiscount, setBnbDiscount] = useState(true);
 
   // Liquidation / leverage (vibe-quant-6wq6w): one leverage value (whole
   // number 1-125, default 10) is honoured in every mode; a default run sends

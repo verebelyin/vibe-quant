@@ -150,7 +150,6 @@ class FastBacktestFn(NTBacktestFn):
             load_bars,
             load_instrument,
         )
-        from vibe_quant.fees import FeeSchedule
         from vibe_quant.screening.nt_runner import resolve_strategy_params
         from vibe_quant.validation.fill_model import ScreeningFillModelConfig
         from vibe_quant.validation.venue import (
@@ -163,8 +162,6 @@ class FastBacktestFn(NTBacktestFn):
             raise FastTierUnsupported(f"timeframe {self.timeframe}: the fast tier replays 1m only")
         if len(run_symbols) != 1:
             raise FastTierUnsupported("one symbol per account only (use symbol_agg=worst)")
-        if self.fee_schedule != FeeSchedule():
-            raise FastTierUnsupported("non-default fee schedule")
         dsl_dict = chromosome_to_dsl(chromosome)
         dsl_dict["timeframe"] = self.timeframe
         if dsl_dict.get("time_filters"):
@@ -246,6 +243,8 @@ class FastBacktestFn(NTBacktestFn):
             prob_slippage=fill_cfg.prob_slippage,
             prob_fill_on_limit=fill_cfg.prob_fill_on_limit,
             end_ts=int(bars[-1].ts_init),  # on_stop closes at the last bar's clock
+            maker_rate=self.fee_schedule.maker_rate,
+            taker_rate=self.fee_schedule.taker_rate,
         )
         positions = replay.run()
         self.last_positions = positions

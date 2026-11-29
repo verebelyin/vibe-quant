@@ -3,8 +3,8 @@
 The schedule is venue-level: ``bnb_discount`` / ``fee_tier`` in the run
 parameters build a :class:`FeeSchedule` on the validation venue, the
 open-position exit-fee estimate uses its taker rate, and the schedule is
-recorded in the run notes. The default keeps every pre-existing number
-bit-identical.
+recorded in the run notes. The default is VIP0 + BNB; ``bnb_discount: false``
+is the opt-out.
 """
 
 from __future__ import annotations
@@ -101,22 +101,24 @@ def test_validation_params_bnb_discount_sets_venue_schedule(
         assert cfg.taker_fee == Decimal("0.00045")
         assert cfg.maker_fee == Decimal("0.00018")
         assert cfg.fee_schedule == BNB
-        assert not cfg.fee_schedule.is_default
+        assert not cfg.fee_schedule.is_instrument_rate
 
         # fee_tier is a first-class run parameter too (VIP0 is the only tier).
         tier_cfg, _launch = runner._create_venue_config(
-            {"parameters": {"fee_tier": "VIP0"}},
+            {"parameters": {"bnb_discount": False}},
             None,
             timeframe="1m",
             has_detail_data=has_detail_data,
         )
-        assert tier_cfg.fee_schedule.is_default
+        assert tier_cfg.fee_schedule.is_instrument_rate
+        assert tier_cfg.taker_fee == Decimal("0.0005")
 
+        # No fee keys: the default schedule (VIP0 + BNB).
         default_cfg, _launch = runner._create_venue_config(
             {"parameters": {}}, None, timeframe="1m", has_detail_data=has_detail_data
         )
-        assert default_cfg.fee_schedule.is_default
-        assert default_cfg.taker_fee == Decimal("0.0005")
+        assert default_cfg.fee_schedule == BNB
+        assert default_cfg.taker_fee == Decimal("0.00045")
     finally:
         runner.close()
 
@@ -290,7 +292,7 @@ def open_at_end_engine() -> BacktestEngine:
 
 
 def test_open_mark_uses_run_schedule_taker(open_at_end_engine: BacktestEngine) -> None:
-    """A non-default schedule's taker rate prices the mark, not the instrument rate."""
+    """The run schedule's taker rate prices the mark, not the instrument rate."""
     from types import SimpleNamespace
 
     positions = list(open_at_end_engine.cache.positions())
@@ -298,12 +300,12 @@ def test_open_mark_uses_run_schedule_taker(open_at_end_engine: BacktestEngine) -
     entry = float(positions[0].avg_px_open)  # latency: next bar close, 10100
     last_close = 10400.0
 
+    tier_venue = create_venue_config_for_validation(latency_preset=None)
     default_venue = create_venue_config_for_validation(latency_preset=None)
-    bnb_venue = create_venue_config_for_validation(latency_preset=None)
     # engine slippage "on" disables post-fill SPEC slippage: same costs as screening.
-    for venue in (default_venue, bnb_venue):
+    for venue in (tier_venue, default_venue):
         venue.fill_config = SimpleNamespace(impact_coefficient=0.1, prob_slippage=1.0)  # type: ignore[assignment]
-    bnb_venue.fee_schedule = BNB
+    tier_venue.fee_schedule = FeeSchedule(bnb_discount=False)
 
     def extract(venue: object) -> ValidationResult:
         return extract_results(
@@ -316,10 +318,12 @@ def test_open_mark_uses_run_schedule_taker(open_at_end_engine: BacktestEngine) -
             execution_timeframe="1m",
         )
 
+    tier_result = extract(tier_venue)
     default_result = extract(default_venue)
-    bnb_result = extract(bnb_venue)
 
+    # NT charged the entry at the instrument's 0.0005 in both runs (the engine's
+    # own fee model); only the run-end mark follows the run's schedule.
     entry_fee = 0.05 * entry * 0.0005
-    assert default_result.total_fees == pytest.approx(entry_fee + 0.05 * last_close * 0.0005)
-    assert bnb_result.total_fees == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
-    assert bnb_result.total_fees < default_result.total_fees
+    assert tier_result.total_fees == pytest.approx(entry_fee + 0.05 * last_close * 0.0005)
+    assert default_result.total_fees == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
+    assert default_result.total_fees < tier_result.total_fees

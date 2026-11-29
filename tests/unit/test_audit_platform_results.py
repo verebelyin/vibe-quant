@@ -303,7 +303,7 @@ class TestMigrationV16:
         assert val is not None and val["notes"] == '{"consistency": {"flags": []}}'
 
     def test_idempotent_and_versioned(self, migrated: StateManager, tmp_path: Path) -> None:
-        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 17
         migrated.close()
         again = StateManager(tmp_path / "legacy.db")
         try:

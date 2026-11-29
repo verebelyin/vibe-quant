@@ -300,7 +300,7 @@ def cv_fee_kwargs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
 def test_cv_runner_builds_default_fee_schedule(
     tmp_path: Path, cv_fee_kwargs: list[dict[str, object]]
 ) -> None:
-    """E2 row 1: no fee params -> VIP0/no-BNB, so numbers stay unchanged."""
+    """E2 row 1: no fee params -> the default VIP0+BNB schedule."""
     from vibe_quant.overfitting import nt_cv_runner
 
     runner = nt_cv_runner.NTPurgedKFoldRunner(
@@ -309,7 +309,7 @@ def test_cv_runner_builds_default_fee_schedule(
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
 
     assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule()
-    assert cv_fee_kwargs[0]["launch"].fee_schedule.is_default is True  # type: ignore[union-attr]
+    assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule(bnb_discount=True)  # type: ignore[union-attr]
 
 
 def test_cv_runner_reads_bnb_discount(

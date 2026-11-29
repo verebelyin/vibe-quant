@@ -1,8 +1,9 @@
 """Fee schedule + schedule-driven FeeModel.
 
-Covers the Binance USDT-M VIP0 schedule (optional BNB discount) and the
-``ScheduleFeeModel`` that charges it, plus the venue plumbing that keeps the
-default (VIP0, no BNB) on NT's ``MakerTakerFeeModel`` path bit-identical.
+Covers the Binance USDT-M VIP0 schedule and the ``ScheduleFeeModel`` that charges
+it, plus the venue plumbing: the default (VIP0 + BNB) runs through
+``ScheduleFeeModel``, while VIP0 without BNB (the instrument definitions' own
+rate) keeps NT's ``MakerTakerFeeModel`` path bit-identical.
 """
 
 from __future__ import annotations
@@ -47,8 +48,10 @@ BT = get_bar_type("BTCUSDT", "1m")
 _MIN_NS = 60_000_000_000
 _QTY = Decimal("0.050")
 
+#: The default schedule (the user pays fees in BNB).
 BNB = FeeSchedule(tier="VIP0", bnb_discount=True)
-VIP0 = FeeSchedule()
+#: VIP0 without BNB: the instrument definitions' own rate (NT's MakerTakerFeeModel).
+TIER = FeeSchedule(tier="VIP0", bnb_discount=False)
 
 
 class _Cfg(StrategyConfig, frozen=True):
@@ -323,7 +326,7 @@ def test_ten_trade_fixture_taker_vip0() -> None:
     engine = _run_ten_round_trips(
         ScheduleFeeModel(
             config=ScheduleFeeModelConfig(
-                maker_rate=str(VIP0.maker_rate), taker_rate=str(VIP0.taker_rate)
+                maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
             )
         )
     )
@@ -358,7 +361,7 @@ def test_schedule_model_matches_maker_taker_bit_identical() -> None:
     scheduled = _run_maker_then_taker(
         ScheduleFeeModel(
             config=ScheduleFeeModelConfig(
-                maker_rate=str(VIP0.maker_rate), taker_rate=str(VIP0.taker_rate)
+                maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
             )
         )
     )
@@ -417,7 +420,7 @@ def test_schedule_model_charges_fill_qty_not_order_qty() -> None:
 
     vip0 = ScheduleFeeModel(
         config=ScheduleFeeModelConfig(
-            maker_rate=str(VIP0.maker_rate), taker_rate=str(VIP0.taker_rate)
+            maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
         )
     )
     bnb = ScheduleFeeModel(
@@ -507,46 +510,59 @@ def test_tp_limit_maker_sl_stop_taker() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_default_schedule_keeps_maker_taker_path() -> None:
+def test_default_schedule_uses_schedule_model() -> None:
+    """The default (VIP0 + BNB) runs through ScheduleFeeModel at the discounted rates."""
     default_venue = create_backtest_venue_config(VenueConfig())
     assert (
-        default_venue.fee_model.fee_model_path
-        == "nautilus_trader.backtest.models:MakerTakerFeeModel"
+        default_venue.fee_model.fee_model_path == "vibe_quant.validation.fee_model:ScheduleFeeModel"
     )
-    assert default_venue.fee_model.config_path == "nautilus_trader.config:MakerTakerFeeModelConfig"
-    assert default_venue.fee_model.config == {}
-
-    bnb_venue = create_backtest_venue_config(VenueConfig(fee_schedule=BNB))
-    assert bnb_venue.fee_model.fee_model_path == "vibe_quant.validation.fee_model:ScheduleFeeModel"
     assert (
-        bnb_venue.fee_model.config_path == "vibe_quant.validation.fee_model:ScheduleFeeModelConfig"
+        default_venue.fee_model.config_path
+        == "vibe_quant.validation.fee_model:ScheduleFeeModelConfig"
     )
-    assert bnb_venue.fee_model.config == {"maker_rate": "0.00018", "taker_rate": "0.00045"}
+    assert default_venue.fee_model.config == {"maker_rate": "0.00018", "taker_rate": "0.00045"}
+
+    tier_venue = create_backtest_venue_config(VenueConfig(fee_schedule=TIER))
+    assert (
+        tier_venue.fee_model.fee_model_path == "nautilus_trader.backtest.models:MakerTakerFeeModel"
+    )
+    assert tier_venue.fee_model.config_path == "nautilus_trader.config:MakerTakerFeeModelConfig"
+    assert tier_venue.fee_model.config == {}
     # The config must actually resolve and build through NT's own factory.
-    built = FeeModelFactory.create(bnb_venue.fee_model)
+    built = FeeModelFactory.create(default_venue.fee_model)
     assert isinstance(built, ScheduleFeeModel)
     assert built.taker_rate == Decimal("0.00045")
 
 
 def test_venue_fee_props_derive_from_schedule() -> None:
     default_config = VenueConfig()
-    assert default_config.maker_fee == BINANCE_MAKER_FEE
-    assert default_config.taker_fee == BINANCE_TAKER_FEE
-    assert default_config.fee_schedule.is_default
+    assert default_config.maker_fee == Decimal("0.00018")
+    assert default_config.taker_fee == Decimal("0.00045")
+    assert not default_config.fee_schedule.is_instrument_rate
 
-    bnb_config = VenueConfig(fee_schedule=BNB)
-    assert bnb_config.maker_fee == Decimal("0.00018")
-    assert bnb_config.taker_fee == Decimal("0.00045")
-    assert not bnb_config.fee_schedule.is_default
+    tier_config = VenueConfig(fee_schedule=TIER)
+    assert tier_config.maker_fee == BINANCE_MAKER_FEE
+    assert tier_config.taker_fee == BINANCE_TAKER_FEE
+    assert tier_config.fee_schedule.is_instrument_rate
+
+
+def test_non_binance_venue_defaults_to_the_instrument_rate() -> None:
+    """S4: an unset schedule on a non-Binance venue is the instrument rate, not an error."""
+    ethereal = VenueConfig(name="ETHEREAL")
+    assert ethereal.fee_schedule.is_instrument_rate
+    assert ethereal.maker_fee == BINANCE_MAKER_FEE
+    assert ethereal.taker_fee == BINANCE_TAKER_FEE
+    assert create_backtest_venue_config(ethereal) is not None
+    # An explicit Binance schedule on that venue still raises.
+    with pytest.raises(ValueError, match="BINANCE"):
+        create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=BNB))
 
 
 def test_non_binance_venue_with_schedule_raises() -> None:
     with pytest.raises(ValueError, match="BINANCE"):
-        create_backtest_venue_config(
-            VenueConfig(name="ETHEREAL", fee_schedule=FeeSchedule("VIP0", True))
-        )
-    # A non-default schedule is the only thing guarded: the default still builds.
-    assert create_backtest_venue_config(VenueConfig(name="ETHEREAL")) is not None
+        create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=BNB))
+    # The instrument definitions' own rate is no Binance schedule: it still builds.
+    assert create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=TIER)) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -627,9 +643,11 @@ def test_unknown_tier_raises() -> None:
 
 
 def test_default_schedule_round_trips_and_rates() -> None:
-    assert FeeSchedule.from_params({}) == FeeSchedule()
-    assert FeeSchedule.from_params(FeeSchedule.from_params({"fee_tier": "VIP0"}).to_notes()) == VIP0
-    assert VIP0.maker_rate == Decimal("0.0002")
-    assert VIP0.taker_rate == Decimal("0.0005")
+    assert FeeSchedule.from_params({}) == FeeSchedule() == BNB
+    assert FeeSchedule.from_params({"fee_tier": "VIP0"}) == BNB  # a missing BNB key = default
+    assert FeeSchedule.from_params(BNB.to_notes()) == BNB
+    assert FeeSchedule.from_params(TIER.to_notes()) == TIER
+    assert TIER.maker_rate == Decimal("0.0002")
+    assert TIER.taker_rate == Decimal("0.0005")
     assert BNB.maker_rate == Decimal("0.00018")
     assert BNB.taker_rate == Decimal("0.00045")

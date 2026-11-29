@@ -393,6 +393,110 @@ def test_run_campaign_registers_jobs_in_background_jobs_table(
 
 
 # ---------------------------------------------------------------------------
+# Fee basis: training opt-out persists, OOS children inherit it (B5)
+# ---------------------------------------------------------------------------
+
+
+def _fee_config(**over: object) -> RegimeCrossConfig:
+    base = {
+        "name": "fee_campaign",
+        "symbol": "BTCUSDT",
+        "timeframe": "1h",
+        "train_windows": [
+            TrainWindow(label="train", start="2025-01-01", end="2025-02-01", direction="both")
+        ],
+        "oos_windows": [OOSWindow(label="test", start="2025-02-01", end="2025-03-01")],
+        "extra_discovery_args": ["--no-bnb-discount"],
+    }
+    base.update(over)
+    return RegimeCrossConfig(**base)  # type: ignore[arg-type]
+
+
+def test_training_opt_out_is_persisted_and_the_oos_child_inherits_it(
+    state: StateManager,
+) -> None:
+    """A training run that opts out of BNB keeps no-BNB for its OOS children (B5)."""
+    cfg = _fee_config()
+    plan = plan_campaign(cfg, state)
+    run_id = plan.discovery_runs["train"]
+    train = state.get_backtest_run(run_id)
+    assert train is not None
+    assert train["parameters"]["bnb_discount"] is False
+
+    # The discovery CLI recorded the schedule it ran (the no-BNB basis).
+    state.conn.execute(
+        "INSERT INTO backtest_results (run_id, notes) VALUES (?, ?)",
+        (
+            run_id,
+            json.dumps(
+                {
+                    "type": "discovery",
+                    "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": False},
+                    "top_strategies": [{"dsl": _valid_dsl("s")}],
+                }
+            ),
+        ),
+    )
+    state.conn.commit()
+
+    plan_oos_validations(plan, state)
+    child = state.get_backtest_run(next(iter(plan.oos_runs.values())))
+    assert child is not None
+    assert child["parameters"]["bnb_discount"] is False
+
+
+def test_a_default_campaign_stores_no_fee_and_its_child_runs_the_default(
+    state: StateManager,
+) -> None:
+    """No opt-out means no stored fee key and a default-basis OOS child."""
+    cfg = _fee_config(extra_discovery_args=[])
+    plan = plan_campaign(cfg, state)
+    train = state.get_backtest_run(plan.discovery_runs["train"])
+    assert train is not None
+    assert "bnb_discount" not in train["parameters"]
+
+    # A default discovery records the default schedule it ran.
+    for run_id in plan.discovery_runs.values():
+        state.conn.execute(
+            "INSERT INTO backtest_results (run_id, notes) VALUES (?, ?)",
+            (
+                run_id,
+                json.dumps(
+                    {
+                        "type": "discovery",
+                        "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
+                        "top_strategies": [{"dsl": _valid_dsl("s")}],
+                    }
+                ),
+            ),
+        )
+    state.conn.commit()
+    plan_oos_validations(plan, state)
+    child = state.get_backtest_run(next(iter(plan.oos_runs.values())))
+    assert child is not None
+    assert "bnb_discount" not in child["parameters"]
+
+
+def test_resuming_a_training_row_reapplies_its_stored_opt_out(
+    state: StateManager, tmp_path: Path
+) -> None:
+    """A resumed discovery row runs the fee basis it stored, not the config's default."""
+    cfg = _fee_config(extra_discovery_args=[])
+    plan = plan_campaign(cfg, state)
+    run_id = plan.discovery_runs["train"]
+    state.conn.execute(
+        "UPDATE backtest_runs SET parameters = ? WHERE id = ?",
+        (json.dumps({"campaign_id": plan.campaign_id, "bnb_discount": False}), run_id),
+    )
+    state.conn.commit()
+
+    fake = _FakeJobManager()
+    run_campaign(plan, state, skip_existing=True, job_manager=fake)
+    discovery = next(c for c in fake.calls if c["job_type"] == "discovery")
+    assert "--no-bnb-discount" in discovery["command"]
+
+
+# ---------------------------------------------------------------------------
 # build_matrix_report
 # ---------------------------------------------------------------------------
 

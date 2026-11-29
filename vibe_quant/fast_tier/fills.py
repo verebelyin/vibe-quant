@@ -107,6 +107,8 @@ class Replay:
         prob_slippage: float,
         prob_fill_on_limit: float,
         end_ts: int,
+        maker_rate: Decimal,
+        taker_rate: Decimal,
     ) -> None:
         from nautilus_trader.model.objects import Money
 
@@ -120,6 +122,10 @@ class Replay:
         self.p_slip = prob_slippage
         self.p_limit = prob_fill_on_limit
         self.end_ts = end_ts
+        # The run's fee schedule rates: the same notional x rate ScheduleFeeModel /
+        # MakerTakerFeeModel charge in the NT engine.
+        self.maker_rate = maker_rate
+        self.taker_rate = taker_rate
         self.draws = 0
         self.ccy = instrument.quote_currency
         self.start_money = Money(starting_balance, self.ccy)
@@ -203,7 +209,7 @@ class Replay:
             px_raw += self.inc_raw if buy else -self.inc_raw
         px = Price.from_raw(px_raw, self.prec)
         notional = self.inst.notional_value(qty, px)
-        rate = self.inst.maker_fee if maker else self.inst.taker_fee
+        rate = self.maker_rate if maker else self.taker_rate
         commission = Money(notional.as_decimal() * rate, self.ccy)
         ts = int(self.bars[t].ts_init) if t < self.n else self.end_ts
         fill = self._ids.fill(

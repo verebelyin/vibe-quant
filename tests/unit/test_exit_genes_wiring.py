@@ -417,8 +417,15 @@ def _discovery_row(state: StateManager, entries: list[dict[str, Any]], **run: An
     )  # fmt: skip
     state.update_backtest_run_status(run_id, "completed")
     state.save_backtest_result(run_id, {"total_trades": 0}, trades=[])
-    notes = {"type": "discovery", "top_strategies": entries,
-             "compiler_version": compiler_version_hash(), **run.get("notes", {})}  # fmt: skip
+    notes = {
+        "type": "discovery",
+        "top_strategies": entries,
+        "compiler_version": compiler_version_hash(),
+        # provenance_notes always records the effective schedule; without it the run
+        # reads as a legacy no-BNB one and the replay child is judged at a different cost.
+        "fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True},
+        **run.get("notes", {}),
+    }  # fmt: skip
     state.update_result_notes(run_id, json.dumps(notes))
     return run_id
 

@@ -26,7 +26,7 @@ _START = "2022-06-01"
 _END = "2026-09-28"
 _HOUR_NS = 3_600 * 10**9
 _DAY_NS = 24 * _HOUR_NS
-_DEFAULT_HASH = "aeaa2d4b4a623be018aec2f7c385d6695936990705fa736ee6f7625bd6c896e3"
+_DEFAULT_HASH = "18ce820bda1828c95a7cb3831bd20c5f974081559ed666c21448bc685733e93a"
 
 
 def _trend_kw(**over: Any) -> dict[str, Any]:
@@ -255,7 +255,7 @@ def test_daily_schedule_cutoff_edges() -> None:
 
 def test_trend_to_json_carries_every_economic_input() -> None:
     payload = _trend(vol_lookback_days=45, spread=0.0001, trend_filter="BTCUSDT").to_json()
-    assert list(payload)[:7] == [
+    assert list(payload)[:8] == [
         "symbols",
         "start_ns",
         "end_ns",
@@ -263,8 +263,9 @@ def test_trend_to_json_carries_every_economic_input() -> None:
         "legs_divisor",
         "gross",
         "band",
+        "fee_schedule",
     ]
-    assert {key: payload[key] for key in list(payload)[7:]} == {
+    assert {key: payload[key] for key in list(payload)[8:]} == {
         "signal": "trend",
         "schedule": "daily",
         "fill_granularity": "1m",
@@ -280,12 +281,13 @@ def test_trend_to_json_carries_every_economic_input() -> None:
 
 
 def test_legacy_serialization_kept() -> None:
-    """C9-7: funding specs keep their exact keys and hashes (default and inverse_vol)."""
+    """C9-7 + B8: funding specs keep their keys (the fee basis added) and hashes."""
     default = _funding()
-    assert len(default.to_json()) == 7
+    assert len(default.to_json()) == 8
+    assert default.to_json()["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
     assert default.spec_hash() == _DEFAULT_HASH
     inverse = _funding(weighting="inverse_vol", vol_lookback_days=60)
-    assert list(inverse.to_json())[7:] == ["weighting", "vol_lookback_days"]
+    assert list(inverse.to_json())[8:] == ["weighting", "vol_lookback_days"]
     expected = {key: value for key, value in default.to_json().items() if key not in _ARM_OMIT}
     assert (
         default.arm_hash()

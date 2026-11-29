@@ -44,6 +44,11 @@ SCHEDULE_FEE_MODEL_CONFIG_PATH = "vibe_quant.validation.fee_model:ScheduleFeeMod
 # vs 1k) scales every equity-curve/drawdown/monthly-return percentage by 10x.
 
 
+_DEFAULT_SCHEDULE = FeeSchedule()
+"""The shared default schedule, kept by identity so ``__post_init__`` can tell an
+unset schedule from one the caller chose (a frozen dataclass value compares by ==)."""
+
+
 @dataclass
 class VenueConfig:
     """Configuration for a simulated trading venue.
@@ -58,9 +63,11 @@ class VenueConfig:
         use_volume_slippage: Use volume-based slippage (validation mode).
         fill_config: Fill model configuration.
         fee_schedule: Binance fee schedule (VIP tier + optional BNB discount).
-            The default keeps NT's MakerTakerFeeModel path (rates read from
-            the instrument definition); ``maker_fee`` / ``taker_fee`` are
-            read-only views derived from it.
+            The default (VIP0 + BNB) runs through ``ScheduleFeeModel``; VIP0
+            without BNB keeps NT's ``MakerTakerFeeModel`` path (rates read from
+            the instrument definition). An unset schedule on a non-Binance venue
+            defaults to the instrument's own rate. ``maker_fee`` / ``taker_fee``
+            are read-only views derived from it.
         bar_adaptive_high_low_ordering: When one bar touches both a long's
             SL and TP, NT's default O->H->L->C path books longs at TP and
             shorts at SL. Adaptive ordering (extreme nearer the open first)
@@ -82,13 +89,21 @@ class VenueConfig:
     use_volume_slippage: bool = False
     fill_config: VolumeSlippageFillModelConfig | ScreeningFillModelConfig | None = None
 
-    # Fee configuration. The default schedule (VIP0, no BNB) keeps NT's
-    # MakerTakerFeeModel path, so every pre-existing number is bit-identical;
-    # a non-default schedule swaps in ScheduleFeeModel with its rates.
-    fee_schedule: FeeSchedule = field(default_factory=FeeSchedule)
+    # Fee configuration. VIP0 without BNB (the instrument definitions' rate)
+    # keeps NT's MakerTakerFeeModel path; any other schedule, including the
+    # default VIP0+BNB, swaps in ScheduleFeeModel with its rates.
+    fee_schedule: FeeSchedule = _DEFAULT_SCHEDULE
 
     # Same-bar SL/TP ambiguity resolution (see docstring)
     bar_adaptive_high_low_ordering: bool = True
+
+    def __post_init__(self) -> None:
+        # A non-Binance venue fills on its instruments' own schedule; the shared default
+        # (Binance VIP0 + BNB) is meaningless there, so an unset schedule becomes the
+        # instrument rate rather than failing the factory (S4). An EXPLICIT Binance
+        # schedule on another venue still fails in create_backtest_venue_config.
+        if self.name != "BINANCE" and self.fee_schedule is _DEFAULT_SCHEDULE:
+            self.fee_schedule = FeeSchedule(bnb_discount=False)
 
     @property
     def maker_fee(self) -> Decimal:
@@ -230,9 +245,10 @@ def create_backtest_venue_config(config: VenueConfig) -> BacktestVenueConfig:
     # Create fill model config
     fill_model = _create_importable_fill_model_config(config)
 
-    # A non-default schedule would silently change a non-Binance venue's fee
-    # semantics (Ethereal fills on its own schedule), so refuse it.
-    if config.name != "BINANCE" and not config.fee_schedule.is_default:
+    # A Binance schedule would silently change a non-Binance venue's fee
+    # semantics (Ethereal fills on its own schedule), so refuse anything but
+    # the instrument definitions' own rate.
+    if config.name != "BINANCE" and not config.fee_schedule.is_instrument_rate:
         raise ValueError(
             f"fee_schedule is only supported for the BINANCE venue, not {config.name!r}"
         )
@@ -333,12 +349,12 @@ def _create_importable_latency_model_config(
 def _create_importable_fee_model_config(config: VenueConfig) -> ImportableFeeModelConfig:
     """Create ImportableFeeModelConfig from the venue's fee schedule.
 
-    The default schedule keeps NT's MakerTakerFeeModel (fees read from the
-    instrument definition), so the default path is unchanged; any other
-    schedule uses :class:`ScheduleFeeModel` with the schedule's rates.
+    VIP0 without BNB keeps NT's MakerTakerFeeModel (fees read from the
+    instrument definition); any other schedule, including the default
+    VIP0+BNB, uses :class:`ScheduleFeeModel` with the schedule's rates.
     """
     schedule = config.fee_schedule
-    if schedule.is_default:
+    if schedule.is_instrument_rate:
         return ImportableFeeModelConfig(
             fee_model_path="nautilus_trader.backtest.models:MakerTakerFeeModel",
             config_path="nautilus_trader.config:MakerTakerFeeModelConfig",

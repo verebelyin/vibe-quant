@@ -74,9 +74,10 @@ export function buildBacktestLaunchBody(form: BacktestLaunchForm): BacktestLaunc
     },
     // Off sends no liquidation_mode, so stored parameters stay identical.
     ...liquidationPayload(form.liquidationMode),
-    // The BNB fee discount applies to screening and validation alike (t1ee0);
-    // unchecked sends no key, so stored screening parameters stay identical.
-    ...(form.bnbDiscount && { bnb_discount: true }),
+    // The BNB fee discount is the default (the user pays fees in BNB); a checked
+    // box sends no key, so a default run's stored parameters stay unchanged. Only
+    // the opt-out is stored.
+    ...(!form.bnbDiscount && { bnb_discount: false }),
     ...(form.mode === "validation" && {
       latency_preset:
         form.latencyPreset && form.latencyPreset !== "__none__" ? form.latencyPreset : null,

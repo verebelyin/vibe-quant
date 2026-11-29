@@ -61,7 +61,9 @@ ISOLATED_PARAMS: dict[str, Any] = {
 OFF_PARAMS: dict[str, Any] = {
     "rsi_14_period": 21,
     "take_profit_risk_reward": 3.0,
-    "bnb_discount": True,
+    # The opt-out: paper's account charges BNB, so this schedule differs and still
+    # produces a fee_schedule diff entry to check the ordering against.
+    "bnb_discount": False,
 }
 CROSS_PARAMS: dict[str, Any] = {
     "rsi_14_period": 21,

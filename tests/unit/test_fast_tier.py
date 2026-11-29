@@ -9,6 +9,7 @@ random genomes and longer windows.
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -147,6 +148,71 @@ def test_fast_tier_matches_nt_fill_for_fill(
     f_mtm, n_mtm = fast["mtm_daily_returns"], nt["mtm_daily_returns"]
     assert f_mtm.first_day == n_mtm.first_day  # type: ignore[union-attr]
     assert f_mtm.values.tobytes() == n_mtm.values.tobytes()  # type: ignore[union-attr]
+
+
+def _charges_schedule(chromosome: StrategyChromosome) -> list[Any]:
+    """Every fill the replay produced over the parity days, at its default schedule."""
+    from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
+
+    fn = FastBacktestFn(["BTCUSDT"], "1m", START, END)
+    fn._run_single(chromosome, START, END)
+    return fn.last_positions
+
+
+@needs_catalog
+def test_fast_tier_charges_the_default_bnb_rate(
+    scratch_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replay charges the default schedule's own (BNB) rates, equal to NT's engine.
+
+    NT runs the default schedule through ``ScheduleFeeModel`` (VIP0 x 0.9), so the
+    fast tier must charge the same 0.00018 / 0.00045 rather than the instrument's
+    VIP0 rates: the commissions agree fill for fill, and they are not the tier rate.
+    """
+    from decimal import Decimal
+
+    from vibe_quant.discovery.backtest_fn import NTBacktestFn
+    from vibe_quant.fees import FeeSchedule
+    from vibe_quant.screening import nt_runner
+    from vibe_quant.validation.extraction import all_positions
+
+    captured: dict[str, list[Any]] = {}
+    original = nt_runner.NTScreeningRunner._extract_metrics
+
+    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
+        captured["positions"] = all_positions(engine)
+        return original(self, params, bt_result, engine, *a, **k)
+
+    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
+    chromosome = _genomes()[0]
+    fast_fills = _fills(_charges_schedule(chromosome))
+    NTBacktestFn(["BTCUSDT"], "1m", START, END)._run_single(chromosome, START, END)
+    nt_fills = _fills(captured["positions"])
+
+    assert len(fast_fills) == len(nt_fills) > 5
+    assert [f[5] for f in fast_fills] == [f[5] for f in nt_fills]
+
+    # Each commission is notional x the BNB-discounted VIP0 rate (0.00045 taker, 0.00018
+    # for the replay's maker TP limit), and never the instrument's VIP0 tier rate: the
+    # replay read inst.taker_fee / inst.maker_fee before this default flipped. The
+    # expected rates are written out so this test does not depend on the default itself.
+    from vibe_quant.fees import BINANCE_USDTM_TIERS, BNB_DISCOUNT_FACTOR
+
+    maker_rate, taker_rate = BINANCE_USDTM_TIERS["VIP0"]
+    expected_maker = maker_rate * BNB_DISCOUNT_FACTOR
+    expected_taker = taker_rate * BNB_DISCOUNT_FACTOR
+    assert (expected_maker, expected_taker) == (Decimal("0.00018"), Decimal("0.00045"))
+    # Commissions are Money (8 dp), so compare with that rounding tolerance.
+    tolerance = Decimal("1e-8")
+    for fill in fast_fills:
+        notional = Decimal(fill[3]) * Decimal(fill[4])
+        commission = Decimal(fill[5].split()[0])
+        maker = fill[2] == "LIMIT"
+        expected = expected_maker if maker else expected_taker
+        tier_rate = maker_rate if maker else taker_rate
+        assert abs(commission - notional * expected) <= tolerance, (fill, commission)
+        assert abs(commission - notional * tier_rate) > tolerance, (fill, commission)
+    assert FeeSchedule().taker_rate == expected_taker  # the default IS the BNB schedule
 
 
 FUNDED_SYMBOL = "ZECUSDT"
@@ -288,6 +354,8 @@ def _replay_for_ledger(qty: str | None, *, sl: float | None = None, tp: float | 
         prob_slippage=0.0,
         prob_fill_on_limit=1.0,
         end_ts=int(bars[-1].ts_init),
+        maker_rate=Decimal("0.0002"),
+        taker_rate=Decimal("0.0005"),
     )
 
 

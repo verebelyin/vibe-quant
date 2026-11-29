@@ -356,6 +356,7 @@ def load_carry_inputs(
         raise CarryDataError(f"catalog {catalog} does not exist")
 
     from vibe_quant.data.mark_bars import MarkDataMissing, load_mark_series, require_mark_coverage
+    from vibe_quant.portfolio.instruments import with_fee_schedule
     from vibe_quant.validation.extraction import load_catalog_bars
 
     calc = FundingCalculator(archive)
@@ -392,6 +393,7 @@ def load_carry_inputs(
         except MarkDataMissing as error:
             raise CarryDataError(str(error)) from error
         assert series is not None  # require_mark_coverage raised for an absent series
+        instrument = with_fee_schedule(instrument)
         instruments[symbol] = instrument
         specs[symbol] = InstrumentSpec.from_instrument(instrument)
         ticks[symbol] = _ascending(symbol, select_ticks(bars, decisions, instrument, spec.end_ns))
@@ -449,6 +451,7 @@ def _load_hour_inputs(spec: CarrySpec, archive: Path) -> CarryInputs:
         onboard_ms,
         price_increment,
         research_instrument,
+        with_fee_schedule,
     )
 
     snapshot = load_snapshot()
@@ -474,6 +477,7 @@ def _load_hour_inputs(spec: CarrySpec, archive: Path) -> CarryInputs:
             price_increment(snapshot, symbol),
             onboard_ms=onboard_ms(snapshot, symbol),
         )
+        instrument = with_fee_schedule(instrument)
         instruments[symbol] = instrument
         specs[symbol] = InstrumentSpec.from_instrument(instrument)
         listings[symbol] = bars.listing_ns

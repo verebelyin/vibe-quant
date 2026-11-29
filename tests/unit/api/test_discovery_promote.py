@@ -704,6 +704,7 @@ def _popen_patches():
 
 
 _BNB_NOTES = {"fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True}}
+_TIER_NOTES = {"fee_schedule": {"fee_tier": "VIP0", "bnb_discount": False}}
 
 
 @pytest.mark.parametrize("mode", ["screening", "validation"])
@@ -720,18 +721,17 @@ async def test_promote_inherits_bnb_schedule_from_discovery_notes(
     assert r.status_code == 201, r.text
     child = state.get_backtest_run(r.json()["run_id"])
     assert child is not None
-    assert child["parameters"]["bnb_discount"] is True
+    # The default schedule stores no fee key (a missing key means BNB).
+    assert "bnb_discount" not in child["parameters"]
     assert "fee_tier" not in child["parameters"]  # VIP0 is never stored (R21)
     assert child["parameters"]["promote_source"]["fee_schedule_source"] == "discovery_notes"
 
 
-async def test_promote_default_schedule_adds_no_fee_keys(
+async def test_promote_opt_out_schedule_stores_the_opt_out(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
     ac, state = client
-    run_id = _create_discovery_run_with_results(
-        state, notes_extra={"fee_schedule": {"fee_tier": "VIP0", "bnb_discount": False}}
-    )
+    run_id = _create_discovery_run_with_results(state, notes_extra=_TIER_NOTES)
     popen, alive = _popen_patches()
     with popen as mock_popen, alive:
         mock_popen.return_value.pid = 4242
@@ -739,11 +739,12 @@ async def test_promote_default_schedule_adds_no_fee_keys(
     assert r.status_code == 201, r.text
     child = state.get_backtest_run(r.json()["run_id"])
     assert child is not None
-    assert "bnb_discount" not in child["parameters"]
+    assert child["parameters"]["bnb_discount"] is False
+    assert "fee_tier" not in child["parameters"]
     assert child["parameters"]["promote_source"]["fee_schedule_source"] == "discovery_notes"
 
 
-async def test_promote_legacy_run_without_schedule_defaults_to_vip0_and_says_so(
+async def test_promote_legacy_run_without_schedule_is_no_bnb_and_says_so(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
     ac, state = client
@@ -755,7 +756,7 @@ async def test_promote_legacy_run_without_schedule_defaults_to_vip0_and_says_so(
     assert r.status_code == 201, r.text
     child = state.get_backtest_run(r.json()["run_id"])
     assert child is not None
-    assert "bnb_discount" not in child["parameters"]
+    assert child["parameters"]["bnb_discount"] is False
     assert child["parameters"]["promote_source"]["fee_schedule_source"] == "legacy_default_vip0"
 
 
@@ -859,12 +860,13 @@ async def test_replay_inherits_bnb_schedule_from_discovery_notes(
     assert r.status_code == 201, r.text
     child = state.get_backtest_run(r.json()["replay_run_id"])
     assert child is not None
-    assert child["parameters"]["bnb_discount"] is True
+    # The default schedule stores no fee key (a missing key means BNB).
+    assert "bnb_discount" not in child["parameters"]
     assert "fee_tier" not in child["parameters"]  # VIP0 is never stored (R21)
     assert child["parameters"]["fee_schedule_source"] == "discovery_notes"
 
 
-async def test_replay_legacy_run_defaults_to_vip0_and_says_so(
+async def test_replay_legacy_run_is_no_bnb_and_says_so(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
     ac, state = client
@@ -876,7 +878,7 @@ async def test_replay_legacy_run_defaults_to_vip0_and_says_so(
     assert r.status_code == 201, r.text
     child = state.get_backtest_run(r.json()["replay_run_id"])
     assert child is not None
-    assert "bnb_discount" not in child["parameters"]
+    assert child["parameters"]["bnb_discount"] is False
     assert child["parameters"]["fee_schedule_source"] == "legacy_default_vip0"
 
 

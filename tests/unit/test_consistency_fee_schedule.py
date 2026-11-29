@@ -1,9 +1,11 @@
 """A screening reference must share the validation run's fee schedule (R28).
 
-The same strategy at another fee schedule (the BNB discount) is a different cost model,
-not an overfitting signal, so the consistency check skips such a reference the way it
-skips one at other sizing. A legacy run that recorded no fee keys ran at VIP0; a run
-whose recorded schedule cannot be read is skipped, never fatal and never matched.
+The same strategy at another fee schedule (the BNB discount, or its opt-out) is a different
+cost model, not an overfitting signal, so the consistency check skips such a reference the
+way it skips one at other sizing. A screening run that stored no fee key ran at the current
+default (VIP0 + BNB); migration v17 stamped ``bnb_discount: false`` on the rows that predate
+the flip. A discovery run whose notes carry no ``fee_schedule`` ran at VIP0 without BNB, and a
+run whose recorded schedule cannot be read is skipped, never fatal and never matched.
 """
 
 from __future__ import annotations
@@ -23,8 +25,8 @@ if TYPE_CHECKING:
 
 WINDOW = ("2024-01-01", "2025-01-01")
 SYMBOLS = ["BTCUSDT"]
-VIP0 = FeeSchedule()
-BNB = FeeSchedule(bnb_discount=True)
+BNB = FeeSchedule()
+TIER = FeeSchedule(bnb_discount=False)
 
 
 @pytest.fixture
@@ -67,37 +69,37 @@ def _ref(state: StateManager, sid: int, name: str = "s1", **kwargs: object) -> o
 
 
 def test_reference_run_must_share_the_fee_schedule(state: StateManager) -> None:
-    """A BNB validation skips the newer VIP0 run for the older BNB one, and vice versa."""
+    """A BNB validation skips the newer no-BNB run for the older default one, and vice versa."""
     sid = state.create_strategy("s1", {"name": "s1"})
-    bnb = _screening(state, sid, {"bnb_discount": True}, 1.5)
-    vip0 = _screening(state, sid, {}, 9.0)
-    assert vip0 > bnb
+    bnb = _screening(state, sid, {}, 1.5)  # no fee key = the BNB default
+    tier = _screening(state, sid, {"bnb_discount": False}, 9.0)
+    assert tier > bnb
 
     with_bnb = _ref(state, sid, val_fee=BNB)
     assert with_bnb is not None
     assert (with_bnb.source, with_bnb.sharpe) == (f"screening_run:{bnb}", 1.5)
 
-    plain = _ref(state, sid, val_fee=VIP0)
+    plain = _ref(state, sid, val_fee=TIER)
     assert plain is not None
-    assert (plain.source, plain.sharpe) == (f"screening_run:{vip0}", 9.0)
+    assert (plain.source, plain.sharpe) == (f"screening_run:{tier}", 9.0)
 
     # val_fee=None keeps the legacy behaviour: no fee filter, the newest run wins.
     unfiltered = _ref(state, sid)
     assert unfiltered is not None
-    assert unfiltered.source == f"screening_run:{vip0}"
+    assert unfiltered.source == f"screening_run:{tier}"
 
 
-def test_legacy_run_without_fee_keys_is_vip0(state: StateManager) -> None:
-    """No fee keys stored = VIP0 without BNB; an explicit VIP0 tier reads the same."""
+def test_stored_opt_out_is_no_bnb(state: StateManager) -> None:
+    """The opt-out reads as no-BNB; a missing key reads as the BNB default."""
     sid = state.create_strategy("s1", {"name": "s1"})
-    legacy = _screening(state, sid, {"initial_balance": 1000}, 2.0)
-    ref = _ref(state, sid, val_fee=VIP0)
+    default = _screening(state, sid, {"initial_balance": 1000}, 2.0)
+    ref = _ref(state, sid, val_fee=BNB)
     assert ref is not None
-    assert ref.source == f"screening_run:{legacy}"
-    assert _ref(state, sid, val_fee=BNB) is None
+    assert ref.source == f"screening_run:{default}"
+    assert _ref(state, sid, val_fee=TIER) is None
 
     explicit = _screening(state, sid, {"fee_tier": "VIP0", "bnb_discount": False}, 3.0)
-    ref2 = _ref(state, sid, val_fee=VIP0)
+    ref2 = _ref(state, sid, val_fee=TIER)
     assert ref2 is not None
     assert ref2.source == f"screening_run:{explicit}"
 
@@ -117,7 +119,7 @@ def test_unreadable_recorded_fee_is_skipped(
     assert bad > good
 
     with caplog.at_level(logging.DEBUG, logger="vibe_quant.validation.consistency"):
-        ref = _ref(state, sid, val_fee=VIP0)
+        ref = _ref(state, sid, val_fee=BNB)
     assert ref is not None
     assert ref.source == f"screening_run:{good}", "an unreadable fee schedule was matched"
     assert "Reference run has an unreadable fee schedule; skipping it" in caplog.text
@@ -145,7 +147,7 @@ def _discovery(state: StateManager, notes: dict[str, object], sharpe: float) -> 
 
 
 def test_discovery_fallback_must_share_the_fee_schedule(state: StateManager) -> None:
-    """Same rules on the discovery-notes path: ``notes.fee_schedule`` absent = VIP0."""
+    """Same rules on the discovery-notes path: ``notes.fee_schedule`` absent = VIP0, no BNB."""
     sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
     bnb = _discovery(state, {"fee_schedule": {"fee_tier": "VIP0", "bnb_discount": True}}, 1.1)
     legacy = _discovery(state, {}, 1.2)
@@ -157,7 +159,7 @@ def test_discovery_fallback_must_share_the_fee_schedule(state: StateManager) -> 
     assert with_bnb is not None
     assert (with_bnb.source, with_bnb.sharpe) == (f"discovery_run:{bnb}", 1.1)
 
-    plain = find_screening_reference(state, sid, "genome_abc123", val_fee=VIP0)
+    plain = find_screening_reference(state, sid, "genome_abc123", val_fee=TIER)
     assert plain is not None
     assert (plain.source, plain.sharpe) == (f"discovery_run:{legacy}", 1.2)
 
@@ -168,14 +170,14 @@ def test_discovery_fallback_must_share_the_fee_schedule(state: StateManager) -> 
 
 
 def test_runner_check_filters_by_the_runs_fee_schedule(state: StateManager) -> None:
-    """The production path: the runner compares a BNB validation against the BNB run only."""
+    """The production path: the runner compares a validation against its own schedule only."""
     from types import SimpleNamespace
 
     from vibe_quant.validation.runner import ValidationRunner
 
     sid = state.create_strategy("s1", {"name": "s1"})
-    bnb = _screening(state, sid, {"bnb_discount": True}, 3.0)
-    vip0 = _screening(state, sid, {}, 9.0)
+    bnb = _screening(state, sid, {}, 3.0)
+    tier = _screening(state, sid, {"bnb_discount": False}, 9.0)
     runner = object.__new__(ValidationRunner)
     runner._state = state  # type: ignore[attr-defined]
     cfg: dict[str, object] = {
@@ -198,9 +200,9 @@ def test_runner_check_filters_by_the_runs_fee_schedule(state: StateManager) -> N
     report = check(BNB)
     assert report is not None
     assert (report["screen_sharpe"], report["screen_source"]) == (3.0, f"screening_run:{bnb}")
-    report_vip0 = check(VIP0)
-    assert report_vip0 is not None
-    assert (report_vip0["screen_sharpe"], report_vip0["screen_source"]) == (
+    report_tier = check(TIER)
+    assert report_tier is not None
+    assert (report_tier["screen_sharpe"], report_tier["screen_source"]) == (
         9.0,
-        f"screening_run:{vip0}",
+        f"screening_run:{tier}",
     )

@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 MS = 10**6
 H4 = 4 * 3_600 * 10**9
 B0 = 1000.0
-FEE = 0.0005
+#: The default schedule's taker rate (VIP0 x 0.9): a run with no fee keys charges it.
+FEE = 0.00045
 COSTS = tn.TradeCosts(fee=FEE)
 REPO = Path(__file__).resolve().parents[2]
 BTC_4H = REPO / "data" / "catalog" / "data" / "bar" / "BTCUSDT-PERP.BINANCE-4-HOUR-LAST-EXTERNAL"
@@ -103,7 +104,7 @@ def test_carried_trade_kernel_equals_engine_mtm(monkeypatch: pytest.MonkeyPatch)
     assert float(item.pos.peak_qty) == 0.001
     assert item.mark.ts == 1711929599999000000
     assert item.mark.price == 71363.0
-    assert item.mark.exit_fee == 0.0356815
+    assert item.mark.exit_fee == 0.03211335
     assert runner.last_trade_spans is not None
     tape, spans, boundary_clipped = runner.last_trade_spans["BTCUSDT"]
     assert (len(tape), tape.start_ns, tape.end_ns) == (546, _ns(START), _ns(END))
@@ -133,7 +134,7 @@ def test_carried_trade_kernel_equals_engine_mtm(monkeypatch: pytest.MonkeyPatch)
     # frac round-trips the quantity through equity / fill price: equal to the last bits
     assert list(got.values) == pytest.approx(list(engine.values), rel=0, abs=1e-12)
     # the last day holds the exit fee: the kernel without it would be off by fee x q x close
-    no_fee_last = got.values[-1] + 0.0356815 / (B0 * (1 + tn.total_return(got.values[:-1])))
+    no_fee_last = got.values[-1] + 0.03211335 / (B0 * (1 + tn.total_return(got.values[:-1])))
     assert abs(no_fee_last - engine.values[-1]) > 3e-5
 
 
@@ -149,7 +150,7 @@ def test_capture_rerun_is_identical_and_keeps_global_random() -> None:
     assert random.getstate() == before
     second = fn.capture_spans(HELD)
     assert first.spans == second.spans == {"BTCUSDT": [[HELD_SPAN]]}
-    assert first.bt["total_return"] == second.bt["total_return"] == 0.019246313151302104
+    assert first.bt["total_return"] == second.bt["total_return"] == 0.019252381391302004
     assert (first.b0, first.fee, first.boundary_clipped) == (B0, FEE, 0)
     (tape_a,), (tape_b,) = first.tapes["BTCUSDT"], second.tapes["BTCUSDT"]
     assert np.array_equal(tape_a.open, tape_b.open) and np.array_equal(tape_a.ts, tape_b.ts)
@@ -871,7 +872,7 @@ def test_real_engine_last_bar_round_trip_sizes_from_pre_entry_equity(tmp_path: P
     assert runner.last_trade_spans is not None
     tape, (span,), _ = runner.last_trade_spans["BTCUSDT"]
     assert int(item.pos.ts_opened) == int(item.exit_ns) == int(tape.ts[-1]) == 1704153599999000000
-    assert item.realized_pnl == -0.0923156
+    assert item.realized_pnl == -0.08316404
     assert (span.entry_bar, span.hold_bars, span.carried) == (len(tape) - 1, 0, False)
     assert span.frac == 0.091516
 

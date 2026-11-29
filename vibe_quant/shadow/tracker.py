@@ -39,12 +39,13 @@ from vibe_quant.db.state_manager import (
 )
 from vibe_quant.dsl.compiler import compiler_version_hash
 from vibe_quant.dsl.parser import DSLParseError
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.shadow import estat
 from vibe_quant.shadow.coverage import coverage_day, remove_stale_snapshots, snapshot
 from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
 from vibe_quant.validation.runner import ValidationRunnerError
-from vibe_quant.validation.variant import resolve_frozen, run_frozen
+from vibe_quant.validation.variant import resolve_frozen, restore_fee_params, run_frozen
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -456,12 +457,88 @@ def _bust_day(result: ValidationResult) -> tuple[bool, date | None]:
     return True, None
 
 
+def _launch_fee(launch: object) -> dict[str, object] | None:
+    """The fee keys a launch JSON carries, or ``None`` when it carries none."""
+    if not isinstance(launch, str):
+        return None
+    try:
+        payload = json.loads(launch)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    fee = {k: payload[k] for k in ("bnb_discount", "fee_tier") if k in payload}
+    return fee or None
+
+
+def _launch_with_fee(launch: object, venue: object) -> object:
+    """``launch`` with a complete fee basis from ``venue`` when it spells none.
+
+    A pre-v17 row froze ``parameters: {}`` because no-BNB was the then default; the same
+    run written now records the full opt-out. The frozen venue's ``fee_schedule`` is the
+    basis the row actually ran, so a launch with no fee key takes that schedule's notes
+    (both trailing ``fee_tier`` and ``bnb_discount``, as ``FeeSchedule.to_notes`` writes).
+    """
+    if _launch_fee(launch) is not None or not isinstance(launch, str):
+        return launch
+    if not isinstance(venue, str):
+        return launch
+    try:
+        payload = json.loads(launch)
+        venue_payload = json.loads(venue)
+    except ValueError:
+        return launch
+    if not isinstance(venue_payload, dict) or not isinstance(payload, dict):
+        return launch
+    try:
+        fee = FeeSchedule.from_params(venue_payload.get("fee_schedule") or {}).to_notes()
+    except (ValueError, TypeError) as error:
+        logger.warning("frozen venue fee_schedule is unreadable (%s)", error)
+        return launch
+    return json.dumps({**payload, **fee}, sort_keys=True, separators=(",", ":"))
+
+
+def _venue_without_fee(venue: object) -> object:
+    """The venue JSON without its ``fee_schedule`` (compared through the launch instead)."""
+    if not isinstance(venue, str):
+        return venue
+    try:
+        payload = json.loads(venue)
+    except ValueError:
+        return venue
+    if not isinstance(payload, dict):
+        return venue
+    payload.pop("fee_schedule", None)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 def _changed_inputs(
     frozen: Mapping[str, object], identity: Mapping[str, object], extras: Mapping[str, object]
 ) -> list[str]:
+    """Which frozen inputs differ, with the fee basis anchored to the frozen venue (B2).
+
+    The stored row is the authority: a pre-v17 row's frozen venue says no-BNB, and the
+    run resolves that basis from it (``_evaluate`` restores the row's parameters). An
+    identity whose launch spells no fee key is filled from the frozen venue, so a
+    representation-only difference cannot retire the row; a launch or venue that spells a
+    different basis still can.
+    """
     current = {**identity, **extras}
+    frozen_venue = frozen.get("venue")
     keys = (frozen.keys() | current.keys()) - _WINDOW_KEYS
-    return sorted(k for k in keys if frozen.get(k) != current.get(k))
+    changed: list[str] = []
+    for key in sorted(keys):
+        if key == "launch":
+            if _launch_with_fee(frozen.get(key), frozen_venue) != _launch_with_fee(
+                current.get(key), frozen_venue
+            ):
+                changed.append(key)
+        elif key == "venue":
+            if _venue_without_fee(frozen.get(key)) != _venue_without_fee(current.get(key)):
+                changed.append(key)
+        elif frozen.get(key) != current.get(key):
+            changed.append(key)
+    return changed
 
 
 def _check_run(
@@ -595,6 +672,9 @@ def _evaluate(
     assert isinstance(frozen, dict)
     params = row["parameters"]
     assert isinstance(params, dict)
+    # A row enrolled before the BNB default flipped stored no fee key; without its
+    # recorded venue it would now resolve at the BNB rate and retire as changed (B2).
+    params = restore_fee_params(params, frozen)
     mark = LiquidationSettings.from_params(params).on
     failed = _failed_stream(symbols, failed_streams, mark=mark)
     if failed is not None:

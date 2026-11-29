@@ -277,9 +277,10 @@ def _discovery_recorded_sizing(payload: Mapping[str, object]) -> SizingParams | 
 
 
 def _recorded_fee(raw: object) -> FeeSchedule | None:
-    """The fee schedule a run recorded (None = VIP0, as legacy runs ran), or None if unreadable."""
+    """The fee schedule a run recorded (None = VIP0 without BNB, as legacy runs ran),
+    or None if unreadable."""
     if raw is None:
-        return FeeSchedule()
+        return FeeSchedule(bnb_discount=False)
     if not isinstance(raw, dict):
         return None
     try:

@@ -1788,9 +1788,9 @@ def test_worker_chain_scores_through_the_shared_w3_cell_fns(
         "train_S": None,
     }
     assert out["holdout"] == {
-        "sharpe_ratio": -2.573613849446848,
+        "sharpe_ratio": -2.573689336446124,
         "total_trades": 1,
-        "total_return": -0.019949909330000053,
+        "total_return": -0.019902893599999943,
     }
     assert result["floor"] is False
     assert result["marginals"] == {

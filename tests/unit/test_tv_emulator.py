@@ -478,8 +478,9 @@ def test_tv_mode_fills_at_the_next_bar_open_and_engine_mode_at_the_release_tick(
         ("STOP_MARKET", "100.4"),
         ("LIMIT", "105.5"),
     ]
-    # no slippage and taker commission in TV mode: 0.05 % of 4.950 x 102.4
-    assert tv_entry.commission.startswith("0.25344")
+    # no slippage; taker commission in TV mode is the run's schedule (VIP0 x 0.9):
+    # 0.00045 x 4.950 x 102.4 = 0.228096
+    assert tv_entry.commission == "0.22809600 USDT"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -637,7 +638,7 @@ def test_engine_mode_open_gap_through_a_resting_take_profit_fills_at_the_limit(
         "target",
         "103.9",
         1704085199999000000,
-        "0.10286100 USDT",
+        "0.09257490 USDT",  # maker: 0.00018 x qty x 103.9 (VIP0 x 0.9)
     )
     assert emu.fills[:3] == engine.fills[:3]
     assert_e_parity(engine, emu, min_trades=1)

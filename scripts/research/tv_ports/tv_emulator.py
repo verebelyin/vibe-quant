@@ -182,6 +182,8 @@ class Emulator:
         prob_fill_on_limit: float = 0.8,
         fill_ticks: Sequence[tuple[int, int]] = (),
         dsl: dict[str, Any] | None = None,
+        maker_rate: Decimal | None = None,
+        taker_rate: Decimal | None = None,
     ) -> None:
         from vibe_quant.modeled_costs import CostLedger
 
@@ -192,6 +194,10 @@ class Emulator:
         self.strat = run.strategy
         self.cache = run.cache
         self.inst = run.instrument
+        # The run's fee schedule, not the instrument's tier rate: the default is VIP0 + BNB
+        # (x0.9), so charging ``inst.taker_fee`` would disagree with the screening engine.
+        self.maker_rate = maker_rate if maker_rate is not None else self.inst.maker_fee
+        self.taker_rate = taker_rate if taker_rate is not None else self.inst.taker_fee
         self.sig = run.signals
         self.primary_tf = run.timeframe
         self.pbars = run.bars[run.timeframe]
@@ -370,7 +376,7 @@ class Emulator:
             px_raw += self.inc_raw if buy else -self.inc_raw
         px = Price.from_raw(px_raw, self.prec)
         notional = self.inst.notional_value(qty, px)
-        rate = self.inst.maker_fee if maker else self.inst.taker_fee
+        rate = self.maker_rate if maker else self.taker_rate
         commission = Money(notional.as_decimal() * rate, self.ccy)
         event = self.ids.fill(
             buy=buy,
@@ -989,4 +995,6 @@ def emulate(runner: NTScreeningRunner, symbol: str, mode: Mode = "engine") -> Em
         prob_fill_on_limit=fill_cfg.prob_fill_on_limit,
         fill_ticks=ticks,
         dsl=runner._dsl_dict,
+        maker_rate=runner._fee_schedule.maker_rate,
+        taker_rate=runner._fee_schedule.taker_rate,
     ).run()

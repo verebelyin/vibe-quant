@@ -69,6 +69,7 @@ from vibe_quant.metrics import BarSeries
 from vibe_quant.portfolio import reference as reference_module
 from vibe_quant.portfolio import sizing as sizing_module
 from vibe_quant.portfolio import strategy as strategy_module
+from vibe_quant.portfolio.instruments import with_fee_schedule
 from vibe_quant.portfolio.ledger import CarryFill, FundingPayment
 from vibe_quant.portfolio.metrics import CarryReport, carry_metrics, provenance
 from vibe_quant.portfolio.parity import compare_runs
@@ -827,7 +828,8 @@ def _minute_trend_inputs(tmp_path: Path) -> CarryInputs:
         funding_to_ms=ms("2024-03-10T00:00:00"),
     )
     calc = FundingCalculator(archive)
-    instruments = {symbol: create_instrument(symbol) for symbol in _T_PAIR}
+    # Mirror the loader: every instrument a run trades carries the default schedule.
+    instruments = {symbol: with_fee_schedule(create_instrument(symbol)) for symbol in _T_PAIR}
     shape = {"BTCUSDT": (50_000.0, 0.004), "ETHUSDT": (3_000.0, -0.003)}
     bars = {s: _minute_bars(*shape[s], spec, decisions) for s in _T_PAIR}
     trend_days = range(spec.start_ns - 160 * _DAY, spec.end_ns + _DAY, _DAY)
@@ -878,8 +880,9 @@ def test_trend_parity_minute(tmp_path: Path) -> None:
     for fill in reference.fills:
         assert fill.spread == spread_cost(fill.qty, fill.price, _T_SPREAD) > 0.0
     costs = provenance(reference, inputs, spread_source="test", universe=None)["costs"]
-    assert costs["fee_source"] == "catalog instrument taker_fee"
-    assert costs["taker_fee"] == {"BTCUSDT": "0.0005", "ETHUSDT": "0.0005"}
+    # A run charges the default schedule (VIP0 + BNB) on the loaded instruments.
+    assert costs["fee_source"] == "FeeSchedule default (VIP0, BNB discount)"
+    assert costs["taker_fee"] == {"BTCUSDT": "0.00045", "ETHUSDT": "0.00045"}
 
 
 def _recording(target: Callable[..., Decision], seen: list[Decision]) -> Callable[..., Decision]:

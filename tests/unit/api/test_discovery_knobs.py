@@ -425,7 +425,7 @@ async def test_max_workers_zero_rejected(
 async def test_discovery_launch_bnb_in_params_and_argv(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
-    """D3-2: bnb_discount=True lands in run params AND argv; default adds neither."""
+    """The opt-out lands in run params AND argv; a default launch adds neither."""
     ac, state, job_mgr = client
 
     with (
@@ -433,22 +433,24 @@ async def test_discovery_launch_bnb_in_params_and_argv(
         patch("subprocess.Popen") as mock_popen,
     ):
         mock_popen.return_value.pid = 12345
-        opted_in = await ac.post("/api/discovery/launch", json={**_BASE_BODY, "bnb_discount": True})
+        opted_out = await ac.post(
+            "/api/discovery/launch", json={**_BASE_BODY, "bnb_discount": False}
+        )
         default = await ac.post("/api/discovery/launch", json=_BASE_BODY)
 
-    assert opted_in.status_code == 201, opted_in.text
+    assert opted_out.status_code == 201, opted_out.text
     assert default.status_code == 201, default.text
 
-    run = state.get_backtest_run(opted_in.json()["run_id"])
+    run = state.get_backtest_run(opted_out.json()["run_id"])
     assert run is not None
-    assert run["parameters"]["bnb_discount"] is True
+    assert run["parameters"]["bnb_discount"] is False
     default_run = state.get_backtest_run(default.json()["run_id"])
     assert default_run is not None
     assert "bnb_discount" not in default_run["parameters"]
 
     opted_args, default_args = (c.args[0] for c in mock_popen.call_args_list)
-    assert "--bnb-discount" in opted_args
-    assert "--bnb-discount" not in default_args
+    assert "--no-bnb-discount" in opted_args
+    assert "--no-bnb-discount" not in default_args
 
 
 @pytest.mark.parametrize("value", ["post_only", "POST_ONLY", "limit", "", None])

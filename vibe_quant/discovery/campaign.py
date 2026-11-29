@@ -47,6 +47,8 @@ from vibe_quant.jobs.manager import BacktestJobManager, JobStatus
 from vibe_quant.metrics import fmt_sharpe
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from vibe_quant.db.state_manager import StateManager
 
 logger = logging.getLogger(__name__)
@@ -154,6 +156,18 @@ class CampaignPlan:
     oos_runs: dict[tuple[str, int, str], int] = field(default_factory=dict)
 
 
+def _training_fee_params(config: RegimeCrossConfig) -> dict[str, object]:
+    """The training discovery's fee opt-out, read from ``extra_discovery_args``.
+
+    A campaign opts out with ``--no-bnb-discount`` in ``extra_discovery_args``; that
+    opt-out must reach the persisted training row so its OOS children inherit it,
+    instead of the discovered champions silently judged at the new default.
+    """
+    if "--no-bnb-discount" in config.extra_discovery_args:
+        return {"bnb_discount": False}
+    return {}
+
+
 def plan_campaign(config: RegimeCrossConfig, state: StateManager) -> CampaignPlan:
     """Create ``backtest_runs`` rows for every training discovery.
 
@@ -172,6 +186,7 @@ def plan_campaign(config: RegimeCrossConfig, state: StateManager) -> CampaignPla
             "direction": tw.direction,
             "population_size": config.population_size,
             "max_generations": config.max_generations,
+            **_training_fee_params(config),
         }
         run_id = state.create_backtest_run(
             strategy_id=None,
@@ -235,8 +250,15 @@ def run_discovery_subprocess(
     job_manager: BacktestJobManager,
     python_bin: str = sys.executable,
     log_dir: Path | str | None = None,
+    *,
+    stored_parameters: Mapping[str, object] | None = None,
 ) -> int:
-    """Launch a single discovery as a tracked subprocess. Returns exit code."""
+    """Launch a single discovery as a tracked subprocess. Returns exit code.
+
+    ``stored_parameters`` are the run row's persisted parameters. A resumed training run
+    whose stored ``bnb_discount: false`` is re-applied so the rebuilt command runs on the
+    basis the row recorded, even when the caller's ``extra_discovery_args`` omit the flag.
+    """
     cmd = [
         python_bin,
         "-m",
@@ -257,12 +279,44 @@ def run_discovery_subprocess(
         str(config.population_size),
         "--max-generations",
         str(config.max_generations),
-        *config.extra_discovery_args,
+        *(
+            arg
+            for arg in config.extra_discovery_args
+            if arg not in ("--bnb-discount", "--no-bnb-discount")
+        ),
+        *_fee_args(config, stored_parameters or {}),
     ]
     log_path = Path(log_dir) / f"regime_cross_{run_id}.log" if log_dir else None
     rc = _run_job_via_manager(run_id, "discovery", cmd, job_manager, log_path)
     logger.info("discovery run_id=%d exit=%d", run_id, rc)
     return rc
+
+
+def _fee_args(config: RegimeCrossConfig, stored_parameters: Mapping[str, object]) -> list[str]:
+    """The fee flag a training command must carry.
+
+    A campaign opts out through ``extra_discovery_args`` and stores it on the row; either
+    source means the opt-out, so a resumed row written before the key existed still runs
+    the basis its campaign configured. ``--no-bnb-discount`` is the CLI's only spelling.
+    """
+    opted_out = (
+        stored_parameters.get("bnb_discount") is False
+        or "--no-bnb-discount" in config.extra_discovery_args
+    )
+    return ["--no-bnb-discount"] if opted_out else []
+
+
+def _child_fee_params(state: StateManager, discovery_run_id: int) -> dict[str, object]:
+    """The fee run parameters an OOS child inherits from its training discovery.
+
+    The training run's ``notes.fee_schedule`` is authoritative (a run that predates the
+    schedule was found at VIP0 without BNB, per :meth:`DiscoveryRecord.fee_params`), so
+    the child is judged at the same fee basis rather than the current default (B5).
+    """
+    from vibe_quant.discovery.record import DiscoveryRecord
+
+    fee, _source = DiscoveryRecord.load(state, discovery_run_id).fee_params()
+    return fee
 
 
 def extract_top_chromosomes(
@@ -343,6 +397,9 @@ def plan_oos_validations(plan: CampaignPlan, state: StateManager) -> CampaignPla
                     "champion_idx": idx,
                     "oos_window": oos.label,
                     "discovery_run_id": disc_run_id,
+                    # The OOS child is judged at the schedule its training run
+                    # discovered the champion under (B5).
+                    **_child_fee_params(state, disc_run_id),
                 }
                 run_id = state.create_backtest_run(
                     strategy_id=strategy_id,
@@ -405,7 +462,16 @@ def run_campaign(
             if skip_existing and _run_completed(run_id, state):
                 logger.info("skipping completed discovery run_id=%d", run_id)
                 continue
-            rc = run_discovery_subprocess(run_id, plan.config, tw, manager, log_dir=log_dir)
+            row = state.get_backtest_run(run_id) or {}
+            stored = row.get("parameters")
+            rc = run_discovery_subprocess(
+                run_id,
+                plan.config,
+                tw,
+                manager,
+                log_dir=log_dir,
+                stored_parameters=stored if isinstance(stored, dict) else None,
+            )
             if rc != 0:
                 logger.warning("discovery run_id=%d returned non-zero (%d); continuing", run_id, rc)
 

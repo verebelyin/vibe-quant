@@ -31,12 +31,14 @@ from pathlib import Path
 
 import numpy as np
 
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.metrics import SHARPE_DISPLAY_FACTOR, SHARPE_UNIT, fmt_sharpe, profit_factor
 
 logger = logging.getLogger(__name__)
 
-# Taker fee per side (Binance perp default)
-DEFAULT_TAKER_FEE = 0.0005  # 0.05%
+# Taker fee per side: the default schedule (VIP0 + BNB, the user pays fees in BNB).
+# A comparison against a champion whose recorded schedule differs passes its own rate.
+DEFAULT_TAKER_FEE = float(FeeSchedule().taker_rate)  # 0.00045
 DEFAULT_ARCHIVE_PATH = Path("data/archive/raw_data.db")
 
 
@@ -499,21 +501,28 @@ def run_random_short_baseline(
 # ---------------------------------------------------------------------------
 
 
-# Champion strategy SL/TP configs from the 1m journal
+# Champion strategy SL/TP configs from the 1m journal. They were found under the
+# pre-2026-11-29 schedule (VIP0 without BNB), so each pins that recorded basis
+# instead of the new default: a benchmark must charge what its champion paid.
+HISTORICAL_TAKER_FEE = 0.0005  # 0.05%: the champions' recorded schedule
 CHAMPION_CONFIGS = {
     "sid=212 (B28 STOCH+ATR, tail-win)": BaselineConfig(
-        sl_pct=0.59, tp_pct=10.55, target_trades=50
+        sl_pct=0.59, tp_pct=10.55, target_trades=50, taker_fee=HISTORICAL_TAKER_FEE
     ),
-    "sid=220 (B30 STOCH+ATR, scalper)": BaselineConfig(sl_pct=7.18, tp_pct=0.85, target_trades=113),
+    "sid=220 (B30 STOCH+ATR, scalper)": BaselineConfig(
+        sl_pct=7.18, tp_pct=0.85, target_trades=113, taker_fee=HISTORICAL_TAKER_FEE
+    ),
     "sid=186 (B18 STOCH+ATR, ultra-scalper)": BaselineConfig(
-        sl_pct=7.9, tp_pct=0.5, target_trades=59
+        sl_pct=7.9, tp_pct=0.5, target_trades=59, taker_fee=HISTORICAL_TAKER_FEE
     ),
     "sid=185 (B18 RSI+STOCH, tail-win)": BaselineConfig(
-        sl_pct=0.63, tp_pct=12.32, target_trades=69
+        sl_pct=0.63, tp_pct=12.32, target_trades=69, taker_fee=HISTORICAL_TAKER_FEE
     ),
-    "sid=204 (B25 CCI+ROC, scalper)": BaselineConfig(sl_pct=5.44, tp_pct=0.91, target_trades=100),
+    "sid=204 (B25 CCI+ROC, scalper)": BaselineConfig(
+        sl_pct=5.44, tp_pct=0.91, target_trades=100, taker_fee=HISTORICAL_TAKER_FEE
+    ),
     "sid=199 (B23 CCI+ROC, ultra-scalper)": BaselineConfig(
-        sl_pct=9.95, tp_pct=0.91, target_trades=88
+        sl_pct=9.95, tp_pct=0.91, target_trades=88, taker_fee=HISTORICAL_TAKER_FEE
     ),
 }
 

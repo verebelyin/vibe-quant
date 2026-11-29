@@ -73,7 +73,9 @@ export function sweepValidationBody(
 
   const liquidationMode = onMode(parent?.liquidation_mode);
   if (liquidationMode != null) body.liquidation_mode = liquidationMode;
-  if (parent?.bnb_discount === true) body.bnb_discount = true;
+  // The fee basis comes from the parent: an explicit opt-out (false) must reach the
+  // child, while the default (true) is the launch default and is omitted.
+  if (parent?.bnb_discount === false) body.bnb_discount = false;
 
   return { ok: true, body };
 }

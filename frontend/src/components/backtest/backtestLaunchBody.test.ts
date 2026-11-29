@@ -37,7 +37,7 @@ function defaultForm(overrides: Partial<BacktestLaunchForm> = {}): BacktestLaunc
     sweep: null,
     mode: "screening",
     latencyPreset: "",
-    bnbDiscount: false,
+    bnbDiscount: true,
     entryOrder: "market",
     makerOffsetTicks: 1,
     makerEntryTimeoutBars: 3,
@@ -85,7 +85,7 @@ describe("buildBacktestLaunchBody", () => {
         sweep: { rsi_period: [10, 14] },
         mode: "validation",
         latencyPreset: "__none__",
-        bnbDiscount: true,
+        bnbDiscount: false,
         entryOrder: "post_only",
         liquidationMode: "isolated",
       }),
@@ -97,23 +97,28 @@ describe("buildBacktestLaunchBody", () => {
       sweep: { rsi_period: [10, 14] },
     });
     expect(body.latency_preset).toBeNull();
-    expect(body.bnb_discount).toBe(true);
+    expect(body.bnb_discount).toBe(false);
     expect(body.entry_order).toBe("post_only");
     expect(body.liquidation_mode).toBe("isolated");
   });
 
-  it("sends bnb_discount for a screening run when the discount is checked", () => {
+  it("omits bnb_discount for a screening run when the discount is checked (the default)", () => {
     const body = buildBacktestLaunchBody(defaultForm({ mode: "screening", bnbDiscount: true }));
-    expect(body.bnb_discount).toBe(true);
-  });
-
-  it("omits bnb_discount for a screening run when the discount is unchecked", () => {
-    const body = buildBacktestLaunchBody(defaultForm({ mode: "screening", bnbDiscount: false }));
     expect(body).not.toHaveProperty("bnb_discount");
   });
 
-  it("omits bnb_discount for a validation run when the discount is unchecked", () => {
+  it("sends bnb_discount: false for a screening run when the discount is unchecked", () => {
+    const body = buildBacktestLaunchBody(defaultForm({ mode: "screening", bnbDiscount: false }));
+    expect(body.bnb_discount).toBe(false);
+  });
+
+  it("sends bnb_discount: false for a validation run when the discount is unchecked", () => {
     const body = buildBacktestLaunchBody(defaultForm({ mode: "validation", bnbDiscount: false }));
+    expect(body.bnb_discount).toBe(false);
+  });
+
+  it("omits bnb_discount for a validation run when the discount is checked (the default)", () => {
+    const body = buildBacktestLaunchBody(defaultForm({ mode: "validation", bnbDiscount: true }));
     expect(body).not.toHaveProperty("bnb_discount");
   });
 });
@@ -140,14 +145,14 @@ describe("buildBacktestLaunchBody margin limit", () => {
 
   it("stores the inclusive 100% edge as 1, next to the other parameters", () => {
     const body = buildBacktestLaunchBody(
-      defaultForm({ maxMarginPct: "100", mode: "validation", bnbDiscount: true }),
+      defaultForm({ maxMarginPct: "100", mode: "validation", bnbDiscount: false }),
     );
     expect(body.parameters).toStrictEqual({
       initial_balance: 10000,
       leverage: 10,
       max_margin_pct: 1,
     });
-    expect(body.bnb_discount).toBe(true);
+    expect(body.bnb_discount).toBe(false);
   });
 });
 

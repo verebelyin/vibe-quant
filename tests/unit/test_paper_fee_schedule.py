@@ -1,11 +1,12 @@
-"""Paper reports a validated non-default fee schedule as an unverified assumption.
+"""Paper reports a validated fee schedule it cannot reproduce as an unverified assumption.
 
 Paper trades a real Binance (testnet/live)
-account whose commission comes from the exchange, so the validated BNB/VIP fee
-schedule is never applied to the node nor forwarded to the strategy. A completed
-validation run that used the BNB discount must still surface in the config diff
-the node reports (and in the "not applied" log), a default schedule must stay
-invisible, and an invalid schedule must fail closed before any node is built.
+account whose commission comes from the exchange, so the validated VIP fee
+schedule is never applied to the node nor forwarded to the strategy. The default
+schedule (VIP0 + BNB) IS the user's own account commission, so a default validated
+run shows no fee diff; any other schedule (e.g. ``bnb_discount: false``) must still
+surface in the config diff the node reports (and in the "not applied" log), and an
+invalid schedule must fail closed before any node is built.
 """
 
 from __future__ import annotations
@@ -53,12 +54,12 @@ def _completed_run(seeded: dict[str, Any], parameters: dict[str, Any]) -> int:
     return rid
 
 
-async def test_paper_reports_unverified_bnb_fee_schedule(
+async def test_paper_reports_unverified_no_bnb_fee_schedule(
     request: pytest.FixtureRequest, caplog: pytest.LogCaptureFixture
 ) -> None:
     seeded: dict[str, Any] = request.getfixturevalue("_audit_seeded")
     request.getfixturevalue("_audit_fake_tradingnode")
-    rid = _completed_run(seeded, {**_BASE_PARAMS, "bnb_discount": True})
+    rid = _completed_run(seeded, {**_BASE_PARAMS, "bnb_discount": False})
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     with caplog.at_level(logging.INFO, logger="vibe_quant.paper.node"):
         await node._initialize()
@@ -68,7 +69,7 @@ async def test_paper_reports_unverified_bnb_fee_schedule(
         fee_entries = [d for d in resolved.diff if d["field"] == "fee_schedule"]
         assert len(fee_entries) == 1
         entry = fee_entries[0]
-        assert entry["validated"] == {"fee_tier": "VIP0", "bnb_discount": True}
+        assert entry["validated"] == {"fee_tier": "VIP0", "bnb_discount": False}
         assert "exchange" in str(entry["paper"])
         assert "unverified" in str(entry["note"])
         # The venue assumption is never forwarded to the strategy config.
@@ -90,7 +91,7 @@ async def test_default_schedule_adds_no_diff_entry(request: pytest.FixtureReques
         assert resolved is not None
         assert resolved.diff == [LIQ_OFF_ENTRY], "a default fee schedule must not add a diff entry"
         assert resolved.validated is not None
-        assert resolved.validated["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": False}
+        assert resolved.validated["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
     finally:
         await node._shutdown()
 
@@ -122,7 +123,7 @@ async def test_paper_refuses_invalid_fee_schedule(
 async def test_paper_never_forwards_fee_keys_to_strategy(request: pytest.FixtureRequest) -> None:
     seeded: dict[str, Any] = request.getfixturevalue("_audit_seeded")
     request.getfixturevalue("_audit_fake_tradingnode")
-    rid = _completed_run(seeded, {**_BASE_PARAMS, "bnb_discount": True})
+    rid = _completed_run(seeded, {**_BASE_PARAMS, "bnb_discount": False})
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     await node._initialize()
     try:

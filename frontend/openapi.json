@@ -4964,7 +4964,7 @@
           "bnb_discount": {
             "type": "boolean",
             "title": "Bnb Discount",
-            "default": false
+            "default": true
           },
           "entry_order": {
             "type": "string",
@@ -6913,7 +6913,7 @@
           "bnb_discount": {
             "type": "boolean",
             "title": "Bnb Discount",
-            "default": false
+            "default": true
           },
           "fee_tier": {
             "type": "string",
@@ -7329,7 +7329,7 @@
           "bnb_discount": {
             "type": "boolean",
             "title": "Bnb Discount",
-            "default": false
+            "default": true
           },
           "fee_tier": {
             "type": "string",

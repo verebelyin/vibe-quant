@@ -27,10 +27,10 @@ class BacktestLaunchRequest(BaseModel):
     end_date: str
     parameters: dict[str, object]
     latency_preset: str | None = None
-    # Charge the BNB-discounted (x0.9) fee schedule. Stored into the run
-    # parameters only when true, so default runs' stored params are unchanged
-    # (screening and discovery accept it too, bd vibe-quant-2gyk1.4 D3-2).
-    bnb_discount: StrictBool = False
+    # Charge the BNB-discounted (x0.9) fee schedule: the default, the user pays
+    # fees in BNB (bd vibe-quant-ugazp). Stored into the run parameters only
+    # when false (the opt-out), so a missing key means the default.
+    bnb_discount: StrictBool = True
     # Post-only maker entries are validation-only and opt-in: the entry is a
     # limit priced at the outbox release. Screening refuses a non-market
     # entry_order, and the three fields are stored in the run parameters only

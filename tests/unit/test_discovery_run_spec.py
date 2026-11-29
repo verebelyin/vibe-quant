@@ -155,13 +155,27 @@ def test_list_and_count_helpers() -> None:
 def test_fee_schedule_helper() -> None:
     """The fee schedule main builds, and the tier error main lets escape."""
     default = DiscoveryRunSpec.from_argv([]).fee_schedule()
-    assert default.to_notes() == {"fee_tier": "VIP0", "bnb_discount": False}
-    other = DiscoveryRunSpec.from_argv(["--fee-tier", "VIP0", "--bnb-discount"]).fee_schedule()
-    assert other.to_notes() == {"fee_tier": "VIP0", "bnb_discount": True}
+    assert default.to_notes() == {"fee_tier": "VIP0", "bnb_discount": True}
+    other = DiscoveryRunSpec.from_argv(["--fee-tier", "VIP0", "--no-bnb-discount"]).fee_schedule()
+    assert other.to_notes() == {"fee_tier": "VIP0", "bnb_discount": False}
 
     with pytest.raises(ValueError) as exc:
         DiscoveryRunSpec.from_argv(["--fee-tier", "VIP99"]).fee_schedule()
     assert str(exc.value) == "unknown fee tier 'VIP99'; known tiers: ['VIP0']"
+
+
+def test_positive_bnb_flag_parses_and_normalizes_to_the_default() -> None:
+    """S2: the historic ``--bnb-discount`` spelling parses; the default stores nothing."""
+    spec = DiscoveryRunSpec.from_argv(["--bnb-discount"])
+    assert spec.bnb_discount is True
+    assert spec.fee_schedule().to_notes() == {"fee_tier": "VIP0", "bnb_discount": True}
+    assert "bnb_discount" not in spec.to_params()
+    assert "--bnb-discount" not in spec.to_argv()
+    assert "--no-bnb-discount" not in spec.to_argv()
+    # The opt-out still stores and re-emits exactly one flag.
+    opt_out = DiscoveryRunSpec.from_argv(["--no-bnb-discount"])
+    assert opt_out.to_params()["bnb_discount"] is False
+    assert opt_out.to_argv() == ["--no-bnb-discount"]
 
 
 @pytest.mark.parametrize("body", [{}, {"fee_tier": "VIP0"}], ids=["absent", "VIP0"])
@@ -282,11 +296,11 @@ def test_is_grid_and_bankroll_cells() -> None:
 def test_launch_settings_helper() -> None:
     """The spec builds the run's LaunchSettings; the entry order is the caller's."""
     spec = DiscoveryRunSpec.from_argv([
-        "--fee-tier", "VIP0", "--bnb-discount", "--liquidation-mode", "cross",
+        "--fee-tier", "VIP0", "--no-bnb-discount", "--liquidation-mode", "cross",
         "--leverage", "20", "--max-position-pct", "2", "--risk-per-trade", "0.01",
     ])  # fmt: skip
     assert spec.launch_settings("market") == LaunchSettings(
-        fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=True),
+        fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
         liquidation=LiquidationSettings(mode="cross", leverage=20.0),
         sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
         entry_order="market",

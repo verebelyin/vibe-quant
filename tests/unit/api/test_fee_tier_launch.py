@@ -118,7 +118,7 @@ async def test_invalid_fee_parameters_are_422_and_never_launch(
 async def test_valid_fee_parameters_launch_and_are_stored_unchanged(
     client: tuple[AsyncClient, StateManager, BacktestJobManager], endpoint: str
 ) -> None:
-    """The known tier with the BNB discount launches; the stored params are what was sent."""
+    """The known tier launches; the BNB default is the default and is not stored."""
     ac, state, job_mgr = client
     with (
         patch.object(job_mgr, "is_process_alive", return_value=True),
@@ -134,4 +134,5 @@ async def test_valid_fee_parameters_launch_and_are_stored_unchanged(
     run = state.get_backtest_run(response.json()["id"])
     assert run is not None
     assert run["parameters"]["fee_tier"] == "VIP0"
-    assert run["parameters"]["bnb_discount"] is True
+    # The enabled discount is the launch default: a missing key means BNB on (D3-1).
+    assert "bnb_discount" not in run["parameters"]

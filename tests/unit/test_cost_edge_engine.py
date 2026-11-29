@@ -1,8 +1,10 @@
 """CostEdge on real screening runs: what ``metrics.cost_edge`` reports and that it means it.
 
-A maker-authored 4h EMA-cross strategy (not 239) on the real BTCUSDT catalog. Run A is VIP0;
-run B charges A's break-even fee on both sides; run C a test tier at half the VIP0 rates (a
-stand-in for a cheaper VIP tier). Screening sizes on the costed balance, so a fee change
+A maker-authored 4h EMA-cross strategy (not 239) on the real BTCUSDT catalog. Every run charges
+the TIER rate (``bnb_discount=False``): the break-even comparison works in tier-rate units and
+the default BNB discount would scale every test tier by 0.9. Run A is VIP0; run B charges A's
+break-even fee on both sides; run C a test tier at half the VIP0 rates (a stand-in for a
+cheaper VIP tier). Screening sizes on the costed balance, so a fee change
 moves every later notional: "net ~ 0 at the break-even fee" holds only approximately
 (design arch-fees-1 § Real engine). Skipped when the catalog is absent.
 """
@@ -83,7 +85,7 @@ def _run(tier: str, monkeypatch: pytest.MonkeyPatch) -> _Run:
         END,
         catalog_path=str(CATALOG),
         funding_archive_path=str(ARCHIVE),
-        launch=LaunchSettings(fee_schedule=FeeSchedule(tier=tier)),
+        launch=LaunchSettings(fee_schedule=FeeSchedule(tier=tier, bnb_discount=False)),
     )
     metrics = runner({})
     return _Run(metrics, runner.last_starting_balance, captured)

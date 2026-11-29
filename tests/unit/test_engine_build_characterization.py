@@ -303,7 +303,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness
 @pytest.mark.parametrize("cell", CELLS, ids=[cell.cell_id for cell in CELLS])
 def test_tier_venue_money_values(cell: Cell, harness: Harness) -> None:
     """Each tier hands NT the same money contract: bar fills, its fill model, no latency,
-    the run's account size and leverage, and the Binance maker/taker fee model."""
+    the run's account size and leverage, and the default (BNB-discounted) fee model."""
     with pytest.raises(_Captured):
         harness.run_cell(cell)
 
@@ -312,8 +312,9 @@ def test_tier_venue_money_values(cell: Cell, harness: Harness) -> None:
     assert venue["account_type"] == "MARGIN"
     assert venue["oms_type"] == "NETTING"
     assert venue["fill_model"]["fill_model_path"] == FILL_MODEL[cell.tier]
+    # The default schedule is VIP0 + BNB, so every tier runs through ScheduleFeeModel.
     assert (
-        venue["fee_model"]["fee_model_path"] == "nautilus_trader.backtest.models:MakerTakerFeeModel"
+        venue["fee_model"]["fee_model_path"] == "vibe_quant.validation.fee_model:ScheduleFeeModel"
     )
     assert venue["latency_model"] is None
     assert venue["starting_balances"] == ["1000 USDT"]

@@ -450,8 +450,8 @@ def test_nt_commission_matches_formula() -> None:
     )
 
 
-def test_default_spec_hash_unchanged() -> None:
-    """R1: the pinned 4-coin default spec keeps its 7 json keys and its hash."""
+def test_default_spec_hash_pins_the_fee_basis() -> None:
+    """R1 + B8: the default spec's 8 json keys include the fee basis; the hash pins both."""
     spec = CarrySpec.from_dates(_SYMBOLS, "2022-06-01", "2026-09-28")
     assert list(spec.to_json()) == [
         "symbols",
@@ -461,8 +461,10 @@ def test_default_spec_hash_unchanged() -> None:
         "legs_divisor",
         "gross",
         "band",
+        "fee_schedule",
     ]
-    assert spec.spec_hash() == "aeaa2d4b4a623be018aec2f7c385d6695936990705fa736ee6f7625bd6c896e3"
+    assert spec.to_json()["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
+    assert spec.spec_hash() == "18ce820bda1828c95a7cb3831bd20c5f974081559ed666c21448bc685733e93a"
 
 
 def test_decide_positional_unchanged() -> None:
@@ -510,7 +512,7 @@ def test_decide_positional_unchanged() -> None:
 
 
 def test_inverse_vol_serialization() -> None:
-    """R2: inverse_vol adds two json keys (lookback omitted == explicit 30); default 7 keys."""
+    """R2 + B8: inverse_vol adds two json keys (lookback omitted == explicit 30)."""
     omitted = CarrySpec.from_dates(_SYMBOLS, "2022-06-01", "2026-09-28", weighting="inverse_vol")
     explicit = CarrySpec.from_dates(
         _SYMBOLS, "2022-06-01", "2026-09-28", weighting="inverse_vol", vol_lookback_days=30
@@ -518,11 +520,11 @@ def test_inverse_vol_serialization() -> None:
     equal = CarrySpec.from_dates(_SYMBOLS, "2022-06-01", "2026-09-28", weighting="equal")
     for spec in (omitted, explicit):
         payload = spec.to_json()
-        assert list(payload)[7:] == ["weighting", "vol_lookback_days"]
+        assert list(payload)[8:] == ["weighting", "vol_lookback_days"]
         assert (payload["weighting"], payload["vol_lookback_days"]) == ("inverse_vol", 30)
     assert omitted.spec_hash() == explicit.spec_hash()
     assert omitted.spec_hash() != equal.spec_hash()
-    assert equal.spec_hash() == "aeaa2d4b4a623be018aec2f7c385d6695936990705fa736ee6f7625bd6c896e3"
+    assert equal.spec_hash() == "18ce820bda1828c95a7cb3831bd20c5f974081559ed666c21448bc685733e93a"
     other = CarrySpec.from_dates(
         _SYMBOLS, "2022-06-01", "2026-09-28", weighting="inverse_vol", vol_lookback_days=60
     )
@@ -700,7 +702,7 @@ def test_min_quote_volume_serialization() -> None:
     spec = CarrySpec.from_dates(_SYMBOLS, "2022-06-01", "2026-09-28", min_quote_volume=10**8)
     assert spec.min_quote_volume == 1e8
     assert isinstance(spec.min_quote_volume, float)
-    assert list(spec.to_json())[7:] == ["min_quote_volume"]
+    assert list(spec.to_json())[8:] == ["min_quote_volume"]
     assert spec.to_json()["min_quote_volume"] == 1e8
     assert (
         spec.spec_hash() != CarrySpec.from_dates(_SYMBOLS, "2022-06-01", "2026-09-28").spec_hash()

@@ -64,10 +64,10 @@ def test_summary_own_process_beats_a_remote_copy_of_its_proc_id() -> None:
 
 
 def test_summary_keys_are_sorted() -> None:
-    for reason in ("time filters", "non-default fee schedule", "one symbol per account only"):
+    for reason in ("time filters", "one symbol per account only", "four symbols"):
         fallbacks.record(reason)
     assert list(fallbacks.summary()["by_reason"]) == [
-        "non-default fee schedule",
+        "four symbols",
         "one symbol per account only",
         "time filters",
     ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 
@@ -627,6 +628,8 @@ def _migrate_research_items_allow_queued(conn: sqlite3.Connection) -> None:
 ZERO_TRADE_ERROR_PATTERN = "%produced 0 trades%"
 # PRAGMA user_version marker for _migrate_v16_dedupe_results (one-time data fix).
 _USER_VERSION_V16 = 16
+# PRAGMA user_version marker for _migrate_v17_stamp_no_bnb (one-time data fix).
+_USER_VERSION_V17 = 17
 
 #: Reason stamped on the ``system_state`` row when it had to be re-created
 #: because it went missing. A deleted kill-switch record is re-created ENGAGED
@@ -851,6 +854,54 @@ def _migrate_v16_dedupe_results(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_v17_stamp_no_bnb(conn: sqlite3.Connection) -> None:
+    """One-time data migration: stamp ``bnb_discount: false`` on every existing run.
+
+    The fee default flipped to the BNB discount (user 2026-11-29, bd
+    vibe-quant-ugazp), and a run's stored parameters carry only off-default keys.
+    Every run created before the flip that has no ``bnb_discount`` key ran
+    WITHOUT the discount, so it gets the explicit opt-out; afterwards a missing
+    key always means the current (BNB) default. Rows whose parameters are not a
+    JSON object are left alone: no such row exists in the operator DB (checked
+    2026-11-29), and the readers do NOT all refuse them — validation and
+    WFA/CV fall back to empty settings and the venue resolver would read a
+    non-object as the default. The key is appended, so existing key order is kept.
+
+    Gated by ``PRAGMA user_version`` and run inside ``BEGIN IMMEDIATE`` so
+    concurrent processes opening the DB apply it exactly once.
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _USER_VERSION_V17:
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= _USER_VERSION_V17:
+            conn.rollback()
+            return
+        rows = conn.execute("SELECT id, parameters FROM backtest_runs").fetchall()
+        stamped = 0
+        for run_id, raw in rows:
+            try:
+                params = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(params, dict) or "bnb_discount" in params:
+                continue
+            params["bnb_discount"] = False
+            conn.execute(
+                "UPDATE backtest_runs SET parameters = ? WHERE id = ?",
+                (json.dumps(params), run_id),
+            )
+            stamped += 1
+        if stamped:
+            logger.info("Migration v17: stamped bnb_discount=false on %d legacy runs", stamped)
+        conn.execute(f"PRAGMA user_version = {_USER_VERSION_V17}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Initialize database schema.
 
@@ -887,3 +938,4 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_research_items_allow_queued(conn)
     conn.commit()
     _migrate_v16_dedupe_results(conn)
+    _migrate_v17_stamp_no_bnb(conn)

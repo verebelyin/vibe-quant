@@ -124,6 +124,20 @@ def _stored_parameters(parameters: dict[str, object]) -> dict[str, object]:
     return stored
 
 
+def _fee_parameters(parameters: dict[str, object], bnb_discount: bool) -> dict[str, object]:
+    """Stored parameters with the fee opt-out, never the nested spelling of the default.
+
+    The fee schedule is venue-level, so a run stores only the opt-out: ``bnb_discount:
+    false``. The nested ``parameters.bnb_discount`` the runners also read is normalized
+    here — the default (true) is dropped, and either spelling's false stores the opt-out
+    (the top-level false wins, and a top-level default with a nested false opts out).
+    """
+    stored = {key: value for key, value in parameters.items() if key != "bnb_discount"}
+    if not bnb_discount or parameters.get("bnb_discount") is False:
+        stored["bnb_discount"] = False
+    return stored
+
+
 # --- Launch endpoints ---
 
 
@@ -188,12 +202,12 @@ async def launch_screening(
             body.start_date,
             body.end_date,
         )
-    # The fee schedule is venue-level. Store bnb_discount only when set, so
-    # default runs' stored parameters are unchanged.
+    # The fee schedule is venue-level. Store bnb_discount only when it is the
+    # opt-out (false): a missing key means the BNB default. A nested
+    # parameters.bnb_discount is normalized the same way.
     # Sizing keys are stored only when they moved off the shared default (S2b).
     parameters = _stored_parameters(body.parameters)
-    if body.bnb_discount:
-        parameters["bnb_discount"] = True
+    parameters = _fee_parameters(parameters, body.bnb_discount)
     # Run-level liquidation mode, stored only when on so default runs' stored
     # parameters are unchanged (E1/E2). The mode-off run imports no liquidation
     # code and its parameters are byte-identical to today (X1).
@@ -279,12 +293,12 @@ async def launch_validation(
             str(strategy["name"]),
             body.parameters,
         )
-    # The fee schedule is venue-level. Store bnb_discount only when set, so
-    # default runs' stored parameters are unchanged.
+    # The fee schedule is venue-level. Store bnb_discount only when it is the
+    # opt-out (false): a missing key means the BNB default. A nested
+    # parameters.bnb_discount is normalized the same way.
     # Sizing keys are stored only when they moved off the shared default (S2b).
     parameters = _stored_parameters(body.parameters)
-    if body.bnb_discount:
-        parameters["bnb_discount"] = True
+    parameters = _fee_parameters(parameters, body.bnb_discount)
     # Run-level liquidation mode, stored only when on so default runs' stored
     # parameters are unchanged (E1/E2).
     if body.liquidation_mode != "off":

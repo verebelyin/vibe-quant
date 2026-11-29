@@ -338,7 +338,8 @@ export function buildDiscoveryLaunchBody(form: DiscoveryLaunchForm): DiscoveryLa
       Number.isFinite(Number(form.bootstrapMinSharpe)) && {
         bootstrap_min_sharpe: Number(form.bootstrapMinSharpe),
       }),
-    ...(form.bnbDiscount && { bnb_discount: true }),
+    // The BNB discount is the default: only the opt-out is sent/stored.
+    ...(!form.bnbDiscount && { bnb_discount: false }),
     ...(gridOn ? { bankroll_grid: grid.payload } : {}),
     ...(gridEnabled ? {} : liquidationPayload(form.liquidationMode)),
     ...(gridEnabled ? {} : leveragePayload(form.liquidationMode, form.leverage)),

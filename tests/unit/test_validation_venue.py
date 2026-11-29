@@ -12,6 +12,7 @@ from nautilus_trader.model.enums import OrderType
 from nautilus_trader.model.objects import Price
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.validation import (
     BINANCE_MAKER_FEE,
     BINANCE_TAKER_FEE,
@@ -303,8 +304,10 @@ class TestVenueConfig:
         assert config.leverages == {}
         assert config.latency_preset is None
         assert not config.use_volume_slippage
-        assert config.maker_fee == BINANCE_MAKER_FEE
-        assert config.taker_fee == BINANCE_TAKER_FEE
+        # The default schedule is VIP0 + BNB: x0.9 of the tier rate.
+        assert config.maker_fee == FeeSchedule().maker_rate
+        assert config.taker_fee == FeeSchedule().taker_rate
+        assert (config.maker_fee, config.taker_fee) == (Decimal("0.00018"), Decimal("0.00045"))
 
     def test_binance_fee_constants(self) -> None:
         """Binance fee constants are correct."""

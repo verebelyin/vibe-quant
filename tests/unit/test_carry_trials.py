@@ -7,6 +7,7 @@ x0axf.14. Every ledger here is a ``tmp_path`` file; the real
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -249,6 +250,42 @@ def test_record_completion_rules(tmp_path: Path) -> None:
     fresh = tmp_path / "new" / "trials.jsonl"
     assert record_completion(fresh, _completed(_SPEC_B, 2.0), history=False) is True
     assert _outcomes(fresh) == [(_B, "completed")]
+
+
+def test_a_changed_fee_basis_is_a_new_trial(tmp_path: Path) -> None:
+    """B8: a pre-BNB result must not suppress the same spec's BNB-fee completion.
+
+    ``fee_schedule`` is in the spec hash, so the pre-break ledger row (hashed before the
+    fee key existed, i.e. no-BNB) has another hash than today's BNB spec: registering it
+    appends rather than matching the legacy row, and the DSR reads both Sharpes.
+    """
+    ledger = tmp_path / "trials.jsonl"
+    legacy_payload = {
+        k: v for k, v in _SPEC_A.to_json().items() if k != "fee_schedule"
+    }  # the pre-flip serialization: 7 keys, no fee basis
+    legacy_hash = hashlib.sha256(json.dumps(legacy_payload, sort_keys=True).encode()).hexdigest()
+    assert legacy_hash != _A  # the fee basis moves the hash
+    _write(
+        ledger,
+        json.dumps(
+            {
+                "spec_hash": legacy_hash,
+                "spec": legacy_payload,
+                "engine": "reference",
+                "git_sha": "4bc241a9",
+                "created_at": "2026-11-01T00:00:00+00:00",
+                "ts": 1,
+                **_summary(1.0),
+                "outcome": "completed",
+                "failed_at": None,
+            },
+            sort_keys=True,
+        ),
+    )
+
+    assert record_completion(ledger, _completed(_SPEC_A, 2.0), history=False) is True
+    assert [r["weekly_sharpe"] for r in read_trials(ledger)] == [1.0, 2.0]
+    assert trial_counts(read_trials(ledger), _A)[0] == N_PRIOR_TRIALS + 2
 
 
 def test_line_fields(tmp_path: Path) -> None:

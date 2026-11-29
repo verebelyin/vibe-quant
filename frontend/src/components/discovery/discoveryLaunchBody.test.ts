@@ -59,7 +59,7 @@ function defaultForm(overrides: Partial<DiscoveryLaunchForm> = {}): DiscoveryLau
     rngSeed: "",
     noBootstrapCi: false,
     bootstrapMinSharpe: "",
-    bnbDiscount: false,
+    bnbDiscount: true,
     liquidationMode: "off",
     leverage: DEFAULT_LEVERAGE,
     maxPositionPct: DEFAULT_MAX_POSITION_PCT,
@@ -191,7 +191,7 @@ describe("buildDiscoveryLaunchBody", () => {
           rngSeed: "42",
           noBootstrapCi: true,
           bootstrapMinSharpe: "0.7",
-          bnbDiscount: true,
+          bnbDiscount: false,
         }),
       ),
     ).toStrictEqual({
@@ -223,7 +223,7 @@ describe("buildDiscoveryLaunchBody", () => {
       seed: 42,
       no_bootstrap_ci: true,
       bootstrap_min_sharpe: 0.7,
-      bnb_discount: true,
+      bnb_discount: false,
     });
   });
 
@@ -622,10 +622,10 @@ describe("buildDiscoveryLaunchBody ATR sizing", () => {
 
   it("sends the ATR keys alongside the other optional keys", () => {
     const body = buildDiscoveryLaunchBody(
-      defaultForm({ sizingMode: "atr", bnbDiscount: true, symbolAgg: "worst" }),
+      defaultForm({ sizingMode: "atr", bnbDiscount: false, symbolAgg: "worst" }),
     );
     expect(body.sizing_mode).toBe("atr");
-    expect(body.bnb_discount).toBe(true);
+    expect(body.bnb_discount).toBe(false);
     expect(body.symbol_agg).toBe("worst");
   });
 });

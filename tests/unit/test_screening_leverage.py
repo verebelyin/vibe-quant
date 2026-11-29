@@ -19,6 +19,7 @@ import pytest
 
 from tests.unit.test_overfitting_liquidation import _NoTicks, _seed_run
 from tests.unit.test_screening_liquidation import CALM, extract, write_marks
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import (
     DEFAULT_LEVERAGE,
@@ -172,7 +173,7 @@ def test_wfa_rerun_uses_the_stored_off_leverage(
     NTWFARunner(run_id=42, db_path=db).backtest("x", date(2024, 2, 1), date(2024, 3, 1), {})
 
     assert captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
-    assert captured[0]["launch"].fee_schedule.is_default  # type: ignore[union-attr]
+    assert captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]
 
 
 def test_cv_rerun_uses_the_stored_off_leverage(
@@ -200,4 +201,4 @@ def test_cv_rerun_uses_the_stored_off_leverage(
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
 
     assert captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
-    assert captured[0]["launch"].fee_schedule.is_default  # type: ignore[union-attr]
+    assert captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]

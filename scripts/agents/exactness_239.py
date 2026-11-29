@@ -25,7 +25,9 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from vibe_quant.db.schema import init_schema
 from vibe_quant.dsl.parser import validate_strategy_dict
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.screening.pipeline import _dsl_to_dict
 from vibe_quant.validation.runner import ValidationRunner
@@ -168,6 +170,15 @@ def _validation_multi_checks(
         finally:
             dst.close()
             src.close()
+        # Migrate the backup BEFORE the fixture row exists: the fixture is a NEW run, so
+        # it must resolve the current default (BNB), not be stamped as a legacy no-BNB row
+        # by v17 (S1). Without this the proof silently ran a fixture the migration turned
+        # into a legacy row whenever the source DB was still v16, masking the default flip.
+        migrated = sqlite3.connect(str(db))
+        try:
+            init_schema(migrated)
+        finally:
+            migrated.close()
         conn = sqlite3.connect(str(db))
         run_id = conn.execute(
             "INSERT INTO backtest_runs(strategy_id, run_mode, symbols, timeframe, "
@@ -194,9 +205,37 @@ def _validation_multi_checks(
         finally:
             runner.close()
             os.chdir(previous)
+        _print_fee_schedule(db, run_id)
         return _report("validation-multi", m, _metrics_checks(m, expected))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _print_fee_schedule(db: Path, run_id: int) -> None:
+    """Print the fixture's resolved fee basis, so a silent default flip is visible."""
+    conn = sqlite3.connect(str(db))
+    try:
+        row = conn.execute(
+            "SELECT parameters FROM backtest_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        notes = conn.execute(
+            "SELECT notes FROM backtest_results WHERE run_id = ? ORDER BY id DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    params = json.loads(row[0]) if row else {}
+    schedule = FeeSchedule.from_params(params if isinstance(params, dict) else {})
+    recorded = None
+    if notes and notes[0]:
+        try:
+            recorded = json.loads(notes[0]).get("fee_schedule")
+        except ValueError:
+            recorded = None
+    print(
+        f"validation-multi fee: stored params {params} -> "
+        f"taker {schedule.taker_rate} (notes.fee_schedule {recorded})"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

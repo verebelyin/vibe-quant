@@ -890,6 +890,94 @@ def test_override_variant_skips_the_identity_check(
     assert launch["launch"] == '{"max_position_pct":2.0,"stop_loss_percent":2.5}'
 
 
+def _legacy(recorded: dict[str, object]) -> dict[str, object]:
+    """A pre-v17 snapshot of a no-BNB run: its ``launch`` JSON carries no fee key."""
+    launch = json.loads(str(recorded["launch"]))
+    launch.pop("bnb_discount", None)
+    launch.pop("fee_tier", None)
+    return {
+        **recorded,
+        "launch": json.dumps(launch, sort_keys=True, separators=(",", ":")),
+    }
+
+
+def test_legacy_parent_replays_on_its_recorded_fee_basis(
+    stub_engine: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    """A parent recorded before the BNB default flips replays on the basis it ran.
+
+    Its stored parameters and launch carry no fee key (no-BNB was the then default), but
+    its recorded venue says ``bnb_discount: false``. A no-override replay must resolve on
+    that basis, not the current BNB default, and reproduce the recorded identity.
+    """
+    _, inp = stub_parent(tmp_path, RSI_DSL, parameters={"bnb_discount": False})
+    recorded = _legacy(dict(inp.parent_identity))
+    assert "bnb_discount" not in json.loads(str(recorded["launch"]))
+    assert json.loads(str(recorded["venue"]))["fee_schedule"]["bnb_discount"] is False
+    run_config = json.loads(inp.run_config_json)
+    run_config["parameters"].pop("bnb_discount", None)
+    legacy = dataclasses.replace(
+        inp, parent_identity=recorded, run_config_json=json.dumps(run_config)
+    )
+
+    stub_engine.clear()
+    replay = _variant(legacy, tmp_path)
+    assert replay.notes["validation_input"] == recorded
+    assert stub_engine[0]["run_config"]["parameters"]["bnb_discount"] is False
+
+
+def test_legacy_parent_with_the_new_fee_key_still_replays(
+    stub_engine: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    """A queued pre-break report keeps the unmodified snapshot while its params opt out.
+
+    The stored row now carries ``bnb_discount: false`` while the identity's launch is the
+    pre-break ``{}``; the two spellings are the same fee basis, so the replay is admitted.
+    """
+    _, inp = stub_parent(tmp_path, RSI_DSL, parameters={"bnb_discount": False})
+    recorded = _legacy(dict(inp.parent_identity))
+    legacy = dataclasses.replace(inp, parent_identity=recorded)
+
+    stub_engine.clear()
+    replay = _variant(legacy, tmp_path)  # no VariantInputsMismatch
+    assert json.loads(str(replay.notes["validation_input"]["launch"])) == {"bnb_discount": False}
+    assert stub_engine[0]["run_config"]["parameters"]["bnb_discount"] is False
+
+
+def test_bankroll_cell_admits_a_legacy_parent(
+    stub_engine: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    """The bankroll report's no-override cell runs on a legacy parent instead of failing."""
+    from vibe_quant.bankroll.report import run_cell
+
+    _, inp = stub_parent(tmp_path, RSI_DSL, parameters={"bnb_discount": False})
+    recorded = _legacy(dict(inp.parent_identity))
+    cell = run_cell(
+        dataclasses.replace(inp, parent_identity=recorded),
+        {},
+        tmp_path / "clone",
+        tmp_path / "snap.db",
+    )
+    assert cell.status == "ok", cell.error
+
+
+def test_a_real_fee_change_still_rejects_a_variant(
+    stub_engine: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    """Normalizing a legacy launch must not hide a genuine fee-basis change (B4)."""
+    _, inp = stub_parent(tmp_path, RSI_DSL, parameters={"bnb_discount": False})
+    recorded = _legacy(dict(inp.parent_identity))
+    burned = json.loads(str(recorded["venue"]))
+    burned["fee_schedule"]["bnb_discount"] = True
+    changed = dataclasses.replace(
+        inp,
+        parent_identity={**recorded, "venue": json.dumps(burned, sort_keys=True)},
+    )
+    with pytest.raises(VariantInputsMismatch) as err:
+        _variant(changed, tmp_path)
+    assert err.value.keys == ("venue",)
+
+
 def test_variant_maker(stub_engine: list[dict[str, Any]], tmp_path: Path) -> None:
     result, inp = stub_parent(tmp_path, RSI_DSL, parameters={"entry_order": "post_only"})
     # run() ran the primary and its market twin ...

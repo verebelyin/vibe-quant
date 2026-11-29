@@ -21,6 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
+from vibe_quant.fees import FeeSchedule
 from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.validation.runner import ValidationRunner
 
@@ -311,13 +312,15 @@ async def test_api_post_only_run_completes_with_twin_and_one_result(
     assert notes_raw is not None
     assert json.loads(notes_raw)["maker_entries"]["market_twin"] == twin
 
-    # trades: only the post_only run's, with a maker entry leg (2 bp) vs taker exit (5 bp)
+    # trades: only the post_only run's, with a maker entry leg (1.8 bp: VIP0 x 0.9) vs taker
     stored = state.conn.execute(
         "SELECT entry_price, quantity, entry_fee, exit_fee FROM trades WHERE run_id = ?", (run_id,)
     ).fetchall()
     assert len(stored) == result.total_trades
     for entry_price, quantity, entry_fee, _exit_fee in stored:
-        assert entry_fee == pytest.approx(entry_price * quantity * 0.0002, rel=1e-4)
+        assert entry_fee == pytest.approx(
+            entry_price * quantity * float(FeeSchedule().maker_rate), rel=1e-4
+        )
 
     # the twin logged no trade events: one POSITION_OPEN per stored trade, not two
     assert _event_counts(tmp_path, run_id)["POSITION_OPEN"] == result.total_trades
