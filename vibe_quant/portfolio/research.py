@@ -579,7 +579,7 @@ TREND_STATISTIC = "daily_sharpe_365"
 TREND_PLACEBO_KIND = "cross_wired"  # R60: coin signals cross-wired, the true regime kept
 DSR_VARIANCE = "theoretical"  # R56: variance None, so N and the DSR ignore run order
 # NC1 (R-c9-8): the lagged-signal null set and its pre-registered cutoff
-NC1_LAGS_DAYS = tuple(range(365, 709, 7))
+NC1_LAGS_DAYS = tuple(range(365, 562, 4))  # A-prime 2026-11-29: K <= ~593 fits SOL 1h history
 NC1_PERCENTILE = 0.95
 NC1_FAIL_AT = 6
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")

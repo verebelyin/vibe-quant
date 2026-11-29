@@ -1631,13 +1631,13 @@ def test_lagged_evaluate_never_reads_the_destinations_next_days_close() -> None:
     decisions) at lag 365, seed 0, draw 3, the pre-fix 161 shift gives row 0 source 373,
     whose lagged signal is as-of day +8; raising only that close 100 -> 110 flips row 0's
     signal and regime 0.0 -> 1.0. At ``min_shift = 161 + 365`` row 0 reads as-of +200, so
-    the same shock leaves it untouched."""
-    from scripts.research.trend_null_calibration import nc1_spec
+    the same shock leaves it untouched. (The grid is the first NC1 window,
+    2023-06-01..2026-09-28, where the reviewer found it.)"""
     from vibe_quant.portfolio.signal import trend_signal
     from vibe_quant.portfolio.spec import DAY_NS, decision_times
 
-    spec = nc1_spec()
-    days = tuple(decision_times(spec.start_ns, spec.end_ns, spec.schedule))
+    first_nc1 = CarrySpec.from_dates(["BTCUSDT", "ETHUSDT"], "2023-06-01", "2026-09-28")
+    days = tuple(decision_times(first_nc1.start_ns, first_nc1.end_ns, "daily"))
     boundaries = tuple(day - day % DAY_NS for day in days)
     lag, draw = 365, 3
     u = research.draw_fraction(0, draw)
@@ -1774,11 +1774,12 @@ def test_extended_closes_must_agree_on_shared_days() -> None:
 
 
 def test_nc1_lag_set_and_verdict() -> None:
-    """C9-17 / R-c9-8: 50 lags 365..708 step 7; FAIL iff X = #{percentile >= 0.95} >= 6
-    (an undefined percentile counts, so a broken null never certifies)."""
-    assert tuple(range(365, 709, 7)) == research.NC1_LAGS_DAYS
+    """C9-17 / R-c9-8, A-prime (user 2026-11-29): 50 lags 365..561 step 4; FAIL iff
+    X = #{percentile >= 0.95} >= 6 (an undefined percentile counts, so a broken null never
+    certifies)."""
+    assert tuple(range(365, 562, 4)) == research.NC1_LAGS_DAYS
     assert len(research.NC1_LAGS_DAYS) == 50
-    assert research.NC1_LAGS_DAYS[-1] == 708
+    assert research.NC1_LAGS_DAYS[-1] == 561
     five = [0.95] * 5 + [0.9499] * 45
     assert research.nc1_verdict(five) == {"lags": 50, "flagged": 5, "fail_at": 6, "verdict": "PASS"}
     six = [0.95] * 5 + [None] + [0.1] * 44

@@ -27,8 +27,8 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "scripts/research/trend_null_cal
 
 _NC1_SPEC = CarrySpec(
     symbols=("BNBUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT"),
-    start_ns=1685577600000000000,  # 2023-06-01
-    end_ns=1790553600000000000,  # 2026-09-28
+    start_ns=1601510400000000000,  # 2020-10-01
+    end_ns=1795392000000000000,  # 2026-11-23
     initial_balance=100_000.0,
     gross=1.0,
     band=0.10,
@@ -36,7 +36,7 @@ _NC1_SPEC = CarrySpec(
     vol_lookback_days=30,
     signal="trend",
     schedule="daily",
-    fill_granularity="1m",
+    fill_granularity="1h",
     direction="long_flat",
     vol_target=0.40,
     spread=0.0001,
@@ -151,7 +151,7 @@ def test_loader_reads_closes_back_to_the_longest_lag(monkeypatch: pytest.MonkeyP
 
     inputs = module.load_nc1_inputs(Path("c"), Path("a"))
 
-    assert loads == [_NC1_SPEC, research.lag_spec(_NC1_SPEC, 708)]
+    assert loads == [_NC1_SPEC, research.lag_spec(_NC1_SPEC, 561)]
     assert inputs.spec == _NC1_SPEC
     assert inputs.trend_closes == longer
 

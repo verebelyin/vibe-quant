@@ -4,7 +4,7 @@ Before .10 may use the rotation null's ``null_percentile``, the null must not fl
 strategies that cannot have an edge. The null set is the pre-registered .10 arm
 (long_flat, no filter, vol target 0.40, vol lookback 30, gross 1.0, band 0.10, spread
 0.0001, E0 100,000; BTC/ETH/SOL/BNB 1m, 2023-06-01..2026-09-28) with its signal closes
-lagged by K days, K in ``research.NC1_LAGS_DAYS`` (365, 372, ..., 708): 50 strategies
+lagged by K days, K in ``research.NC1_LAGS_DAYS`` (365, 369, ..., 561): 50 strategies
 whose signal cannot see the last year. Each is one ``research.evaluate`` with
 ``signal_lag_days=K`` (draws 100, seed 0): a calibration run that never writes the
 trial ledger. X = #{null_percentile >= 0.95}; ``research.nc1_verdict`` rules FAIL iff
@@ -43,11 +43,11 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = REPO_ROOT / "data/catalog"
 ARCHIVE_DB_PATH = REPO_ROOT / "data/archive/raw_data.db"
-OUT_DIR = REPO_ROOT / "data/research/portfolio/nc1"
+OUT_DIR = REPO_ROOT / "data/research/portfolio/nc1b"  # nc1/ = pre-clmmc.33 null
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT")
-START = "2023-06-01"
-END = "2026-09-28"
+START = "2020-10-01"
+END = "2026-11-23"
 DRAWS = 100
 SEED = 0
 MAX_WORKERS = 4  # another research job shares the CPU
@@ -71,6 +71,7 @@ def nc1_spec() -> CarrySpec:
         band=0.10,
         spread=0.0001,
         initial_balance=100_000.0,
+        fill_granularity="1h",
     )
 
 

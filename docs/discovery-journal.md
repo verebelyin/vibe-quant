@@ -4,6 +4,18 @@ Research diary tracking GA strategy discovery experiments, screening verificatio
 
 ---
 
+## 2026-11-29: PRE-REGISTRATION NC1b — trend rotation-null calibration after the clmmc.33 fix (null criterion stays unusable until RESULT)
+
+Written and committed before any run, in the same commit as the constants it uses. Why: the clmmc.10 run exposed a look-ahead in the rotation null (bead vibe-quant-clmmc.33, fixed in 489b06fd: shift >= 161 + lag days each way); the first NC1 (`data/research/portfolio/nc1/`) ran on the broken null and its PASS says nothing. Under the fixed rule the first NC1 window (2023-06..2026-09, 1,215 decisions) cannot rotate most of its 365..708-day lags, so the user chose A-prime (2026-11-29).
+
+- **Strategies:** the clmmc.10 arm long_flat (no filter, vol target 0.40, L_v 30, gross 1.0, band 0.10, spread 0.0001, E0 100,000, default fees) with its signal lagged by K days, K in {365 + 4j : j = 0..49} (365..561): 50 strategies that cannot see the last year. `research.NC1_LAGS_DAYS`.
+- **Setup:** BTC/ETH/SOL/BNB, `fill_granularity=1h` (the tier the next trend test uses), 2020-10-01..2026-11-23 (2,244 decisions), draws 100, seed 0. Coverage checked before writing (signal availability only, no returns): longest rotatable stretch 1,736 / 1,644 / 1,540 decisions at K = 365 / 457 / 561 vs 1,052 / 1,236 / 1,444 needed, so every lag is testable; the 4 shorter early stretches stay unrotated (null = own there: costs power, does not bias the rank of a no-edge book).
+- **Statistic / cutoff (unchanged):** X = #{null_percentile >= 0.95 or undefined}; FAIL iff X >= 6. Lags 4 days apart overlap more than the old 7, so X is more positively dependent and a spurious FAIL is likelier; this never certifies a bad null.
+- **Falsifier:** FAIL => the trend null criterion counts as FAIL for every arm of the next trend test (clmmc.34) and a fix bead is filed; no retuning of K, draws or window after the result.
+- **Command:** `PYTHONPATH=$PWD .venv/bin/python scripts/research/trend_null_calibration.py --workers 4` from the main checkout; output `data/research/portfolio/nc1b/` (fresh, gitignored; never the old `nc1/` cache). Cost: Likely ~2 h on 4 workers.
+
+---
+
 ## 2026-11-29: RESULT clmmc.10 — REJECT: every arm breaks the 30% drawdown bar on the full window (top-20 and pre-2021); the trend-portfolio family is closed
 
 Binding run of the PRE-REGISTRATION below (commit e0037962), unchanged: `nohup scripts/research/trend_top20/run.sh 8` from the main checkout at e0037962 (`data/research/trend-top20/HEAD`), started 2026-11-29 15:31 CET, all 36 evaluates done 15:52 (longest 787 s). Exit codes (`exits.txt`): 32 × 0, 4 × 2. Results, per-run numbers and the summary live only in `data/research/trend-top20/` (gitignored, `git check-ignore` prints the path). Every run reports `fill_granularity=1h`, `verdict: research_only`, family sha256 c0c6db06…, `dsr_num_trials` 16.
