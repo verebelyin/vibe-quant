@@ -9,9 +9,9 @@
           "effort": "high"
         }
       },
-      "enabled": false,
+      "enabled": true,
       "until": null,
-      "note": "user 2026-11-27: \"Use Opus 5.5 high subagents from now on, we have tokens\""
+      "note": "user 2026-11-29: \"Run deepseek 4.1 flash latest as much as possible. use sol 6.2 high for code review. Dont use opus too much\""
     },
     "gpt-sol": {
       "runtime": "t3",
@@ -22,9 +22,9 @@
           "reasoningEffort": "high"
         }
       },
-      "enabled": false,
+      "enabled": true,
       "until": null,
-      "note": "user 2026-11-23: \"Use opus as reviewer\" (job 20261122-edge resume)"
+      "note": "user 2026-11-29: \"Run deepseek 4.1 flash latest as much as possible. use sol 6.2 high for code review. Dont use opus too much\""
     },
     "sonnet": {
       "runtime": "claude",
@@ -53,7 +53,7 @@
       },
       "enabled": true,
       "until": null,
-      "note": "Claude-runtime twin of opus-high (Agent tool); user 2026-11-19 opus 5.5 high for makers, fixers, verifier, architect"
+      "note": "user 2026-11-29: \"Dont use opus too much\" -- fallback only where no DeepSeek/Sol route exists"
     },
     "opus-high": {
       "runtime": "t3",
@@ -66,7 +66,7 @@
       },
       "enabled": true,
       "until": null,
-      "note": "user 2026-11-19 \"you have to use now opus 5.5 high subagents\" (T3 background children)"
+      "note": "user 2026-11-29: \"Dont use opus too much\" -- fallback only where no DeepSeek/Sol route exists"
     }
   },
   "routes": {
@@ -128,5 +128,5 @@
       "opus"
     ]
   },
-  "changed": "2026-11-27T22:51:02.101707+01:00"
+  "changed": "2026-11-29T11:19:01.381571+01:00"
 }
