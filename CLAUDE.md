@@ -135,7 +135,7 @@ Strategy DSL (YAML) → Screening (NT simplified, parallel) → Overfitting gate
 
 One engine (NautilusTrader), two modes (screening, validation); fills, liquidation, sizing, margin limit and launch parameters: [`docs/claude/engine-modes.md`](docs/claude/engine-modes.md).
 
-Key paths: DB schema `vibe_quant/db/schema.py` · DSL types `vibe_quant/dsl/schema.py` (frontend mirror `frontend/src/components/strategies/editor/types.ts`) · theme `frontend/src/index.css` · runtime data `data/{archive,catalog,state}` (gitignored) · per-run logs `logs/{discovery|validation|screening}_<run_id>_*.log`.
+[Layers](docs/architecture.md). Key paths: DB schema `vibe_quant/db/schema.py` · DSL types `vibe_quant/dsl/schema.py` (frontend mirror `frontend/src/components/strategies/editor/types.ts`) · theme `frontend/src/index.css` · runtime data `data/{archive,catalog,state}` (gitignored) · per-run logs `logs/{discovery|validation|screening}_<run_id>_*.log`.
 
 ## Conventions
 

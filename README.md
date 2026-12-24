@@ -210,7 +210,12 @@ vibe_quant/
 ├── paper/          # Paper trading on Binance testnet
 ├── ethereal/       # Ethereal DEX adapter (EIP-712)
 ├── api/            # FastAPI backend (routers, models)
-├── dashboard/      # Streamlit UI (legacy, being retired)
+├── portfolio/      # Funding-carry and trend portfolio engine (backtest only)
+├── liquidation/    # Binance liquidation tiers, MARK scan, overlay
+├── bankroll/       # Bankroll sizing report for a validation run
+├── fast_tier/      # NautilusTrader-free evaluator for discovery (exploration only)
+├── shadow/         # Forward tracker for frozen strategies
+├── research/       # Reddit research pipeline
 ├── jobs/           # Background job management
 ├── logging/        # Structured event logging
 ├── alerts/         # Telegram notifications
@@ -218,7 +223,7 @@ vibe_quant/
 
 frontend/               # React frontend (Vite + shadcn/ui)
 ├── src/
-│   ├── routes/         # Page components (7 pages)
+│   ├── routes/         # Page components
 │   ├── components/     # UI components by domain
 │   ├── api/generated/  # Auto-generated API hooks (Orval)
 │   ├── hooks/          # WebSocket + custom hooks

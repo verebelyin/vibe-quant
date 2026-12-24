@@ -18,7 +18,7 @@
 7. [Validation Backtesting (NautilusTrader)](#7-validation-backtesting-nautilustrader)
 8. [Overfitting Prevention](#8-overfitting-prevention)
 9. [Risk Management](#9-risk-management)
-10. [Streamlit Dashboard](#10-streamlit-dashboard)
+10. [React Dashboard](#10-react-dashboard)
 11. [Paper Trading & Live Execution](#11-paper-trading--live-execution)
 12. [Observability & Alerts](#12-observability--alerts)
 13. [Testing Strategy](#13-testing-strategy)
@@ -26,7 +26,7 @@
 15. [Phase 2: Strategy DSL & Screening Pipeline](#phase-2-strategy-dsl--screening-pipeline)
 16. [Phase 3: Validation Backtesting & Risk](#phase-3-validation-backtesting--risk)
 17. [Phase 4: Overfitting Prevention Pipeline](#phase-4-overfitting-prevention-pipeline)
-18. [Phase 5: Streamlit Dashboard](#phase-5-streamlit-dashboard)
+18. [Phase 5: Dashboard](#phase-5-dashboard)
 19. [Phase 6: Paper Trading & Alerts](#phase-6-paper-trading--alerts)
 20. [Phase 7: Ethereal DEX Integration](#phase-7-ethereal-dex-integration)
 21. [Phase 8: Automated Strategy Discovery (Genetic Optimization)](#phase-8-automated-strategy-discovery-genetic-optimization)
@@ -41,7 +41,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                        STREAMLIT DASHBOARD                              │
+│                 REACT DASHBOARD  <-  FASTAPI BACKEND                    │
 │  Launch backtests | Configure params | View results | Manage lifecycle  │
 └────────┬─────────────────────────┬──────────────────────┬───────────────┘
          │                         │                      │
@@ -127,13 +127,13 @@ python -m vibe_quant.portfolio evaluate --symbols BTCUSDT ETHUSDT SOLUSDT BNBUSD
 |-------|-----------|---------------|
 | **Language** | Python 3.13 (via `uv`) | NautilusTrader compatibility, ecosystem |
 | **Package Manager** | `uv` | Fast, deterministic, project standard |
-| **Backtesting Engine** | NautilusTrader ~1.222.x | Rust core, realistic execution simulation, backtest-live parity, leverage/funding/liquidation |
+| **Backtesting Engine** | NautilusTrader ~1.231.x | Rust core, realistic execution simulation, backtest-live parity, leverage/funding/liquidation |
 | **Technical Indicators** | pandas-ta-classic + NautilusTrader built-in | Community-maintained fork with CI/CD, NautilusTrader Rust indicators for core TA |
 | **Market Data Storage** | NautilusTrader ParquetDataCatalog | Native integration, DataFusion queries, Parquet files |
 | **Raw Data Archive** | SQLite (separate DB) | Immutable archive of downloaded CSV/API data for reproducibility |
 | **State Storage** | SQLite (WAL mode) | Strategy configs, backtest results, trade logs. Zero infrastructure |
 | **Query Layer** | DuckDB | Ad-hoc analytics on Parquet + SQLite. Research queries |
-| **Dashboard** | Streamlit + Plotly | Interactive UI, auto-generated forms, backtest management |
+| **Dashboard** | React + Vite SPA (`frontend/`) on a FastAPI backend (`vibe_quant/api/`) | Interactive UI, API client generated from the OpenAPI schema, backtest management |
 | **Alerts** | Telegram Bot API | Mobile push notifications for errors and circuit breakers |
 | **Logging** | Structured JSON (stdlib logging) | Queryable event logs with DuckDB |
 | **Testing** | pytest + hypothesis (optional) | Unit + integration, 80% coverage on core |
@@ -141,7 +141,7 @@ python -m vibe_quant.portfolio evaluate --symbols BTCUSDT ETHUSDT SOLUSDT BNBUSD
 
 ### NautilusTrader Version Policy
 
-- Pin to `major.minor` (e.g., `nautilus_trader>=1.222.0,<1.223.0`)
+- Pin to `major.minor` (`nautilus_trader>=1.231.0,<1.232.0`)
 - Accept patch releases automatically for bugfixes
 - Test on update before merging version bumps
 - No modifications to NautilusTrader source (LGPL-3.0 compliance)
@@ -177,7 +177,7 @@ This is the standard and accepted way to use LGPL libraries from MIT-licensed pr
 - Overfitting prevention pipeline (Walk-Forward, DSR, Purged K-Fold)
 - Position sizing modules (Kelly Criterion, Fixed Fractional, ATR-based)
 - Portfolio-level risk management and circuit breakers
-- Streamlit dashboard (lifecycle management)
+- React dashboard on a FastAPI backend (lifecycle management)
 - Telegram alert system
 - Data ingestion pipeline (Binance bulk download) with raw data archival
 - Ethereal DEX adapter (Phase 7)
@@ -197,8 +197,8 @@ This is the standard and accepted way to use LGPL libraries from MIT-licensed pr
 | Position sizing | Separate pluggable modules | Same strategy can run with different sizing without code changes |
 | Data storage | NautilusTrader ParquetDataCatalog + raw data archive | Native NT integration; raw CSV/API data archived in SQLite for reproducibility |
 | State storage | SQLite (WAL mode) | Zero infrastructure for single-user MVP, WAL enables concurrent read/write from dashboard + backtests |
-| Dashboard | Streamlit | Full lifecycle management (launch, configure, results), auto-generated forms |
-| Async backtests | Background subprocess + PID tracking + polling | No extra infra (no Redis/Celery), Streamlit stays responsive, cleanup on restart |
+| Dashboard | React SPA + FastAPI | Full lifecycle management (launch, configure, results), auto-generated forms |
+| Async backtests | Background subprocess + PID tracking + polling | No extra infra (no Redis/Celery), the API stays responsive, cleanup on restart |
 | Overfitting | Full pipeline, toggleable | Walk-Forward + DSR + Purged K-Fold, each can be enabled/disabled independently |
 | Screening output | Multi-metric Pareto front | No single metric dominates; user sees trade-offs between Sharpe, drawdown, etc. |
 | Risk management | Strategy + portfolio level | Defense in depth; strategy-level DD limits AND global portfolio halt |
@@ -788,7 +788,7 @@ The DSL compiler generates a NautilusTrader `Strategy` subclass with:
 
 ### Schema for UI Form Generation
 
-Each strategy YAML includes type information for its parameters, enabling the Streamlit dashboard to auto-generate input forms:
+Each strategy YAML includes type information for its parameters, enabling the dashboard to auto-generate input forms:
 
 ```yaml
 parameters_schema:
@@ -1350,7 +1350,7 @@ New order signal from strategy
 
 ---
 
-## 10. Streamlit Dashboard
+## 10. React Dashboard
 
 ### Layout
 
@@ -1421,7 +1421,7 @@ Backtests run as background subprocesses with PID tracking and heartbeat monitor
 
 **Heartbeat protocol**: Background processes update `heartbeat_at` in SQLite every 30 seconds. Dashboard marks jobs as stale if no heartbeat for 120 seconds.
 
-Streamlit polls SQLite every 2 seconds for status updates. The subprocess updates SQLite rows as it progresses.
+The subprocess updates SQLite rows as it progresses; the browser reads status through the FastAPI backend, never SQLite.
 
 ---
 
@@ -1601,8 +1601,8 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 ### Deliverables
 
 1. **Project structure and dependencies**
-   - `pyproject.toml` with `uv`: NautilusTrader, pandas-ta-classic, Streamlit, Plotly, DuckDB
-   - Package structure: `vibe_quant/` with submodules (data, dsl, screening, validation, risk, dashboard)
+   - `pyproject.toml` with `uv`: NautilusTrader, pandas-ta-classic, FastAPI, DuckDB
+   - Package structure: `vibe_quant/` with submodules (data, dsl, screening, validation, risk, api)
    - Development tooling: pytest, ruff, mypy
    - Update devcontainer if needed
 
@@ -1799,7 +1799,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 
 ---
 
-## Phase 5: Streamlit Dashboard
+## Phase 5: Dashboard
 
 **Goal:** Full lifecycle UI for strategy management, backtest launching, and result analysis.
 
@@ -1856,7 +1856,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 
 ### Acceptance Criteria
 
-- Dashboard launches: `streamlit run vibe_quant/dashboard/app.py`
+- Dashboard launches: `uvicorn "vibe_quant.api.app:create_app" --factory --port 8000` and `pnpm dev` in `frontend/`
 - Can create a strategy (including multi-TF, time filters), launch a screening sweep, view results -- full workflow in UI
 - Background backtests don't freeze the UI
 - Stale jobs detected and cleaned up on dashboard startup
@@ -1999,7 +1999,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
    - Output: top K strategies as DSL YAML for validation
 
 5. **Dashboard integration**
-   - Discovery tab in Streamlit
+   - Discovery page in the dashboard
    - Configure: population size, generations, indicator pool, symbols, timeframe
    - Live generation-by-generation progress visualization
    - Fitness evolution chart (best/mean/worst per generation)
@@ -2031,7 +2031,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 | Genetic discovery produces overfit strategies | High | High | Multi-layer overfitting prevention, DSR correction for total trials |
 | Binance API rate limits during data ingestion | Low | Medium | Use data.binance.vision for bulk, REST API only for recent gaps |
 | Binance Vision data gaps | Medium | Medium | Gap detection, REST API gap-fill, data quality flags in dashboard |
-| Streamlit performance with large result sets | Medium | Medium | Pagination, lazy loading, DuckDB for aggregation queries |
+| Dashboard performance with large result sets | Medium | Medium | Pagination, lazy loading, DuckDB for aggregation queries |
 | ParquetDataCatalog format changes | Medium | Medium | Raw data archive enables full catalog rebuild from original data |
 | Slippage model inaccuracy at high leverage | High | Medium | Conservative defaults, validate against paper trading results |
 | SQLite concurrent access | Low | Medium | WAL mode, busy timeout, connection factory pattern |
@@ -2051,7 +2051,7 @@ All architecture decisions were made through a structured interview process and 
 | 2 | Parameter screening | NautilusTrader screening mode + multiprocessing | Removed VectorBT: open-source lacks leverage/funding/liquidation support. Single engine ensures screening results are directionally consistent with validation |
 | 3 | Data storage | NautilusTrader ParquetDataCatalog + raw archive | Native NT integration; raw data archived in SQLite for reproducibility and rebuild |
 | 4 | State storage | SQLite (WAL mode) | Zero infrastructure; WAL enables concurrent dashboard + backtest access |
-| 5 | Dashboard | Streamlit (full lifecycle) | Launch backtests, configure params, view results -- all in UI |
+| 5 | Dashboard | React SPA + FastAPI, replacing the original Streamlit choice (full lifecycle) | Launch backtests, configure params, view results -- all in UI |
 | 6 | Ethereal timing | Phase 7 (after Binance) | De-risk by proving core engine first; Ethereal only has 3 products |
 | 7 | Overfitting rigor | Full pipeline, toggleable | Walk-Forward + DSR + Purged K-Fold; each independently controllable |
 | 8 | Strategy system | Flexible, composable, multi-TF | Support multi-timeframe conditions, time filters, and position management |
