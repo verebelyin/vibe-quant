@@ -29,13 +29,13 @@ from vibe_quant.discovery.genome import (
     chromosome_to_serializable,
     genome_summary,
     serializable_to_chromosome,
-    validate_chromosome,
 )
 from vibe_quant.discovery.operators import (
     ConditionType,
     Direction,
     StrategyChromosome,
     StrategyGene,
+    is_valid_chromosome,
 )
 from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.schema import StrategyDSL
@@ -351,7 +351,7 @@ def test_round_trip_and_bad_shapes() -> None:
         assert rules_from_dict(rules_to_dict(rules)) == rules
         assert rules_problems(rules, direction) == []
         chrom = _chrom(direction, rules)
-        assert validate_chromosome(chrom) == []
+        assert is_valid_chromosome(chrom)
         stored = chromosome_to_serializable(chrom)
         assert stored["exit_rules"] == rules_to_dict(rules)
         assert serializable_to_chromosome(stored).exit_rules == rules
@@ -461,7 +461,7 @@ def test_edges_of_value_ranges_are_valid_and_just_outside_is_not() -> None:
 
 
 def test_problems_name_direction_and_canonical_violations() -> None:
-    """validate_chromosome reports an exit_rules problem; BOTH needs a short block, LONG forbids one."""
+    """The GA refuses an exit_rules problem; BOTH needs a short block, LONG forbids one."""
     block = _block("fixed_pct", 3.0, "fixed_pct", 4.0, None)
     assert rules_problems(ExitRules(block, None, None), Direction.BOTH) == [
         "exit_rules.short: required for direction=both"
@@ -474,8 +474,7 @@ def test_problems_name_direction_and_canonical_violations() -> None:
         "not canonical" in p
         for p in rules_problems(ExitRules(non_canonical, None, None), Direction.LONG)
     )
-    errors = validate_chromosome(_chrom(Direction.BOTH, ExitRules(block, None, None)))
-    assert errors == ["exit_rules.short: required for direction=both"]
+    assert not is_valid_chromosome(_chrom(Direction.BOTH, ExitRules(block, None, None)))
 
 
 def test_summary_line_for_logs() -> None:

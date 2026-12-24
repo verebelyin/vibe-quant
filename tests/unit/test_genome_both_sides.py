@@ -27,7 +27,6 @@ from vibe_quant.discovery.genome import (
     chromosome_to_serializable,
     generate_random_chromosome,
     serializable_to_chromosome,
-    validate_chromosome,
 )
 from vibe_quant.discovery.operators import (
     ConditionType,
@@ -39,6 +38,7 @@ from vibe_quant.discovery.operators import (
     _repair_chromosome,
     crossover,
     initialize_population,
+    is_valid_chromosome,
     mutate,
 )
 from vibe_quant.dsl.schema import StrategyDSL
@@ -317,7 +317,7 @@ def test_generate_random_chromosome_both_draws_short_genes() -> None:
     chrom = generate_random_chromosome(random.Random(seed))
     assert 1 <= len(chrom.short_entry_genes) <= 5
     assert 1 <= len(chrom.short_exit_genes) <= 3
-    assert validate_chromosome(chrom) == []
+    assert is_valid_chromosome(chrom)
     StrategyDSL(**{**chromosome_to_dsl(chrom), "timeframe": "5m"})
 
 
@@ -453,7 +453,7 @@ def test_legacy_both_without_short_keys_stays_both() -> None:
 
 
 # ---------------------------------------------------------------------------
-# validate_chromosome
+# is_valid_chromosome
 # ---------------------------------------------------------------------------
 
 
@@ -465,34 +465,29 @@ def test_both_without_short_genes_is_invalid() -> None:
         take_profit_pct=4.0,
         direction=Direction.BOTH,
     )
-    errors = validate_chromosome(chrom)
-    assert any("short entry" in e for e in errors)
-    assert any("short exit" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 def test_single_direction_with_short_gene_is_invalid() -> None:
     chrom = _long_chrom()
     chrom.short_entry_genes = [_rsi(ConditionType.GT, 70.0)]
-    errors = validate_chromosome(chrom)
-    assert any("only valid for direction=both" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 def test_out_of_range_short_threshold_is_invalid() -> None:
     chrom = _both_chrom()
     chrom.short_entry_genes = [_rsi(ConditionType.GT, 150.0)]
-    errors = validate_chromosome(chrom)
-    assert any("threshold" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 def test_valid_both_chromosome_passes() -> None:
-    assert validate_chromosome(_both_chrom()) == []
+    assert is_valid_chromosome(_both_chrom())
 
 
 def test_out_of_pool_short_indicator_is_invalid() -> None:
     chrom = _both_chrom()
     chrom.short_entry_genes = [StrategyGene("NOT_AN_IND", {"period": 14.0}, ConditionType.GT, 1.0)]
-    errors = validate_chromosome(chrom)
-    assert any("NOT_AN_IND" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 def test_short_macd_fast_ge_slow_is_invalid() -> None:
@@ -505,8 +500,7 @@ def test_short_macd_fast_ge_slow_is_invalid() -> None:
             0.0,
         )
     ]
-    errors = validate_chromosome(chrom)
-    assert any("fast_period" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 def test_short_ma_out_of_pool_is_invalid() -> None:
@@ -518,8 +512,7 @@ def test_short_ma_out_of_pool_is_invalid() -> None:
             indicator_type="NOPE", parameters={"period": 10.0}, op=ConditionType.GT
         )
     ]
-    errors = validate_chromosome(chrom)
-    assert any("NOPE" in e for e in errors)
+    assert not is_valid_chromosome(chrom)
 
 
 # ---------------------------------------------------------------------------

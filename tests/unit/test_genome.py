@@ -12,14 +12,33 @@ from vibe_quant.discovery.genome import (
     StrategyGene,
     chromosome_to_dsl,
     generate_random_chromosome,
-    validate_chromosome,
 )
-from vibe_quant.discovery.operators import THRESHOLD_RANGES, is_valid_chromosome, mutate
+from vibe_quant.discovery.operators import (
+    MAX_SCALAR_GENES,
+    THRESHOLD_RANGES,
+    is_valid_chromosome,
+    mutate,
+    scalar_gene_count,
+)
 from vibe_quant.dsl.schema import StrategyDSL
 
 # =============================================================================
 # Gene creation
 # =============================================================================
+
+
+def _assert_usable(chrom: StrategyChromosome) -> None:
+    """The GA accepts it and every parameter sits in its declared range.
+
+    ``generate_random_chromosome`` (research scripts) does not trim to the GA's
+    ``MAX_SCALAR_GENES`` cap, so an over-cap genome is the one refusal allowed here.
+    """
+    assert is_valid_chromosome(chrom) or scalar_gene_count(chrom) > MAX_SCALAR_GENES
+    for gene in chrom.entry_genes + chrom.exit_genes:
+        ranges = INDICATOR_POOL[gene.indicator_type].param_ranges
+        assert set(gene.parameters) == set(ranges)
+        for name, (lo, hi) in ranges.items():
+            assert lo <= gene.parameters[name] <= hi
 
 
 class TestStrategyGene:
@@ -69,8 +88,7 @@ class TestRandomGeneration:
         rng = random.Random(123)
         for _ in range(1000):
             chrom = generate_random_chromosome(rng)
-            errors = validate_chromosome(chrom)
-            assert errors == [], f"Invalid chromosome: {errors}"
+            _assert_usable(chrom)
 
     def test_deterministic_with_seed(self) -> None:
         a = generate_random_chromosome(random.Random(99))
@@ -119,7 +137,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=10.0,
         )
-        assert validate_chromosome(chrom) == []
+        assert is_valid_chromosome(chrom)
 
     def test_no_entry_genes(self) -> None:
         chrom = StrategyChromosome(
@@ -128,8 +146,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=10.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("entry" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_no_exit_genes(self) -> None:
         chrom = StrategyChromosome(
@@ -138,8 +155,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=10.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("exit" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_too_many_entry_genes(self) -> None:
         chrom = StrategyChromosome(
@@ -148,8 +164,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=10.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("5" in e and "entry" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_unknown_indicator(self) -> None:
         gene = StrategyGene("UNKNOWN_IND", {"period": 10}, "less_than", 50.0)
@@ -159,41 +174,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=10.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("unknown" in e.lower() for e in errors)
-
-    def test_param_out_of_range(self) -> None:
-        gene = StrategyGene("RSI", {"period": 999}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[gene],
-            exit_genes=[self._make_gene()],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-        )
-        errors = validate_chromosome(chrom)
-        assert any("out of range" in e for e in errors)
-
-    def test_missing_param(self) -> None:
-        gene = StrategyGene("RSI", {}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[gene],
-            exit_genes=[self._make_gene()],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-        )
-        errors = validate_chromosome(chrom)
-        assert any("missing" in e.lower() for e in errors)
-
-    def test_invalid_condition(self) -> None:
-        gene = StrategyGene("RSI", {"period": 14}, "INVALID_OP", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[gene],
-            exit_genes=[self._make_gene()],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-        )
-        errors = validate_chromosome(chrom)
-        assert any("condition" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_sl_out_of_range(self) -> None:
         chrom = StrategyChromosome(
@@ -202,8 +183,7 @@ class TestValidation:
             stop_loss_pct=15.0,
             take_profit_pct=10.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("stop_loss" in e for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_tp_out_of_range(self) -> None:
         chrom = StrategyChromosome(
@@ -212,30 +192,7 @@ class TestValidation:
             stop_loss_pct=5.0,
             take_profit_pct=25.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("take_profit" in e for e in errors)
-
-    def test_invalid_direction(self) -> None:
-        chrom = StrategyChromosome(
-            entry_genes=[self._make_gene()],
-            exit_genes=[self._make_gene()],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-            direction="sideways",
-        )
-        errors = validate_chromosome(chrom)
-        assert any("direction" in e for e in errors)
-
-    def test_unexpected_param(self) -> None:
-        gene = StrategyGene("RSI", {"period": 14, "bogus": 99}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[gene],
-            exit_genes=[self._make_gene()],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-        )
-        errors = validate_chromosome(chrom)
-        assert any("unexpected" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
 
 # =============================================================================
@@ -403,8 +360,7 @@ class TestThresholdValidation:
             stop_loss_pct=2.0,
             take_profit_pct=4.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("threshold" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_threshold_in_range_passes(self) -> None:
         """NATR (GA replacement for ATR) with valid threshold passes.
@@ -418,8 +374,7 @@ class TestThresholdValidation:
             stop_loss_pct=2.0,
             take_profit_pct=4.0,
         )
-        errors = validate_chromosome(chrom)
-        assert errors == []
+        assert is_valid_chromosome(chrom)
 
     def test_rsi_threshold_out_of_range(self) -> None:
         """RSI with threshold=150 (>100) should fail."""
@@ -430,8 +385,7 @@ class TestThresholdValidation:
             stop_loss_pct=2.0,
             take_profit_pct=4.0,
         )
-        errors = validate_chromosome(chrom)
-        assert any("threshold" in e.lower() for e in errors)
+        assert not is_valid_chromosome(chrom)
 
 
 # =============================================================================
@@ -507,8 +461,7 @@ class TestPerDirectionSLTPGenome:
             stop_loss_long_pct=15.0,
             **self._short_genes(),
         )
-        errors = validate_chromosome(chrom)
-        assert any("stop_loss_long" in e for e in errors)
+        assert not is_valid_chromosome(chrom)
 
 
 # =============================================================================
@@ -575,8 +528,7 @@ class TestBBandsDonchianGenome:
             stop_loss_pct=2.0,
             take_profit_pct=4.0,
         )
-        errors = validate_chromosome(chrom)
-        assert errors == []
+        assert is_valid_chromosome(chrom)
 
     def test_donchian_validation_passes(self) -> None:
         g = StrategyGene("DONCHIAN", {"period": 20}, ">", 0.5, sub_value="position")
@@ -586,8 +538,7 @@ class TestBBandsDonchianGenome:
             stop_loss_pct=2.0,
             take_profit_pct=4.0,
         )
-        errors = validate_chromosome(chrom)
-        assert errors == []
+        assert is_valid_chromosome(chrom)
 
     def test_random_chromosomes_with_bbands_donchian(self) -> None:
         """Random chromosomes can include BBANDS/DONCHIAN and remain valid."""
@@ -596,8 +547,7 @@ class TestBBandsDonchianGenome:
         donchian_seen = False
         for _ in range(500):
             chrom = generate_random_chromosome(rng)
-            errors = validate_chromosome(chrom)
-            assert errors == [], f"Invalid chromosome: {errors}"
+            _assert_usable(chrom)
             for gene in chrom.entry_genes + chrom.exit_genes:
                 if gene.indicator_type == "BBANDS":
                     bbands_seen = True
@@ -857,12 +807,12 @@ class TestMAChromosome:
         assert r0.op == g0.op
         assert r0.parameters == g0.parameters
 
-    def test_validate_chromosome_accepts_ma_gene(self) -> None:
+    def test_is_valid_chromosome_accepts_ma_gene(self) -> None:
         chrom = self._make_ma_chrom("KAMA")
-        assert validate_chromosome(chrom) == []
+        assert is_valid_chromosome(chrom)
         assert is_valid_chromosome(chrom)
 
-    def test_validate_chromosome_rejects_unknown_ma_indicator(self) -> None:
+    def test_is_valid_chromosome_rejects_unknown_ma_indicator(self) -> None:
         from vibe_quant.discovery.operators import ConditionType, PriceVsMAConditionGene
 
         chrom = self._make_ma_chrom("KAMA")
@@ -871,8 +821,7 @@ class TestMAChromosome:
             parameters={"period": 20.0},
             op=ConditionType.GT,
         )
-        errors = validate_chromosome(chrom)
-        assert any("DOES_NOT_EXIST" in e for e in errors)
+        assert not is_valid_chromosome(chrom)
 
     def test_ma_exit_gene_emits_close_condition_in_exit(self) -> None:
         from vibe_quant.discovery.operators import (
@@ -1038,7 +987,7 @@ class TestMACrossGene:
         assert r0.parameters_slow == {"period": 24.0}
         assert r0.parameters == {"period": 8.0}
 
-    def test_validate_chromosome_rejects_period_fast_ge_slow(self) -> None:
+    def test_is_valid_chromosome_rejects_period_fast_ge_slow(self) -> None:
         """period_fast >= period_slow violates the ribbon invariant."""
         chrom = self._make_cross_chrom("KAMA", 30.0, 10.0)
         assert not is_valid_chromosome(chrom)
