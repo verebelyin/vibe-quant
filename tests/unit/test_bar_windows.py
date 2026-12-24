@@ -1,4 +1,4 @@
-"""Windowed catalog bar reads: ``extraction.load_bar_windows`` (row R17c).
+"""Windowed catalog bar reads: ``bar_loader.load_bar_windows`` (row R17c).
 
 R17c: only the row groups whose ``ts_init`` min/max statistics overlap some
 window ``[start, end]`` are read, the decoded values are bit-identical to the
@@ -25,8 +25,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from vibe_quant.validation import extraction
-from vibe_quant.validation.extraction import load_bar_windows, load_catalog_bars
+from vibe_quant import bar_loader
+from vibe_quant.bar_loader import load_bar_windows, load_catalog_bars
 
 _BAR_TYPE = "TESTUSDT-PERP.TEST-1-MINUTE-LAST-EXTERNAL"
 _START_NS = 1_577_836_800_000_000_000  # 2020-01-01T00:00:00Z
@@ -111,8 +111,8 @@ def test_window_read_matches_full_series_slice_and_leaves_bar_cache_untouched(
 
     full = load_catalog_bars(catalog, _BAR_TYPE)
     assert full is not None
-    cache_keys = list(extraction._BAR_CACHE)
-    cache_series_ids = {key: id(entry[1]) for key, entry in extraction._BAR_CACHE.items()}
+    cache_keys = list(bar_loader._BAR_CACHE)
+    cache_series_ids = {key: id(entry[1]) for key, entry in bar_loader._BAR_CACHE.items()}
 
     windows = [
         (_START_NS, _START_NS + _MINUTE_NS),  # bars 0, 1
@@ -124,8 +124,8 @@ def test_window_read_matches_full_series_slice_and_leaves_bar_cache_untouched(
     expected_ts = np.array([_START_NS + i * _MINUTE_NS for i in range(4)], dtype=np.int64)
     _assert_matches_full_slice(series, full, expected_ts)
 
-    assert list(extraction._BAR_CACHE) == cache_keys
-    assert {key: id(entry[1]) for key, entry in extraction._BAR_CACHE.items()} == cache_series_ids
+    assert list(bar_loader._BAR_CACHE) == cache_keys
+    assert {key: id(entry[1]) for key, entry in bar_loader._BAR_CACHE.items()} == cache_series_ids
 
 
 def test_only_overlapping_row_groups_are_read(

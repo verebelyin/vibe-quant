@@ -265,16 +265,16 @@ def spy_load_bar_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[str, list[tuple[int, int]]]]:
     """Record every ``load_bar_windows`` call of the exit refinement (R17b/R19)."""
-    import vibe_quant.validation.extraction as extraction
+    from vibe_quant.screening import liquidation_metrics
 
     calls: list[tuple[str, list[tuple[int, int]]]] = []
-    real = extraction.load_bar_windows
+    real = liquidation_metrics.load_bar_windows
 
     def spy(catalog_path: Any, bar_type: Any, windows: Any) -> Any:
         calls.append((str(bar_type), list(windows)))
         return real(catalog_path, bar_type, windows)
 
-    monkeypatch.setattr(extraction, "load_bar_windows", spy)
+    monkeypatch.setattr(liquidation_metrics, "load_bar_windows", spy)
     return calls
 
 

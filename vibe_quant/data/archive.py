@@ -9,6 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vibe_quant.utils import TIMEFRAME_SECONDS
+
 if TYPE_CHECKING:
     import sqlite3
     from collections.abc import Iterable, Sequence
@@ -202,16 +204,7 @@ def _month_bounds_ms(year: int, month: int) -> tuple[int, int]:
 
 
 # Bars a fully covered month holds, per interval (absent = unsupported interval).
-_KLINES_PER_DAY: dict[str, int] = {
-    "1s": 24 * 3600,
-    "5s": 24 * 720,
-    "1m": 24 * 60,
-    "5m": 24 * 12,
-    "15m": 24 * 4,
-    "1h": 24,
-    "4h": 6,
-    "1d": 1,
-}
+_KLINES_PER_DAY: dict[str, int] = {tf: 86_400 // s for tf, s in TIMEFRAME_SECONDS.items()}
 
 
 def _expected_klines_in_month(interval: str, year: int, month: int) -> int | None:

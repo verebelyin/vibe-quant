@@ -53,16 +53,6 @@ TIMEFRAME_TO_AGGREGATION: dict[str, tuple[int, BarAggregation]] = {
     "1d": (1, BarAggregation.DAY),
 }
 
-# Timeframe to minutes mapping
-TIMEFRAME_TO_MINUTES: dict[str, int] = {
-    "1m": 1,
-    "5m": 5,
-    "15m": 15,
-    "1h": 60,
-    "4h": 240,
-    "1d": 1440,
-}
-
 # Default catalog path
 DEFAULT_CATALOG_PATH = Path("data/catalog")
 

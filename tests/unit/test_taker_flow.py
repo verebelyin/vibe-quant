@@ -434,10 +434,10 @@ def test_taker_1h_strategy_values_match_asof(tmp_path: Path, clean: None) -> Non
     import pandas as pd
 
     import vibe_quant.dsl.plugins.taker  # noqa: F401
+    from vibe_quant.bar_loader import load_catalog_bars
     from vibe_quant.dsl.compiler import StrategyCompiler
     from vibe_quant.dsl.parser import validate_strategy_dict
     from vibe_quant.dsl.pta_buffer import PtaBuffer
-    from vibe_quant.validation.extraction import load_catalog_bars
 
     bar_type = "ZECUSDT-PERP.BINANCE-1-HOUR-LAST-EXTERNAL"
     if not Path("data/catalog/data/bar", bar_type).is_dir():

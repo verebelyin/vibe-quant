@@ -955,9 +955,9 @@ def emulate(runner: NTScreeningRunner, symbol: str, mode: Mode = "engine") -> Em
     screening fill model, so its trades equal the screening engine's. ``tv`` fills at the next
     bar's open with TradingView's timeframe merge order (see the module doc).
     """
+    from vibe_quant.bar_loader import finest_timeframe
     from vibe_quant.fast_tier.signals import signals_for_runner
     from vibe_quant.screening.nt_runner import screening_fill_mode
-    from vibe_quant.validation.extraction import finest_timeframe
     from vibe_quant.validation.fill_model import ScreeningFillModelConfig
     from vibe_quant.validation.venue import SCREENING_FILL_SEED, create_venue_config_for_screening
 

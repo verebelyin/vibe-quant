@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from vibe_quant.validation.extraction import load_catalog_bars
+from vibe_quant.bar_loader import load_catalog_bars
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

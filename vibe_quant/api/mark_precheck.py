@@ -33,9 +33,10 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
+from vibe_quant.bar_loader import date_to_ns
+
 # Re-exported: tests patch this name to point the precheck at a tmp catalog.
 from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH as DEFAULT_CATALOG_PATH
-from vibe_quant.validation.extraction import date_to_ns
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

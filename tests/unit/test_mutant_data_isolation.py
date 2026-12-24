@@ -64,7 +64,11 @@ def _sha(path: Path) -> tuple[str, int]:
 def _make_repo(tmp_path: Path) -> Path:
     """A git repo holding the real archive.py + connection.py, with a fake 'real' data dir."""
     repo = tmp_path / "repo"
-    for rel in ("vibe_quant/data/archive.py", "vibe_quant/db/connection.py"):
+    for rel in (
+        "vibe_quant/data/archive.py",
+        "vibe_quant/db/connection.py",
+        "vibe_quant/utils.py",  # archive.py reads its timeframe table
+    ):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_REAL / rel, repo / rel)
     for rel in (

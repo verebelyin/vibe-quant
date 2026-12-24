@@ -1185,7 +1185,8 @@ def test_mtm_probe_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         engine_for,
         long_btc,
     )
-    from vibe_quant.validation.extraction import date_to_ns, mtm_daily_returns
+    from vibe_quant.bar_loader import date_to_ns
+    from vibe_quant.validation.extraction import mtm_daily_returns
 
     seen = _spy_paths(monkeypatch)
     mk = {"BTCUSDT-PERP.BINANCE": crash_marks(to=39000.0, at=20)}
@@ -1276,7 +1277,7 @@ def test_mtm_daily_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
         long_btc,
         no_last_bars,
     )
-    from vibe_quant.validation.extraction import date_to_ns
+    from vibe_quant.bar_loader import date_to_ns
 
     day0 = date_to_ns("2024-01-01")
     assert day0 is not None

@@ -25,7 +25,7 @@ runs in every discovery worker. Two things live here:
   ``np.load(mmap_mode="r")``; a generation whose arrays disagree with its
   ``meta.json`` is never trusted.
 
-The price decoder mirrors ``vibe_quant.validation.extraction._decode_price_column``
+The price decoder mirrors ``vibe_quant.bar_loader._decode_price_column``
 (NT fixed-point columns). It is duplicated rather than imported so this
 data-layer module does not depend on the validation package; dedupe it into a
 shared helper when that file is next in scope.

@@ -264,8 +264,8 @@ def test_catalog_bar_decoding_bit_identical_to_nt(tmp_path: object) -> None:
     """numpy parquet decode == NT Bar floats (incl. off-grid aggregated raws)."""
     from pathlib import Path
 
+    from vibe_quant.bar_loader import load_catalog_bars
     from vibe_quant.data.catalog import CatalogManager
-    from vibe_quant.validation.extraction import load_catalog_bars
 
     catalog = Path(str(tmp_path)) / "catalog"
     # minute >= 1: the catalog writer drops epoch-zero timestamps

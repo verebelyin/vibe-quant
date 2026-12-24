@@ -35,6 +35,7 @@ from nautilus_trader.model.data import TradeTick
 from nautilus_trader.model.enums import AggressorSide
 from nautilus_trader.model.identifiers import TradeId
 
+from vibe_quant.bar_loader import load_catalog_bars
 from vibe_quant.data.catalog import get_bar_type
 from vibe_quant.data.fill_ticks import FILL_TICK_SIZE
 from vibe_quant.portfolio.bars import (
@@ -357,7 +358,6 @@ def load_carry_inputs(
 
     from vibe_quant.data.mark_bars import MarkDataMissing, load_mark_series, require_mark_coverage
     from vibe_quant.portfolio.instruments import with_fee_schedule
-    from vibe_quant.validation.extraction import load_catalog_bars
 
     calc = FundingCalculator(archive)
     decisions = tuple(decision_times(spec.start_ns, spec.end_ns, spec.schedule))

@@ -11,15 +11,22 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from datetime import datetime
 
-# Timeframe string to minutes mapping (shared by screening + discovery).
-# Keep in sync with data.catalog.INTERVAL_TO_AGGREGATION (minute+ entries).
+# The one table of timeframe lengths: every timeframe the catalog can hold
+# (data.catalog.INTERVAL_TO_AGGREGATION has the same keys), finest first.
+TIMEFRAME_SECONDS: dict[str, int] = {
+    "1s": 1,
+    "5s": 5,
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "1h": 3_600,
+    "4h": 14_400,
+    "1d": 86_400,
+}
+
+# Strategy timeframes (1m and up) in minutes.
 TIMEFRAME_MINUTES: dict[str, int] = {
-    "1m": 1,
-    "5m": 5,
-    "15m": 15,
-    "1h": 60,
-    "4h": 240,
-    "1d": 1440,
+    tf: seconds // 60 for tf, seconds in TIMEFRAME_SECONDS.items() if seconds >= 60
 }
 
 

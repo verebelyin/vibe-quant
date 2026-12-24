@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from vibe_quant import trade_ledger
+from vibe_quant.bar_loader import cache_bars, date_to_ns, finest_timeframe, load_catalog_bars
 from vibe_quant.dsl.indicators import IndicatorParamError
 from vibe_quant.engine_run import (
     SCREENING_ENGINE,
@@ -23,7 +24,7 @@ from vibe_quant.engine_run import (
     loaded_timeframes,
     run_engine,
 )
-from vibe_quant.errors import DataUnavailableError, LiquidationIntegrityError
+from vibe_quant.errors import DataUnavailableError, LiquidationIntegrityError, MissingBarDataError
 from vibe_quant.launch_settings import RUN_LEVEL_KEYS, LaunchSettings
 from vibe_quant.metrics import CostEdge, fmt_sharpe
 from vibe_quant.modeled_costs import reconcile
@@ -39,6 +40,7 @@ from vibe_quant.trade_ledger import (
     screening_moments,
     split_positions,
 )
+from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -589,13 +591,6 @@ _PARAM_KEY_ALIASES: tuple[tuple[str, str], ...] = (
 )
 
 
-class MissingBarDataError(DataUnavailableError):
-    """A requested bar type has no catalog data in the run window.
-
-    Re-raised by ``NTScreeningRunner.__call__`` (never masked as a -inf result).
-    """
-
-
 class FillTickCatalogModifiedError(RuntimeError):
     """A fill-tick dir changed during a run (NT writes epoch parquet on dispose).
 
@@ -623,7 +618,6 @@ def screening_fill_mode(timeframe: str, loaded_timeframes: Iterable[str]) -> Scr
       finest loaded timeframe), so fills land where validation's 1m detail
       fills them. Outbox modes need delay 0 (and no LatencyModel).
     """
-    from vibe_quant.validation.extraction import finest_timeframe
 
     if timeframe == "1m":
         return ScreeningFillMode("", 1.0, None)
@@ -660,7 +654,6 @@ def require_bars_in_window(catalog_path: str, bar_type: str, start: str, end: st
     cached, so ingesting data mid-process is picked up. File intervals only:
     internal gaps are NOT detected.
     """
-    from vibe_quant.validation.extraction import date_to_ns
 
     if _bar_type_has_data(catalog_path, bar_type, date_to_ns(start), date_to_ns(end)):
         return
@@ -1224,8 +1217,6 @@ class NTScreeningRunner:
                 self._symbols, tick_timeframe, self._start_date, self._end_date, catalog_path
             )
         else:
-            from vibe_quant.validation.extraction import date_to_ns
-
             ticks = self._fill_ticks
             missing = [s for s in self._symbols if s not in ticks.paths]
             if ticks.timeframe != tick_timeframe or missing:
@@ -1492,18 +1483,13 @@ class NTScreeningRunner:
         over the run's instruments, so it equals the post-hoc call over the traded ones.
         """
         from vibe_quant.modeled_costs import CostModel
-        from vibe_quant.validation.extraction import (
-            _TIMEFRAME_SECONDS,
-            date_to_ns,
-            finest_timeframe,
-        )
         from vibe_quant.validation.funding import FundingCalculator
 
         funding_calc = FundingCalculator(self._funding_archive_path)
         execution_tf = finest_timeframe(getattr(self, "_all_timeframes", ()))
         execution_bar_ns = (
-            _TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
-            if execution_tf in _TIMEFRAME_SECONDS
+            TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
+            if execution_tf in TIMEFRAME_SECONDS
             else 0
         )
         refine = funding_refine_instruments(
@@ -1553,8 +1539,6 @@ class NTScreeningRunner:
         from vibe_quant.utils import compute_day_count
         from vibe_quant.validation.extraction import (
             daily_sharpe_sortino,
-            date_to_ns,
-            finest_timeframe,
             mark_open_positions,
             mark_to_market_paths,
         )
@@ -1624,11 +1608,10 @@ class NTScreeningRunner:
         # mode on: the scan's own dict, mode off: the one _funding_scan_ts built; None
         # whenever no instrument is refined.
         scan_fill_ts: dict[str, dict[int, int]] | None = None
-        from vibe_quant.validation.extraction import _TIMEFRAME_SECONDS
 
         execution_bar_ns = (
-            _TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
-            if execution_tf in _TIMEFRAME_SECONDS
+            TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
+            if execution_tf in TIMEFRAME_SECONDS
             else 0
         )
         # ONE guard on the mode-on liquidation path (bead vibe-quant-2gyk1.1.8): any failure
@@ -1899,19 +1882,14 @@ class NTScreeningRunner:
 
         from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
         from vibe_quant.discovery.timing_null import funding_table, spans_from_ledger, window_tape
-        from vibe_quant.validation.extraction import (
-            _TIMEFRAME_SECONDS,
-            cache_bars,
-            load_catalog_bars,
-        )
 
         tf = str(self._dsl_dict.get("timeframe", ""))
         if start_ns is None or end_ns is None or tf not in INTERVAL_TO_AGGREGATION:
             return None
-        if tf not in _TIMEFRAME_SECONDS:
+        if tf not in TIMEFRAME_SECONDS:
             return None
         step, agg = INTERVAL_TO_AGGREGATION[tf]
-        tf_ns = _TIMEFRAME_SECONDS[tf] * 1_000_000_000
+        tf_ns = TIMEFRAME_SECONDS[tf] * 1_000_000_000
         out: dict[str, tuple[WindowTape, list[TradeSpan], int]] = {}
         for symbol in self._symbols:
             iid = f"{symbol}-PERP.BINANCE"
@@ -1999,11 +1977,10 @@ class NTScreeningRunner:
         per-instrument filtering and the R10b wrapping. The R25b notes of the scan are dropped:
         mode off records no exit timing (R16).
         """
-        from vibe_quant.validation.extraction import _TIMEFRAME_SECONDS
 
         # The exclusions stay HERE, before the import: a mode-off run that refines nothing must
         # import no ``vibe_quant.liquidation`` module (R9d).
-        if execution_tf not in _TIMEFRAME_SECONDS:
+        if execution_tf not in TIMEFRAME_SECONDS:
             return None
         if not funding_refine:
             return None
@@ -2067,10 +2044,7 @@ class NTScreeningRunner:
         from vibe_quant.metrics import LedgerEvent
         from vibe_quant.screening.liquidation_metrics import position_key
         from vibe_quant.trade_ledger import accrue_position_funding
-        from vibe_quant.validation.extraction import (
-            _TIMEFRAME_SECONDS,
-            mark_open_positions,
-        )
+        from vibe_quant.validation.extraction import mark_open_positions
 
         # Any failure below is wrapped as LiquidationIntegrityError by the ONE guard in
         # ``_extract_metrics`` (the caller), which fails the run closed.
@@ -2080,13 +2054,13 @@ class NTScreeningRunner:
                 f"{self._start_date!r}..{self._end_date!r}"
             )
             raise ValueError(msg)
-        if execution_tf not in _TIMEFRAME_SECONDS or catalog_path is None:
+        if execution_tf not in TIMEFRAME_SECONDS or catalog_path is None:
             msg = (
                 f"liquidation_mode={self._liquidation_mode!r} needs an execution timeframe "
                 f"and a catalog (timeframe={execution_tf!r}, catalog={catalog_path!r})"
             )
             raise ValueError(msg)
-        bar_ns = _TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
+        bar_ns = TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
         # vjno2 (R17-R30): a coarser-than-1m run fills a resting exit at the strategy bar's
         # close, a whole bar after the 1m bar validation filled it on. Refine those boundary
         # fills to their real 1m instant so the scan's exposure ends when the position did.
@@ -2197,7 +2171,6 @@ def _last_execution_bar_ts(
     the engine cache), without marking or logging anything.
     """
     from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
-    from vibe_quant.validation.extraction import cache_bars, load_catalog_bars
 
     if execution_tf not in INTERVAL_TO_AGGREGATION:
         return None

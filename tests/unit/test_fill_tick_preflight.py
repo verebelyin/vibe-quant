@@ -17,13 +17,13 @@ from typing import Any
 import pytest
 import yaml
 
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.data.fill_ticks import FillTickSet
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
 from vibe_quant.dsl.parser import validate_strategy_dict
+from vibe_quant.errors import MissingBarDataError
 from vibe_quant.screening import nt_runner
-from vibe_quant.screening.nt_runner import MissingBarDataError
-from vibe_quant.validation.extraction import date_to_ns
 
 _TRAIN = ("2024-01-01", "2024-03-16")
 _HOLDOUT = ("2024-03-16", "2024-06-01")

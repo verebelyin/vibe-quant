@@ -12,6 +12,7 @@ import pytest
 
 from tests.unit.fake_engine import FakePosition, fake_engine, fake_slippage, fake_venue
 from tests.unit.test_screening_funding_exit_timing import interval_archive
+from vibe_quant.bar_loader import load_bar_stats_windows
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.modeled_costs import (
     CostLedger,
@@ -24,7 +25,6 @@ from vibe_quant.validation.extraction import (
     _compute_max_drawdown_from_trades,
     compute_extended_metrics,
     extract_trades,
-    load_bar_stats_windows,
 )
 from vibe_quant.validation.fill_model import SlippageEstimator
 from vibe_quant.validation.funding import FundingAccrual

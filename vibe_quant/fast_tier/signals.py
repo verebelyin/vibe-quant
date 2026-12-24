@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from vibe_quant.fast_tier.errors import FastTierUnsupported
+from vibe_quant.utils import TIMEFRAME_MINUTES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -58,7 +59,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_TF_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 # (catalog, bar type, start, end) -> (bar-file identity, bars): a rewritten parquet file
 # (a backfill, a correction) changes the identity and the next load_bars reloads
 _BARS: dict[tuple[str, str, str, str], tuple[tuple[tuple[str, int, int, int], ...], list[Bar]]] = {}
@@ -609,7 +609,9 @@ def _compute_signals_merged(
     """
     tf_bars: dict[str, list[Bar]] = {timeframe: bars, **extra_bars}
     ranked = (
-        sorted(tf_bars, key=lambda tf: -_TF_MINUTES.get(tf, 0)) if coarse_first else sorted(tf_bars)
+        sorted(tf_bars, key=lambda tf: -TIMEFRAME_MINUTES.get(tf, 0))
+        if coarse_first
+        else sorted(tf_bars)
     )
     order = {tf: k for k, tf in enumerate(ranked)}
     pta_tfs = list(getattr(strategy, "_pta_bufs", {}) or {})

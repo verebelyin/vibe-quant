@@ -80,6 +80,7 @@ from vibe_quant.bankroll.stress import (
     row_risk_facts,
 )
 from vibe_quant.bankroll_grid import build_cells
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.liquidation_settings import LiquidationMode, LiquidationSettings
 
 if TYPE_CHECKING:
@@ -517,7 +518,6 @@ def _row_json(
 
 
 def _start_ns(identity: Mapping[str, Any]) -> int:
-    from vibe_quant.validation.extraction import date_to_ns
 
     start_ns = date_to_ns(str(identity["start_date"]))
     if start_ns is None:

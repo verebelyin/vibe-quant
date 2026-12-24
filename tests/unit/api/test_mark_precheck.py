@@ -34,12 +34,12 @@ from httpx import ASGITransport, AsyncClient
 from vibe_quant.api import mark_precheck
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.data import mark_bars
 from vibe_quant.data.catalog import get_bar_type
 from vibe_quant.data.mark_bars import mark_bar_type
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
-from vibe_quant.validation.extraction import date_to_ns
 from vibe_quant.validation.runner import ValidationRunner
 
 _MINUTE_NS = 60 * 1_000_000_000

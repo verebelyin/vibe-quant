@@ -165,8 +165,8 @@ def universe() -> list[Setting]:
 
 def coin_spans(coins: Sequence[str]) -> dict[str, tuple[str, str]]:
     """``{coin: (start, end)}``: 2023-01-01 (or first full day + 1) .. last complete day + 1."""
+    from vibe_quant.bar_loader import load_catalog_bars
     from vibe_quant.discovery.buyhold import load_daily_closes
-    from vibe_quant.validation.extraction import load_catalog_bars
 
     closes = load_daily_closes(list(coins), CATALOG)
     out: dict[str, tuple[str, str]] = {}
@@ -471,7 +471,7 @@ _BARS: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 def bars(coin: str, tf: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(open_ns, open, close)`` of the coin's catalog bars at ``tf`` (bar ts = close - 1 ms)."""
     if (coin, tf) not in _BARS:
-        from vibe_quant.validation.extraction import load_catalog_bars
+        from vibe_quant.bar_loader import load_catalog_bars
 
         b = load_catalog_bars(CATALOG, f"{coin}-PERP.BINANCE-{TF_BAR[tf]}-LAST-EXTERNAL")
         if b is None:

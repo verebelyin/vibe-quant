@@ -22,7 +22,7 @@ from vibe_quant.data.fill_ticks import (
     build_fill_ticks,
     resolve_fill_ticks,
 )
-from vibe_quant.screening.nt_runner import MissingBarDataError
+from vibe_quant.errors import MissingBarDataError
 
 MIN = 60_000_000_000
 HOUR = 60 * MIN
@@ -335,7 +335,7 @@ def _first_last(path: str) -> tuple[int, int]:
 
 
 def test_coverage_boundaries_are_exact(tmp_path: Path) -> None:
-    from vibe_quant.screening.nt_runner import MissingBarDataError
+    from vibe_quant.errors import MissingBarDataError
 
     cat = _full_day_catalog(tmp_path)
     s0 = resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, DAY0 + HOUR, cat)
@@ -360,7 +360,7 @@ def test_data_ending_on_minute0_is_covered(tmp_path: Path) -> None:
 
 
 def test_deleted_tick_parquet_raises(tmp_path: Path) -> None:
-    from vibe_quant.screening.nt_runner import MissingBarDataError
+    from vibe_quant.errors import MissingBarDataError
 
     cat = _full_day_catalog(tmp_path)
     end = DAY0 + 23 * HOUR + 2 * MIN
@@ -376,7 +376,7 @@ def test_deleted_tick_parquet_raises(tmp_path: Path) -> None:
 def test_tick_count_disagreeing_with_build_meta_raises(tmp_path: Path) -> None:
     import json
 
-    from vibe_quant.screening.nt_runner import MissingBarDataError
+    from vibe_quant.errors import MissingBarDataError
 
     cat = _full_day_catalog(tmp_path)
     end = DAY0 + 23 * HOUR + 2 * MIN
@@ -390,7 +390,7 @@ def test_tick_count_disagreeing_with_build_meta_raises(tmp_path: Path) -> None:
 
 
 def test_window_inside_a_data_hole_raises_and_gaps_are_per_window(tmp_path: Path) -> None:
-    from vibe_quant.screening.nt_runner import MissingBarDataError
+    from vibe_quant.errors import MissingBarDataError
 
     # 1m data hole of hours 6..17 (12 boundaries) inside a day
     opens = [o for o in _minutes(DAY0, 24 * 60) if not DAY0 + 6 * HOUR <= o < DAY0 + 18 * HOUR]

@@ -30,6 +30,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from vibe_quant.bar_loader import load_catalog_bars
+from vibe_quant.errors import MissingBarDataError
+from vibe_quant.utils import TIMEFRAME_SECONDS
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import datetime
@@ -47,12 +51,9 @@ FILL_TICK_SIZE = 1_000_000
 _MINUTE_NS = 60_000_000_000
 # 1m bar ts_init = open + 59.999s
 _BAR_INIT_OFFSET_NS = 59_999_000_000
+# Strategy timeframes a tick set can be built for: coarser than 1m
 _TF_NS: dict[str, int] = {
-    "5m": 300 * 1_000_000_000,
-    "15m": 900 * 1_000_000_000,
-    "1h": 3_600 * 1_000_000_000,
-    "4h": 14_400 * 1_000_000_000,
-    "1d": 86_400 * 1_000_000_000,
+    tf: seconds * 1_000_000_000 for tf, seconds in TIMEFRAME_SECONDS.items() if seconds > 60
 }
 
 
@@ -173,8 +174,6 @@ def _build_one(symbol: str, timeframe: str, catalog_path: Path, root: Path) -> P
 
     from vibe_quant.data.catalog import get_bar_type
     from vibe_quant.data.instrument_read import read_instruments
-    from vibe_quant.screening.nt_runner import MissingBarDataError
-    from vibe_quant.validation.extraction import load_catalog_bars
 
     bar_type = str(get_bar_type(symbol, "1m"))
     bar_dir = catalog_path / "data" / "bar" / bar_type
@@ -279,7 +278,6 @@ def resolve_fill_ticks(
             [start, end] (first tick > start+tf, last tick < end-tf, no tick inside
             the window, or ticks on disk disagree with the build's count).
     """
-    from vibe_quant.screening.nt_runner import MissingBarDataError
 
     tf_ns = _timeframe_ns(timeframe)
     cat = Path(catalog_path)

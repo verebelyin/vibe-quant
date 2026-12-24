@@ -439,12 +439,11 @@ def test_all_prelisting_is_refused_before_any_engine(
 def test_hour_run_never_reads_the_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """R43: catalog readers raise if touched; the run loads from the archive alone."""
     import vibe_quant.data.mark_bars as mark_bars
-    import vibe_quant.validation.extraction as extraction
 
     def boom(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("catalog read in a 1h run")
 
-    monkeypatch.setattr(extraction, "load_catalog_bars", boom)
+    monkeypatch.setattr(ticks_module, "load_catalog_bars", boom)
     monkeypatch.setattr(mark_bars, "load_mark_series", boom)
     monkeypatch.setattr(ticks_module, "_catalog_instruments", boom)
     spec = trend_spec()

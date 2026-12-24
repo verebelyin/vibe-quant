@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from vibe_quant.validation.extraction import load_catalog_bars
+from vibe_quant.bar_loader import load_catalog_bars
 
 TFS = {
     "1m": ("1-MINUTE", 1),

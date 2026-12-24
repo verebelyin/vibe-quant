@@ -11,6 +11,13 @@ class DataUnavailableError(ValueError):
     """
 
 
+class MissingBarDataError(DataUnavailableError):
+    """A requested bar type has no catalog data in the run window.
+
+    Re-raised by ``NTScreeningRunner.__call__`` (never masked as a -inf result).
+    """
+
+
 class LiquidationIntegrityError(DataUnavailableError):
     """The mode-on liquidation path failed (MARK bars, a tier table or a ledger it needs).
 

@@ -38,8 +38,8 @@ from vibe_quant.data import fill_ticks as fill_ticks_mod
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
+from vibe_quant.errors import MissingBarDataError
 from vibe_quant.jobs.manager import BacktestJobManager
-from vibe_quant.screening.nt_runner import MissingBarDataError
 
 pytestmark = pytest.mark.real_data_precheck
 

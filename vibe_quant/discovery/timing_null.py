@@ -36,6 +36,7 @@ import numpy as np
 
 from vibe_quant.data.fill_ticks import _BAR_INIT_OFFSET_NS
 from vibe_quant.metrics import DailyReturns
+from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
     from vibe_quant.validation.funding import FundingCalculator
@@ -560,10 +561,9 @@ def null_gate_launch_problems(
     the launch API (B-T3), checked before any pipeline exists. ``timeframe`` must be one the
     span capture can load a bar tape for (``NTScreeningRunner._capture_trade_spans``)."""
     from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
-    from vibe_quant.validation.extraction import _TIMEFRAME_SECONDS
 
     problems: list[str] = []
-    tapes = [tf for tf in _TIMEFRAME_SECONDS if tf in INTERVAL_TO_AGGREGATION]
+    tapes = [tf for tf in TIMEFRAME_SECONDS if tf in INTERVAL_TO_AGGREGATION]
     if timeframe not in tapes:
         problems.append(
             f"--null-gate needs a timeframe with a bar tape ({'|'.join(tapes)}), got {timeframe}"

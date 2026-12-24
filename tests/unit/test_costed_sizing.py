@@ -284,7 +284,9 @@ def test_close_finalized_before_same_bar_sizing(
 def test_missing_exit_bars_fails_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A refined 1d exit with no 1m LAST window for it fails the run with MissingExitBars
     (a DataUnavailableError, raised from the strategy's on_event), never a -inf score."""
-    monkeypatch.setattr("vibe_quant.validation.extraction.load_bar_windows", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "vibe_quant.screening.liquidation_metrics.load_bar_windows", lambda *a, **k: None
+    )
     with pytest.raises(MissingExitBars) as err:
         run_1d(monkeypatch, tmp_path)
     assert isinstance(err.value, DataUnavailableError)

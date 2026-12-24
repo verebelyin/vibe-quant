@@ -382,7 +382,7 @@ def test_open_position_mark_matches_validation_extraction(
     def _spy(
         self: NTScreeningRunner, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any
     ) -> Any:
-        from vibe_quant.validation.extraction import finest_timeframe
+        from vibe_quant.bar_loader import finest_timeframe
 
         validation.append(
             extract_results(

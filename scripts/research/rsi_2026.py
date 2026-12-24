@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from vibe_quant.validation.extraction import load_catalog_bars
+from vibe_quant.bar_loader import load_catalog_bars
 
 # Sibling script import: runpy (tests/unit/test_scripts_import_smoke.py) does not put the
 # script's own directory on sys.path, so add it explicitly.

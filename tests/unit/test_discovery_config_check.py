@@ -14,8 +14,7 @@ from vibe_quant.discovery.config_check import (
     wfa_window_ranges_for,
 )
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-from vibe_quant.errors import DataUnavailableError
-from vibe_quant.screening.nt_runner import MissingBarDataError
+from vibe_quant.errors import DataUnavailableError, MissingBarDataError
 from vibe_quant.utils import split_date_range, split_into_windows
 
 if TYPE_CHECKING:

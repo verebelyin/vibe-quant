@@ -36,9 +36,9 @@ from httpx import ASGITransport, AsyncClient
 from vibe_quant.api import mark_precheck
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
-from vibe_quant.validation.extraction import date_to_ns
 
 _STRATEGY_SEQ = count()
 

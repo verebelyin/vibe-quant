@@ -20,8 +20,8 @@ from vibe_quant.discovery.genome import chromosome_to_dsl
 from vibe_quant.discovery.operators import _random_chromosome
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
 from vibe_quant.dsl.identity import dsl_body_key
+from vibe_quant.errors import MissingBarDataError
 from vibe_quant.screening import nt_runner
-from vibe_quant.screening.nt_runner import MissingBarDataError
 from vibe_quant.utils import split_into_windows
 
 if TYPE_CHECKING:

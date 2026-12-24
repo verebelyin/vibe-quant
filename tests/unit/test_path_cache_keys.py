@@ -1,6 +1,6 @@
 """Process caches keyed by ABSOLUTE roots.
 
-``extraction._BAR_CACHE`` and ``aux_data._REF``/``_REF_DERIVED`` are process-wide.
+``bar_loader._BAR_CACHE`` and ``aux_data._REF``/``_REF_DERIVED`` are process-wide.
 A relative catalog path ("catalog", or the default "data/catalog") spells the
 same key in two different roots, so a second root used from another working
 directory used to be served the first root's bars even when both roots carry
@@ -20,9 +20,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from vibe_quant import bar_loader
+from vibe_quant.bar_loader import load_catalog_bars
 from vibe_quant.dsl import aux_data
-from vibe_quant.validation import extraction
-from vibe_quant.validation.extraction import load_catalog_bars
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -66,7 +66,7 @@ def _write_day_bars(catalog: Path, closes: list[float]) -> Path:
 
 
 def _signature(catalog: Path) -> tuple[tuple[str, int, int], ...]:
-    """The extraction cache's own file signature of ``catalog``'s daily bar dir."""
+    """The bar cache's own file signature of ``catalog``'s daily bar dir."""
     bar_dir = catalog / "data" / "bar" / DAY_BAR_TYPE
     files = sorted(bar_dir.glob("*.parquet"))
     return tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
@@ -74,11 +74,11 @@ def _signature(catalog: Path) -> tuple[tuple[str, int, int], ...]:
 
 @pytest.fixture(autouse=True)
 def _clean_caches() -> Iterator[None]:
-    extraction._BAR_CACHE.clear()
+    bar_loader._BAR_CACHE.clear()
     aux_data._REF.clear()
     aux_data._REF_DERIVED.clear()
     yield
-    extraction._BAR_CACHE.clear()
+    bar_loader._BAR_CACHE.clear()
     aux_data._REF.clear()
     aux_data._REF_DERIVED.clear()
     aux_data.configure(None, None)
@@ -120,8 +120,8 @@ def test_bar_cache_keys_a_symlinked_root_by_its_own_path(
     assert series.close.tolist() == [42.0]
 
     bar_dir = Path(os.path.abspath(link)) / "data" / "bar" / DAY_BAR_TYPE
-    assert str(bar_dir) in extraction._BAR_CACHE
-    assert str(real) not in extraction._BAR_CACHE
+    assert str(bar_dir) in bar_loader._BAR_CACHE
+    assert str(real) not in bar_loader._BAR_CACHE
 
 
 def test_aux_ref_cache_serves_each_root_its_own_bars(

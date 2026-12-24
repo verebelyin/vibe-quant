@@ -44,7 +44,7 @@ def _path(bars: BarSeries, events: list[LedgerEvent]) -> Any:
 
 
 def _ns(date: str) -> int:
-    from vibe_quant.validation.extraction import date_to_ns
+    from vibe_quant.bar_loader import date_to_ns
 
     ns = date_to_ns(date)
     assert ns is not None

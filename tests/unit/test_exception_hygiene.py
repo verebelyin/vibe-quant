@@ -53,8 +53,13 @@ SCAN_PACKAGES: tuple[str, ...] = (
 
 #: Root modules (no package directory) whose moved handlers must stay counted. Scanned
 #: only when present, so a module lands under the ratchet in the same commit that
-#: creates it (trade_ledger.py, launch_settings.py and engine_run.py).
-SCAN_FILES: tuple[str, ...] = ("trade_ledger.py", "launch_settings.py", "engine_run.py")
+#: creates it (bar_loader.py, trade_ledger.py, launch_settings.py and engine_run.py).
+SCAN_FILES: tuple[str, ...] = (
+    "bar_loader.py",
+    "trade_ledger.py",
+    "launch_settings.py",
+    "engine_run.py",
+)
 
 #: Substrings that mark a call as "this handler reports what happened". Matched
 #: case-insensitively against the callee's name/attribute.
@@ -77,6 +82,7 @@ _BROAD_EXCEPTIONS: frozenset[str] = frozenset({"Exception", "BaseException"})
 #: over every ``.py`` in every existing directory of ``SCAN_PACKAGES``. Lower these as
 #: handlers are fixed; never raise one without a written reason in the commit message.
 BASELINE: dict[str, int] = {
+    "vibe_quant/bar_loader.py": 2,
     "vibe_quant/data/catalog.py": 2,
     "vibe_quant/data/indicator_compute.py": 1,
     "vibe_quant/data/mark_bars.py": 3,
@@ -109,7 +115,7 @@ BASELINE: dict[str, int] = {
     "vibe_quant/screening/replay_drift.py": 3,
     "vibe_quant/trade_ledger.py": 0,
     "vibe_quant/validation/consistency.py": 6,
-    "vibe_quant/validation/extraction.py": 4,
+    "vibe_quant/validation/extraction.py": 2,
     "vibe_quant/validation/runner.py": 0,
 }
 
@@ -392,10 +398,12 @@ def test_root_scan_files_are_ratcheted(monkeypatch: pytest.MonkeyPatch, tmp_path
 def test_l4_moved_no_swallow_across_the_touched_files() -> None:
     """r3 F10: L4 moves handlers; E2 moved one to engine_run (0 + 5 + 0).
 
-    T3 (costs) deleted ``estimate_market_stats`` with its fallback handler: 4 in extraction.
+    T3 (costs) deleted ``estimate_market_stats`` with its fallback handler: 4 in extraction,
+    two of which moved to bar_loader with the bar readers.
     """
     found = scan_money_packages()
     touched = (
+        "vibe_quant/bar_loader.py",
         "vibe_quant/screening/nt_runner.py",
         "vibe_quant/validation/extraction.py",
         "vibe_quant/trade_ledger.py",

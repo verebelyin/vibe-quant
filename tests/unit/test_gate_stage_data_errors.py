@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-from vibe_quant.screening.nt_runner import MissingBarDataError
+from vibe_quant.errors import MissingBarDataError
 
 if TYPE_CHECKING:
     from vibe_quant.discovery.operators import StrategyChromosome

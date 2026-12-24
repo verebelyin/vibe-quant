@@ -44,7 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from vibe_quant.validation.extraction import load_catalog_bars
+from vibe_quant.bar_loader import load_catalog_bars
 
 COINS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "NEARUSDT", "SUIUSDT", "ZECUSDT", "HYPEUSDT")
 SIDE_COST = 0.0005

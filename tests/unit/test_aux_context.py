@@ -316,8 +316,7 @@ def _runner_for(archive: Path, start: str, end: str):  # type: ignore[no-untyped
 
 
 def test_error_hierarchy() -> None:
-    from vibe_quant.errors import DataUnavailableError
-    from vibe_quant.screening.nt_runner import MissingBarDataError
+    from vibe_quant.errors import DataUnavailableError, MissingBarDataError
 
     assert issubclass(MissingBarDataError, DataUnavailableError)
     assert issubclass(AuxDataUnavailableError, DataUnavailableError)

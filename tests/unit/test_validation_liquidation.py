@@ -23,13 +23,14 @@ from nautilus_trader.model.enums import OrderSide, OrderType
 
 from tests.unit.fake_engine import fake_engine, fake_slippage
 from tests.unit.test_audit_metrics_funding import empty_archive
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.launch_settings import PARSE_ORDER, LaunchSettings
 from vibe_quant.liquidation import liquidation_overlay
 from vibe_quant.liquidation.tiers import load_tier_tables
 from vibe_quant.logging.events import Event, EventType, LiquidationEvent, create_event
 from vibe_quant.metrics import BarSeries
 from vibe_quant.modeled_costs import SlippageLegModel
-from vibe_quant.validation.extraction import date_to_ns, extract_trades
+from vibe_quant.validation.extraction import extract_trades
 from vibe_quant.validation.results import ValidationResult
 from vibe_quant.validation.runner import (
     ValidationRunner,

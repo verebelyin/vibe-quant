@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.screening.nt_runner import MissingBarDataError
+from vibe_quant.errors import MissingBarDataError
 from vibe_quant.screening.pipeline import create_screening_pipeline
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 

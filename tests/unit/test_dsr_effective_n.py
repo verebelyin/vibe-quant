@@ -410,9 +410,9 @@ def test_short_series_fall_back() -> None:
 
 def test_eval_windows_chained_series_use_ev_mc(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 3-window chain gives equal-length series, so the EV runs."""
+    from vibe_quant.bar_loader import date_to_ns
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.utils import compute_day_count, split_into_windows
-    from vibe_quant.validation.extraction import date_to_ns
 
     day_ns = 86_400 * 1_000_000_000
 

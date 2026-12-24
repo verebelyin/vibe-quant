@@ -36,9 +36,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from vibe_quant.bar_loader import load_bar_windows
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.liquidation.exit_timing import ExitTiming, RestingExit, refine_resting_exits
 from vibe_quant.liquidation.overlay import default_symbol, enum_name
+from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -162,7 +164,7 @@ def refined_exit_ts(
 
     R17: only a coarser-than-1m execution with at least one boundary STOP_MARKET/LIMIT fill
     refines anything; anything else returns ``None`` (byte-identical scan). R17b: the 1m LAST
-    series is loaded through :func:`~vibe_quant.validation.extraction.load_bar_windows` per
+    series is loaded through :func:`~vibe_quant.bar_loader.load_bar_windows` per
     SYMBOL, only for symbols that have such a fill -- never for a symbol without one, never from
     the engine cache and never the MARK series (R19). A symbol whose 1m LAST bars are absent
     leaves no series behind, so :func:`~vibe_quant.liquidation.exit_timing.refine_resting_exits`
@@ -174,7 +176,6 @@ def refined_exit_ts(
     if not exits:
         return None
     from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
-    from vibe_quant.validation.extraction import load_bar_windows
 
     step, agg = INTERVAL_TO_AGGREGATION["1m"]
     windows: dict[str, list[tuple[int, int]]] = {}
@@ -219,13 +220,12 @@ def funding_exit_ts(
     boundary exit never needs 1m LAST. A ``MissingExitBars`` is a ``DataUnavailableError`` and
     re-raised unchanged (R10/R10c); any other failure becomes one naming the timeframe (R10b).
     """
-    from vibe_quant.validation.extraction import _TIMEFRAME_SECONDS
 
-    if execution_tf not in _TIMEFRAME_SECONDS:
+    if execution_tf not in TIMEFRAME_SECONDS:
         return None
     if not refine:
         return None
-    bar_ns = _TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
+    bar_ns = TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
     try:
         return refined_exit_ts(
             cache,

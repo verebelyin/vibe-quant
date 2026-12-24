@@ -286,8 +286,8 @@ def _seed_screening_run(tmp_path: Path, start: str, end: str) -> tuple[Path, int
 
 def _stub_tick_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Parents resolve fill ticks; these tests have no 1m data."""
+    from vibe_quant.bar_loader import date_to_ns
     from vibe_quant.data.fill_ticks import FillTickSet
-    from vibe_quant.validation.extraction import date_to_ns
 
     def _resolve(symbols: Any, tf: str, start: str, end: str, cat: Any) -> FillTickSet:
         # A real resolve stamps the window it covered; the runner rejects a set

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from vibe_quant.balance_settings import BalanceConfigError
+from vibe_quant.bar_loader import date_to_ns, finest_timeframe, load_bar_stats_windows
 from vibe_quant.data import catalog as catalog_mod
 from vibe_quant.data.catalog import (
     INTERVAL_TO_AGGREGATION,
@@ -33,6 +34,7 @@ from vibe_quant.engine_run import (
     bar_data_config,
     run_engine,
 )
+from vibe_quant.errors import MissingBarDataError
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import (
     PARSE_ORDER,
@@ -57,7 +59,7 @@ from vibe_quant.sizing_settings import (
     SizingSettings,
     recorded_sizing,
 )
-from vibe_quant.utils import log_dir
+from vibe_quant.utils import TIMEFRAME_SECONDS, log_dir
 from vibe_quant.validation.funding import FundingCalculator
 from vibe_quant.validation.latency import LatencyPreset
 from vibe_quant.validation.results import TradeRecord, ValidationResult
@@ -85,21 +87,10 @@ class ValidationRunnerError(Exception):
 
 # Detail data that gives a strategy timeframe intrabar fill resolution:
 # 1m strategies look for 5s bars (optional, usually absent); every
-# coarser strategy -- including 3m/5m, which used to ask for 5s and so
+# coarser strategy -- including 5m, which used to ask for 5s and so
 # never got detail -- uses 1m bars (bd vibe-quant-e70tl.13).
 _SUB_MINUTE_DETAIL_TIMEFRAME = "5s"
 _DEFAULT_COARSE_DETAIL_TIMEFRAME = "1m"
-_TIMEFRAME_SECONDS: dict[str, int] = {  # noqa: RUF012 — read-only table
-    "1s": 1,
-    "5s": 5,
-    "1m": 60,
-    "3m": 180,
-    "5m": 300,
-    "15m": 900,
-    "1h": 3_600,
-    "4h": 14_400,
-    "1d": 86_400,
-}
 
 
 def _ns_to_iso(ts_ns: int | None) -> str | None:
@@ -341,8 +332,8 @@ def resolve_detail_timeframe(
         if override not in INTERVAL_TO_AGGREGATION:
             msg = f"Unknown detail timeframe {override!r}"
             raise ValidationRunnerError(msg)
-        strategy_secs = _TIMEFRAME_SECONDS.get(strategy_timeframe)
-        if strategy_secs is not None and _TIMEFRAME_SECONDS[override] > strategy_secs:
+        strategy_secs = TIMEFRAME_SECONDS.get(strategy_timeframe)
+        if strategy_secs is not None and TIMEFRAME_SECONDS[override] > strategy_secs:
             msg = (
                 f"Detail timeframe {override!r} is coarser than the "
                 f"{strategy_timeframe} strategy timeframe"
@@ -358,18 +349,15 @@ def resolve_detail_timeframe(
     ):
         return None
 
-    strategy_seconds = _TIMEFRAME_SECONDS.get(strategy_timeframe)
+    strategy_seconds = TIMEFRAME_SECONDS.get(strategy_timeframe)
     if strategy_seconds is None:
         return None
     detail_tf = (
         _DEFAULT_COARSE_DETAIL_TIMEFRAME
-        if strategy_seconds > _TIMEFRAME_SECONDS["1m"]
+        if strategy_seconds > TIMEFRAME_SECONDS["1m"]
         else _SUB_MINUTE_DETAIL_TIMEFRAME
     )
-    if (
-        detail_tf not in INTERVAL_TO_AGGREGATION
-        or _TIMEFRAME_SECONDS[detail_tf] >= strategy_seconds
-    ):
+    if detail_tf not in INTERVAL_TO_AGGREGATION or TIMEFRAME_SECONDS[detail_tf] >= strategy_seconds:
         return None
 
     if detail_tf == _SUB_MINUTE_DETAIL_TIMEFRAME:
@@ -433,7 +421,7 @@ def clamp_run_window(
     if catalog_path is None:
         catalog_path = catalog_mod.DEFAULT_CATALOG_PATH
     catalog_mgr = CatalogManager(catalog_path)
-    bar_seconds = _TIMEFRAME_SECONDS.get(fill_timeframe, 0)
+    bar_seconds = TIMEFRAME_SECONDS.get(fill_timeframe, 0)
     covered_from: date | None = None
     covered_to: date | None = None
     for symbol in _parse_symbols(run_config):
@@ -512,7 +500,6 @@ def build_slippage_model(
     The estimator is off when the engine already models slippage (``prob_slippage`` > 0),
     exactly as the deleted ``extraction._SlippageModel`` did.
     """
-    from vibe_quant.validation.extraction import load_bar_stats_windows
     from vibe_quant.validation.fill_model import SlippageEstimator
 
     fill_config = venue_config.fill_config
@@ -1557,11 +1544,7 @@ class ValidationRunner:
             CatalogManager,
             create_instrument,
         )
-        from vibe_quant.validation.extraction import (
-            date_to_ns,
-            finest_timeframe,
-            maker_entry_stats,
-        )
+        from vibe_quant.validation.extraction import maker_entry_stats
 
         # Parse symbols from run config
         symbols = self._parse_symbols(run_config)
@@ -1683,7 +1666,7 @@ class ValidationRunner:
                     nt_runner.require_bars_in_window(
                         catalog_str, bar_type_str, start_date, end_date
                     )
-                except nt_runner.MissingBarDataError as exc:
+                except MissingBarDataError as exc:
                     raise ValidationRunnerError(str(exc)) from exc
                 data_configs.append(
                     bar_data_config(catalog_str, bar_type_str, start_date, end_date)
@@ -1700,7 +1683,7 @@ class ValidationRunner:
                         nt_runner.require_bars_in_window(
                             catalog_str, detail_bar_type_str, start_date, end_date
                         )
-                    except nt_runner.MissingBarDataError as exc:
+                    except MissingBarDataError as exc:
                         raise ValidationRunnerError(str(exc)) from exc
                     data_configs.append(
                         bar_data_config(
@@ -1842,7 +1825,7 @@ class ValidationRunner:
                 )
                 result.notes["maker_entries"] = maker_entry_stats(
                     engine,
-                    primary_bar_ns=_TIMEFRAME_SECONDS.get(dsl.timeframe, 3600) * 1_000_000_000,
+                    primary_bar_ns=TIMEFRAME_SECONDS.get(dsl.timeframe, 3600) * 1_000_000_000,
                     maker_entry_timeout_bars=timeout_bars,
                 )
 
@@ -1886,7 +1869,7 @@ class ValidationRunner:
             FundingCalculator(self._funding_archive_path),
             frozenset(),
             execution_timeframe,
-            _TIMEFRAME_SECONDS["1m"] * 1_000_000_000,
+            TIMEFRAME_SECONDS["1m"] * 1_000_000_000,
             str(catalog_path),
             slippage=slippage,
         )

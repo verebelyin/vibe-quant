@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import nautilus_trader.backtest.node as nt_node
 import pytest
 
+from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.data import catalog as catalog_mod
 from vibe_quant.data.catalog import (
     CatalogManager,
@@ -41,7 +42,6 @@ from vibe_quant.screening import nt_runner
 from vibe_quant.screening import pipeline as pipeline_mod
 from vibe_quant.screening.nt_runner import screening_fill_mode
 from vibe_quant.screening.pipeline import create_screening_pipeline
-from vibe_quant.validation.extraction import date_to_ns
 from vibe_quant.validation.runner import ValidationRunner
 
 if TYPE_CHECKING:
