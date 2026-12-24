@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vibe_quant.db.connection import get_connection
 from vibe_quant.launch_settings import LaunchSettings
 
 if TYPE_CHECKING:
@@ -89,8 +89,7 @@ class NTWFARunner:
 
     def _resolve(self) -> None:
         """Look up strategy DSL + symbols for the given run id."""
-        conn = sqlite3.connect(str(self._db_path))
-        conn.row_factory = sqlite3.Row
+        conn = get_connection(Path(self._db_path))
         try:
             run = conn.execute(
                 "SELECT strategy_id, symbols, parameters FROM backtest_runs WHERE id=?",

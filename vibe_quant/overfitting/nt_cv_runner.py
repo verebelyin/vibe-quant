@@ -21,11 +21,11 @@ import copy
 import glob
 import json
 import logging
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vibe_quant.db.connection import get_connection
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.overfitting.nt_runner import split_typed_params
 
@@ -112,8 +112,7 @@ class NTPurgedKFoldRunner:
 
     def _resolve(self) -> None:
         """Look up strategy DSL, symbols, and timeframe for the given run."""
-        conn = sqlite3.connect(str(self._db_path))
-        conn.row_factory = sqlite3.Row
+        conn = get_connection(Path(self._db_path))
         try:
             run = conn.execute(
                 "SELECT strategy_id, symbols, timeframe, parameters FROM backtest_runs WHERE id=?",

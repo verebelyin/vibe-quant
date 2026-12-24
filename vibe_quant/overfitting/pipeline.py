@@ -12,14 +12,13 @@ from __future__ import annotations
 import json
 import logging
 import math
-import sqlite3
 import sys
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from vibe_quant.db.connection import DEFAULT_DB_PATH
+from vibe_quant.db.connection import DEFAULT_DB_PATH, get_connection
 from vibe_quant.db.result_notes import parse_notes
 from vibe_quant.db.schema import migrate_add_columns
 from vibe_quant.errors import DataUnavailableError
@@ -38,6 +37,9 @@ from vibe_quant.overfitting.types import (
     PipelineResult,
 )
 from vibe_quant.overfitting.wfa import WalkForwardAnalysis, WFAConfig, WFAResult
+
+if TYPE_CHECKING:
+    import sqlite3
 
 logger = logging.getLogger(__name__)
 
@@ -139,12 +141,8 @@ class OverfittingPipeline:
     def conn(self) -> sqlite3.Connection:
         """Get database connection with WAL mode."""
         if self._conn is None:
-            conn = sqlite3.connect(str(self.db_path))
+            conn = get_connection(self.db_path)
             try:
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA busy_timeout=5000")
-                conn.execute("PRAGMA foreign_keys=ON")
                 # This connection bypasses StateManager/init_schema, so a DB from
                 # before a column migration (e.g. sweep_results.mtm_*) would raise
                 # on promotion instead of failing DSR closed. The shared helper
