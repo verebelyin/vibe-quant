@@ -11,7 +11,7 @@ import argparse
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from vibe_quant.bankroll_grid import (
@@ -108,11 +108,49 @@ class _RemovedSharpeFlag(argparse.Action):
         )
 
 
-def _add_removed_sharpe_flag(parser: argparse.ArgumentParser, flag: str) -> None:
-    parser.add_argument(
-        flag, nargs="?", action=_RemovedSharpeFlag, default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
-    )  # fmt: skip
+@dataclass(frozen=True)
+class RunOption:
+    """Everything the launch paths need to know about one ``DiscoveryRunSpec`` field.
+
+    Attributes:
+        flag: The CLI flag ``to_argv`` writes.
+        parser: The ``add_argument`` settings (type, default, choices, help, ...).
+        api: The API request field, also the key in the stored run parameters. ``None``: the
+            API has no field for it.
+        sent: When an API launch passes the option on: ``changed`` = only when it differs from
+            the CLI default, ``always``, or ``custom`` = ``from_request`` decides by hand.
+        stored: When ``to_params`` stores it: ``given`` = when passed on, ``always``, or
+            ``custom`` = by hand (or never).
+        replaces: A removed 252-day Sharpe flag that must exit 2 pointing at this one.
+        positive_flag: A second flag that sets the option back to its default ``True``.
+    """
+
+    flag: str
+    parser: Mapping[str, Any]
+    api: str | None = None
+    sent: Literal["always", "changed", "custom"] = "changed"
+    stored: Literal["always", "given", "custom"] = "given"
+    replaces: str | None = None
+    positive_flag: tuple[str, str] | None = None  # (flag, help)
+
+    @property
+    def bare(self) -> bool:
+        """A store_true/store_false flag: its presence carries the value."""
+        return "action" in self.parser
+
+
+def _option(
+    flag: str,
+    *,
+    api: str | None = None,
+    sent: Literal["always", "changed", "custom"] = "changed",
+    stored: Literal["always", "given", "custom"] = "given",
+    replaces: str | None = None,
+    positive_flag: tuple[str, str] | None = None,
+    **parser: Any,
+) -> dict[str, RunOption]:
+    """``field(metadata=...)`` for one option; ``parser`` goes to ``add_argument``."""
+    return {"option": RunOption(flag, parser, api, sent, stored, replaces, positive_flag)}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -122,368 +160,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run genetic strategy discovery",
     )
     parser.add_argument("--run-id", type=int, required=True, help="Backtest run ID")
-    # 50 x 20 = the launch form's initial (4h) budget: P-2 needed it to recover
-    # planted Sharpe 4-5 edges on 4h (journal 2026-10-19, bead vibe-quant-clmmc.1).
-    parser.add_argument("--population-size", type=int, default=50)
-    parser.add_argument("--max-generations", type=int, default=20)
-    parser.add_argument("--mutation-rate", type=float, default=0.1)
-    parser.add_argument("--crossover-rate", type=float, default=0.8)
-    parser.add_argument("--elite-count", type=int, default=2)
-    parser.add_argument("--tournament-size", type=int, default=3)
-    parser.add_argument("--convergence-generations", type=int, default=10)
-    parser.add_argument(
-        "--max-workers", type=int, default=0, help="Parallel workers (0=auto, -1=sequential)"
-    )
-    parser.add_argument("--symbols", type=str, default="BTCUSDT")
-    parser.add_argument("--timeframe", type=str, default="4h")
-    parser.add_argument("--start-date", type=str, default="2024-01-01")
-    parser.add_argument("--end-date", type=str, default="2026-02-24")
-    parser.add_argument(
-        "--indicator-pool",
-        type=str,
-        default=None,
-        help=(
-            "Comma-separated indicator names to use (default: all). An MA name "
-            "(KAMA/VIDYA/FRAMA) enables that MA's price-vs-MA genes; an explicit "
-            "pool without MA names draws none."
-        ),
-    )
-    parser.add_argument(
-        "--direction",
-        type=str,
-        default=None,
-        help="Direction constraint: long, short, both, or omit for random",
-    )
-    parser.add_argument(
-        "--port",
-        type=str,
-        default=None,
-        help="Evolve a TradingView port's own parameters instead of a random chromosome: "
-        "a port folder or its port.yaml. Excludes --indicator-pool, --direction, --mock, "
-        "--evaluator fast, --num-seeds > 1 and the --bankroll-* grid.",
-    )
-    parser.add_argument(
-        "--eval-windows",
-        type=int,
-        default=3,
-        help="Split the train range into N sub-windows; fitness is the WORST "
-        "window (min Sharpe, min return, max drawdown, min PF; trades summed for "
-        "the min-trades gate) and every window needs >= max(1, min_trades // (2N)) "
-        "trades. Forces regime-robust strategies (default: 3; pass 1 for a "
-        "single window).",
-    )
-    parser.add_argument(
-        "--evaluator",
-        choices=["nt", "fast"],
-        default="nt",
-        help="GA fitness evaluator: 'nt' = NautilusTrader screening (default); 'fast' = "
-        "the fast tier (1m single-symbol replay, exact vs NT screening; other genomes "
-        "run on NT), with the top-K re-run on NT before every gate.",
-    )
-    parser.add_argument(
-        "--gate-pool",
-        choices=["top_k", "all"],
-        default="all",
-        help="Which genomes the champion gates see: 'all' = every genome that passes the "
-        "train gate, the gate survivors then capped at top-K by DSR statistic (each "
-        "left-out survivor and every rejection counted in notes.rejection_counts) "
-        "(default); 'top_k' = only the top-K best-by-fitness diverse genomes.",
-    )
-    parser.add_argument(
-        "--fitness",
-        choices=["v1", "v2"],
-        default="v1",
-        help="GA fitness mode: 'v1' = the weighted Sharpe/drawdown/PF/return score (default); "
-        "'v2' = the shrunk mark-to-market t-stat plus a parameter-plateau step (notes.fitness "
-        "and notes.plateau; neighbours count as DSR trials). Needs --evaluator nt; excludes "
-        "--null-gate, --port and --mock.",
-    )
-    parser.add_argument(
-        "--exit-genes",
-        dest="exit_gene_space",
-        choices=["fixed", "extended"],
-        default="fixed",
-        help="Exit gene space: 'fixed' = a fixed-% stop and target per genome (default); "
-        "'extended' = the GA also draws ATR/trailing/safety stops, ATR/risk-reward targets "
-        "and a time exit (notes.exit_gene_space). Needs --sizing-mode atr, and --leverage 1 "
-        "(or a --liquidation-mode / bankroll grid); excludes --port.",
-    )
-    parser.add_argument(
-        "--null-gate",
-        action="store_true",
-        default=False,
-        help="Opt-in timing-null gate: a champion's as-traded return must beat 95%% of random "
-        "re-timings of its own trades (notes.timing_null_gate). Needs real NT backtests, one "
-        "symbol or --symbol-agg worst, --liquidation-mode off and no --bankroll-* grid.",
-    )
-    parser.add_argument(
-        "--symbol-agg",
-        choices=["portfolio", "worst", "pooled"],
-        default="portfolio",
-        help="Multi-symbol scoring: 'portfolio' = one shared-account backtest "
-        "over all symbols (default); 'worst' = each symbol backtested alone and "
-        "the genome scored by its worst symbol (min Sharpe/return/PF, max DD, "
-        "MIN trades per symbol) so no single symbol can carry the rest; 'pooled' = "
-        "each symbol on its own account, scored as ONE hypothesis on the equal-weight "
-        "pool of their daily mark-to-market returns (needs 2+ symbols and --evaluator nt; "
-        "champions need (3N+4)//5 profitable coins).",
-    )
-    parser.add_argument(
-        "--train-test-split",
-        type=float,
-        default=DEFAULT_TRAIN_TEST_SPLIT,
-        help="TRAIN fraction of the date range (default: 0.8 = last 20%% is a "
-        "holdout used once as the final pass/fail gate; 0 disables the holdout).",
-    )
-    parser.add_argument(
-        "--cross-window-months",
-        type=str,
-        default=None,
-        help="Comma-separated month offsets for cross-window validation (e.g. '1,2'). "
-        "Re-runs top strategies on sub-windows of the TRAIN range starting N months "
-        "later; every shifted window must pass (the in-sample window never counts).",
-    )
-    _add_removed_sharpe_flag(parser, "--holdout-min-sharpe")
-    parser.add_argument(
-        "--holdout-min-sharpe-365",
-        type=_finite_float,
-        default=None,
-        help="Holdout gate: holdout Sharpe (annualised with 365 days, as shown on screen) "
-        "must exceed this (default: 0.0).",
-    )
-    parser.add_argument(
-        "--holdout-min-trades",
-        type=int,
-        default=None,
-        help="Holdout gate trade floor (default: half the train-gate trade rate, "
-        "max(1, min_trades * holdout_days / (2 * train_days))).",
-    )
-    _add_removed_sharpe_flag(parser, "--cross-window-min-sharpe")
-    parser.add_argument(
-        "--cross-window-min-sharpe-365",
-        type=_finite_float,
-        default=None,
-        help="Min Sharpe (annualised with 365 days, as shown on screen) on each shifted "
-        "window to count as a pass (default: 0.60 on screen = 0.5 stored).",
-    )
-    parser.add_argument(
-        "--seed-from-run",
-        type=int,
-        default=None,
-        help="Seed initial population with top chromosomes from a prior discovery run ID",
-    )
-    parser.add_argument(
-        "--wfa-oos-step-days",
-        type=int,
-        default=0,
-        help="Rolling-window stability check step in days (0=disabled). Tiles the "
-        "TRAIN range (never the holdout) with N-day windows.",
-    )
-    parser.add_argument(
-        "--wfa-min-consistency",
-        type=float,
-        default=0.75,
-        help="Min fraction of profitable rolling windows (default: 0.75 = 3/4)",
-    )
-    parser.add_argument(
-        "--num-seeds",
-        type=int,
-        default=1,
-        help="Number of random seeds to run. >1 enables multi-seed ensemble: "
-        "runs GA N times, ranks by median Sharpe (default: 1)",
-    )
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=None,
-        help="RNG seed for reproducible GA runs. Default: random (recorded in "
-        "notes). With --num-seeds >1 it is the base: seed i = base + i*7919.",
-    )
-    parser.add_argument(
-        "--bootstrap-min-sharpe",
-        type=float,
-        default=None,
-        help="Bootstrap CI lower bound threshold. Candidates whose bootstrap "
-        "CI lower bound falls below this t-stat (mean/std*sqrt(n), not an "
-        "annualized Sharpe) are rejected. Timeframe-aware "
-        "default: 0.5 for 1m (wider CIs on high-freq noise), 0.0 for 4h/1d "
-        "(low trade counts make the lower bound structurally < 1.0), "
-        "1.0 otherwise.",
-    )
-    parser.add_argument(
-        "--bootstrap-ci-level",
-        type=float,
-        default=0.95,
-        help="Confidence level for bootstrap t-stat CI (default: 0.95).",
-    )
-    parser.add_argument(
-        "--no-bootstrap-ci",
-        dest="require_bootstrap_ci",
-        action="store_false",
-        default=True,
-        help="Disable the bootstrap t-stat CI hard guardrail.",
-    )
-    parser.add_argument(
-        "--no-dsr",
-        dest="require_dsr",
-        action="store_false",
-        default=True,
-        help="Disable the Deflated Sharpe Ratio soft guardrail.",
-    )
-    parser.add_argument(
-        "--dsr-rule",
-        choices=["emax", "q95"],
-        default="q95",
-        help="DSR critical value: q95 (default, quantile-matched Monte-Carlo "
-        "spread; design-dsr-q95) or emax (legacy E[maxZ] + 1.6449, reproduces "
-        "earlier runs).",
-    )
-    parser.add_argument(
-        "--no-buy-hold-gate",
-        dest="require_buy_hold",
-        action="store_false",
-        default=True,
-        help="Disable the fail-closed buy-and-hold champion gate.",
-    )
-    parser.add_argument(
-        "--fee-tier",
-        type=str,
-        default=DEFAULT_TIER,
-        help="Binance USDT-M VIP fee tier for every screening backtest of this "
-        "run (default: VIP0).",
-    )
-    parser.add_argument(
-        "--bnb-discount",
-        dest="bnb_discount",
-        action="store_true",
-        default=DEFAULT_BNB_DISCOUNT,
-        help="Charge the BNB-discounted fee rate (the default). Accepted as the "
-        "historic positive spelling; an enabled discount is not stored.",
-    )
-    parser.add_argument(
-        "--no-bnb-discount",
-        dest="bnb_discount",
-        action="store_false",
-        default=argparse.SUPPRESS,
-        help="Charge the full tier rate instead of the default BNB-discounted "
-        "rate (x0.9: VIP0 maker 0.00018 / taker 0.00045).",
-    )
-    parser.add_argument(
-        "--liquidation-mode",
-        choices=list(LIQUIDATION_MODES),
-        default="off",
-        help="Liquidation mode for every screening backtest of this run "
-        "(off, isolated or cross; default: off). On, the venue runs at "
-        "--leverage and the liquidation counts are reported "
-        "(report-only: no score term, no gate).",
-    )
-    parser.add_argument(
-        "--leverage",
-        type=float,
-        default=None,
-        help=f"Venue leverage for every screening backtest of this run, in every "
-        f"mode (a whole number in [1, 125]; default: {DEFAULT_LEVERAGE}). It "
-        f"changes results only while liquidation is on.",
-    )
-    parser.add_argument(
-        "--liquidation-leverage",
-        type=float,
-        default=None,
-        help="Deprecated alias for --leverage (given both, they must agree).",
-    )
-    parser.add_argument(
-        "--max-position-pct",
-        type=float,
-        default=None,
-        help="Exposure cap for every screening backtest of this run, in equity "
-        "fractions (a number in (0, 125]; default: 0.5). Only a non-default "
-        "value is recorded in notes.sizing (the API launch also stores it in the "
-        "run parameters).",
-    )
-    parser.add_argument(
-        "--risk-per-trade",
-        type=float,
-        default=None,
-        help="Risk budget per trade for every screening backtest of this run, in "
-        "equity fractions (more than 0 and at most 0.5; default: 0.02). Only a "
-        "non-default value is recorded in notes.sizing (the API launch also stores "
-        "it in the run parameters).",
-    )
-    parser.add_argument(
-        "--max-margin-pct",
-        type=float,
-        default=None,
-        help="Margin limit for every screening backtest of this run: the margin in "
-        "use across open positions plus pending entries may not exceed this "
-        "fraction of equity (a number in (0, 1]; absent = OFF). Only a set value "
-        "is recorded in notes.sizing (the API launch also stores it in the run "
-        "parameters).",
-    )
-    parser.add_argument(
-        "--sizing-mode",
-        choices=("risk", "atr"),
-        default=None,
-        help="Stop distance the risk budget divides by: risk (default) = the strategy's "
-        "stop-loss distance; atr = ATR(--sizing-atr-period) x --sizing-atr-multiplier on "
-        "the strategy timeframe, so positions shrink when volatility rises (the "
-        "--max-position-pct cap still applies). atr is recorded in notes.sizing.",
-    )
-    parser.add_argument(
-        "--sizing-atr-period",
-        type=int,
-        default=None,
-        help="ATR period for --sizing-mode atr (a whole number in [2, 10000]; default 14).",
-    )
-    parser.add_argument(
-        "--sizing-atr-multiplier",
-        type=float,
-        default=None,
-        help="ATR multiple used as the sizing stop distance for --sizing-mode atr "
-        "(a number in (0, 20]; default 2).",
-    )
-    parser.add_argument(
-        "--bankroll-modes",
-        type=str,
-        default=None,
-        help="Bankroll grid (give all three --bankroll-* flags): comma-separated margin modes, "
-        "isolated and/or cross. Discovery then searches every mode x leverage x cushion cell "
-        "(at most 12) and each champion records its cell. Excludes --liquidation-mode, "
-        "--leverage and --max-margin-pct.",
-    )
-    parser.add_argument(
-        "--bankroll-leverages",
-        type=str,
-        default=None,
-        help="Bankroll grid: comma-separated leverages, whole numbers from 1 to 125.",
-    )
-    parser.add_argument(
-        "--bankroll-max-margin-pcts",
-        type=str,
-        default=None,
-        help="Bankroll grid: comma-separated margin limits (numbers in (0, 1]).",
-    )
-    parser.add_argument(
-        "--immigrant-fraction",
-        type=float,
-        default=0.15,
-        help=(
-            "Fraction of population replaced when Shannon entropy drops below "
-            "--entropy-threshold. 0 disables random-immigrant injection."
-        ),
-    )
-    parser.add_argument(
-        "--entropy-threshold",
-        type=float,
-        default=0.4,
-        help="Population entropy below this triggers random-immigrant injection.",
-    )
-    parser.add_argument(
-        "--no-crowding",
-        dest="use_crowding",
-        action="store_false",
-        default=True,
-        help="Disable deterministic crowding selection (falls back to classic tournament).",
-    )
+    for dest, option in OPTIONS.items():
+        if option.replaces is not None:
+            parser.add_argument(
+                option.replaces, nargs="?", action=_RemovedSharpeFlag, default=argparse.SUPPRESS,
+                help=argparse.SUPPRESS,
+            )  # fmt: skip
+        if option.positive_flag is not None:
+            flag, text = option.positive_flag
+            parser.add_argument(flag, dest=dest, action="store_true", default=True, help=text)
+        parser.add_argument(option.flag, dest=dest, **option.parser)
     parser.add_argument("--db", type=str, default=None, help="Database path")
     parser.add_argument(
         "--mock",
@@ -496,138 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 _UNSET = object()
 
-# One spec field per build_parser() dest EXCEPT run_id, db and mock (process
-# settings the CLI keeps), named exactly as the dest.
-_SPEC_DESTS: tuple[str, ...] = (
-    "population_size",
-    "max_generations",
-    "mutation_rate",
-    "crossover_rate",
-    "elite_count",
-    "tournament_size",
-    "convergence_generations",
-    "max_workers",
-    "symbols",
-    "timeframe",
-    "start_date",
-    "end_date",
-    "indicator_pool",
-    "direction",
-    "port",
-    "eval_windows",
-    "evaluator",
-    "gate_pool",
-    "fitness",
-    "exit_gene_space",
-    "null_gate",
-    "symbol_agg",
-    "train_test_split",
-    "cross_window_months",
-    "holdout_min_sharpe_365",
-    "holdout_min_trades",
-    "cross_window_min_sharpe_365",
-    "seed_from_run",
-    "wfa_oos_step_days",
-    "wfa_min_consistency",
-    "num_seeds",
-    "seed",
-    "bootstrap_min_sharpe",
-    "bootstrap_ci_level",
-    "require_bootstrap_ci",
-    "require_dsr",
-    "dsr_rule",
-    "require_buy_hold",
-    "fee_tier",
-    "bnb_discount",
-    "liquidation_mode",
-    "leverage",
-    "liquidation_leverage",
+# The sizing options: passed on and stored by ``SizingSettings``' own rule.
+_SIZING_DESTS = (
     "max_position_pct",
     "risk_per_trade",
     "max_margin_pct",
     "sizing_mode",
     "sizing_atr_period",
     "sizing_atr_multiplier",
-    "bankroll_modes",
-    "bankroll_leverages",
-    "bankroll_max_margin_pcts",
-    "immigrant_fraction",
-    "entropy_threshold",
-    "use_crowding",
-)
-
-# Canonical argv order (design 2.2.1): the router's order first, then the
-# CLI-only flags in parser order. ``cross_window_months`` and any value starting
-# with "-" (a negative month "-1,2", a small negative float "-1e-05") go in the
-# "--flag=value" form: argparse would otherwise read a leading "-" as an option.
-_ARGV_FIELDS: tuple[tuple[str, str], ...] = (
-    ("population_size", "--population-size"),
-    ("max_generations", "--max-generations"),
-    ("mutation_rate", "--mutation-rate"),
-    ("crossover_rate", "--crossover-rate"),
-    ("elite_count", "--elite-count"),
-    ("tournament_size", "--tournament-size"),
-    ("convergence_generations", "--convergence-generations"),
-    ("max_workers", "--max-workers"),
-    ("symbols", "--symbols"),
-    ("timeframe", "--timeframe"),
-    ("start_date", "--start-date"),
-    ("end_date", "--end-date"),
-    ("indicator_pool", "--indicator-pool"),
-    ("direction", "--direction"),
-    ("port", "--port"),
-    ("eval_windows", "--eval-windows"),
-    ("symbol_agg", "--symbol-agg"),
-    ("train_test_split", "--train-test-split"),
-    ("cross_window_months", "--cross-window-months"),
-    ("cross_window_min_sharpe_365", "--cross-window-min-sharpe-365"),
-    ("num_seeds", "--num-seeds"),
-    ("wfa_oos_step_days", "--wfa-oos-step-days"),
-    ("wfa_min_consistency", "--wfa-min-consistency"),
-    ("immigrant_fraction", "--immigrant-fraction"),
-    ("entropy_threshold", "--entropy-threshold"),
-    ("use_crowding", "--no-crowding"),
-    ("seed_from_run", "--seed-from-run"),
-    ("seed", "--seed"),
-    ("require_bootstrap_ci", "--no-bootstrap-ci"),
-    ("bootstrap_min_sharpe", "--bootstrap-min-sharpe"),
-    ("bnb_discount", "--no-bnb-discount"),
-    ("evaluator", "--evaluator"),
-    ("gate_pool", "--gate-pool"),
-    ("fitness", "--fitness"),
-    ("exit_gene_space", "--exit-genes"),
-    ("null_gate", "--null-gate"),
-    ("liquidation_mode", "--liquidation-mode"),
-    ("leverage", "--leverage"),
-    ("max_position_pct", "--max-position-pct"),
-    ("risk_per_trade", "--risk-per-trade"),
-    ("max_margin_pct", "--max-margin-pct"),
-    ("sizing_mode", "--sizing-mode"),
-    ("sizing_atr_period", "--sizing-atr-period"),
-    ("sizing_atr_multiplier", "--sizing-atr-multiplier"),
-    ("bankroll_modes", "--bankroll-modes"),
-    ("bankroll_leverages", "--bankroll-leverages"),
-    ("bankroll_max_margin_pcts", "--bankroll-max-margin-pcts"),
-    ("holdout_min_sharpe_365", "--holdout-min-sharpe-365"),
-    ("holdout_min_trades", "--holdout-min-trades"),
-    ("bootstrap_ci_level", "--bootstrap-ci-level"),
-    ("require_dsr", "--no-dsr"),
-    ("dsr_rule", "--dsr-rule"),
-    ("require_buy_hold", "--no-buy-hold-gate"),
-    ("fee_tier", "--fee-tier"),
-    ("liquidation_leverage", "--liquidation-leverage"),
-)
-
-# store_true/store_false dests: the bare flag carries the value.
-_BARE_FLAGS: frozenset[str] = frozenset(
-    {
-        "use_crowding",
-        "require_bootstrap_ci",
-        "bnb_discount",
-        "require_dsr",
-        "require_buy_hold",
-        "null_gate",
-    }
 )
 
 
@@ -638,69 +200,582 @@ def _csv_items(text: str) -> list[str]:
 
 @dataclass(frozen=True)
 class DiscoveryRunSpec:
-    """One discovery run as parsed from CLI argv.
+    """One discovery run as parsed from CLI argv, and the one place its options are declared.
 
-    Every field is one ``build_parser()`` dest, typed as argparse produces it,
-    with no default: the parser owns the defaults. ``given`` records which
-    dests appeared on the argv, so ``to_argv`` re-emits exactly those in
-    canonical order.
+    Every field but ``given`` is one CLI option, typed as argparse produces it, with its
+    ``RunOption`` as metadata: the parser, the argv, the API request adapter, the stored
+    parameters and ``to_config`` all read it from there. Fields are in ``--help`` and argv
+    order. To add an option: declare it here, add the same-named ``DiscoveryConfig`` field
+    if the pipeline reads it (``to_config`` passes it on) and the ``DiscoveryLaunchRequest``
+    field if the API takes it. ``run_id``, ``db`` and ``mock`` are process settings the CLI
+    keeps. ``given`` records which options appeared on the argv, so ``to_argv`` re-emits
+    exactly those.
     """
 
-    population_size: int
-    max_generations: int
-    mutation_rate: float
-    crossover_rate: float
-    elite_count: int
-    tournament_size: int
-    convergence_generations: int
-    max_workers: int
-    symbols: str
-    timeframe: str
-    start_date: str
-    end_date: str
-    indicator_pool: str | None
-    direction: str | None
-    port: str | None
-    eval_windows: int
-    evaluator: str
-    gate_pool: str
-    fitness: str
-    exit_gene_space: str
-    null_gate: bool
-    symbol_agg: str
-    train_test_split: float
-    cross_window_months: str | None
-    holdout_min_sharpe_365: float | None
-    holdout_min_trades: int | None
-    cross_window_min_sharpe_365: float | None
-    seed_from_run: int | None
-    wfa_oos_step_days: int
-    wfa_min_consistency: float
-    num_seeds: int
-    seed: int | None
-    bootstrap_min_sharpe: float | None
-    bootstrap_ci_level: float
-    require_bootstrap_ci: bool
-    require_dsr: bool
-    dsr_rule: str
-    require_buy_hold: bool
-    fee_tier: str
-    bnb_discount: bool
-    liquidation_mode: str
-    leverage: float | None
-    liquidation_leverage: float | None
-    max_position_pct: float | None
-    risk_per_trade: float | None
-    max_margin_pct: float | None
-    sizing_mode: str | None
-    sizing_atr_period: int | None
-    sizing_atr_multiplier: float | None
-    bankroll_modes: str | None
-    bankroll_leverages: str | None
-    bankroll_max_margin_pcts: str | None
-    immigrant_fraction: float
-    entropy_threshold: float
-    use_crowding: bool
+    # 50 x 20 = the launch form's initial (4h) budget: P-2 needed it to recover
+    # planted Sharpe 4-5 edges on 4h (journal 2026-10-19, bead vibe-quant-clmmc.1).
+    population_size: int = field(
+        metadata=_option("--population-size", api="population", sent="always", type=int, default=50)
+    )
+    max_generations: int = field(
+        metadata=_option(
+            "--max-generations", api="generations", sent="always", type=int, default=20
+        )
+    )
+    mutation_rate: float = field(
+        metadata=_option(
+            "--mutation-rate", api="mutation_rate", sent="always", type=float, default=0.1
+        )
+    )
+    crossover_rate: float = field(
+        metadata=_option(
+            "--crossover-rate", api="crossover_rate", sent="always", type=float, default=0.8
+        )
+    )
+    elite_count: int = field(
+        metadata=_option("--elite-count", api="elite_count", sent="always", type=int, default=2)
+    )
+    tournament_size: int = field(
+        metadata=_option(
+            "--tournament-size", api="tournament_size", sent="always", type=int, default=3
+        )
+    )
+    convergence_generations: int = field(
+        metadata=_option(
+            "--convergence-generations",
+            api="convergence_generations",
+            sent="always",
+            type=int,
+            default=10,
+        )
+    )
+    max_workers: int = field(
+        metadata=_option(
+            "--max-workers",
+            api="max_workers",
+            sent="always",
+            type=int,
+            default=0,
+            help="Parallel workers (0=auto, -1=sequential)",
+        )
+    )
+    symbols: str = field(
+        metadata=_option(
+            "--symbols", api="symbols", sent="custom", stored="custom", type=str, default="BTCUSDT"
+        )
+    )
+    timeframe: str = field(
+        metadata=_option(
+            "--timeframe", api="timeframes", sent="custom", stored="custom", type=str, default="4h"
+        )
+    )
+    start_date: str = field(
+        metadata=_option(
+            "--start-date",
+            api="start_date",
+            sent="custom",
+            stored="custom",
+            type=str,
+            default="2024-01-01",
+        )
+    )
+    end_date: str = field(
+        metadata=_option(
+            "--end-date",
+            api="end_date",
+            sent="custom",
+            stored="custom",
+            type=str,
+            default="2026-02-24",
+        )
+    )
+    indicator_pool: str | None = field(
+        metadata=_option(
+            "--indicator-pool",
+            api="indicator_pool",
+            sent="custom",
+            stored="custom",
+            type=str,
+            default=None,
+            help="Comma-separated indicator names to use (default: all). An MA name "
+            "(KAMA/VIDYA/FRAMA) enables that MA's price-vs-MA genes; an explicit "
+            "pool without MA names draws none.",
+        )
+    )
+    direction: str | None = field(
+        metadata=_option(
+            "--direction",
+            api="direction",
+            type=str,
+            default=None,
+            help="Direction constraint: long, short, both, or omit for random",
+        )
+    )
+    port: str | None = field(
+        metadata=_option(
+            "--port",
+            type=str,
+            default=None,
+            help="Evolve a TradingView port's own parameters instead of a random chromosome: "
+            "a port folder or its port.yaml. Excludes --indicator-pool, --direction, --mock, "
+            "--evaluator fast, --num-seeds > 1 and the --bankroll-* grid.",
+        )
+    )
+    eval_windows: int = field(
+        metadata=_option(
+            "--eval-windows",
+            api="eval_windows",
+            sent="custom",
+            type=int,
+            default=3,
+            help="Split the train range into N sub-windows; fitness is the WORST "
+            "window (min Sharpe, min return, max drawdown, min PF; trades summed for "
+            "the min-trades gate) and every window needs >= max(1, min_trades // (2N)) "
+            "trades. Forces regime-robust strategies (default: 3; pass 1 for a "
+            "single window).",
+        )
+    )
+    evaluator: str = field(
+        metadata=_option(
+            "--evaluator",
+            api="evaluator",
+            choices=["nt", "fast"],
+            default="nt",
+            help="GA fitness evaluator: 'nt' = NautilusTrader screening (default); 'fast' = "
+            "the fast tier (1m single-symbol replay, exact vs NT screening; other genomes "
+            "run on NT), with the top-K re-run on NT before every gate.",
+        )
+    )
+    # Always stored: a row without the key ran before the default flipped, as top_k.
+    gate_pool: str = field(
+        metadata=_option(
+            "--gate-pool",
+            api="gate_pool",
+            stored="always",
+            choices=["top_k", "all"],
+            default="all",
+            help="Which genomes the champion gates see: 'all' = every genome that passes the "
+            "train gate, the gate survivors then capped at top-K by DSR statistic (each "
+            "left-out survivor and every rejection counted in notes.rejection_counts) "
+            "(default); 'top_k' = only the top-K best-by-fitness diverse genomes.",
+        )
+    )
+    fitness: str = field(
+        metadata=_option(
+            "--fitness",
+            api="fitness",
+            choices=["v1", "v2"],
+            default="v1",
+            help="GA fitness mode: 'v1' = the weighted Sharpe/drawdown/PF/return score (default); "
+            "'v2' = the shrunk mark-to-market t-stat plus a parameter-plateau step (notes.fitness "
+            "and notes.plateau; neighbours count as DSR trials). Needs --evaluator nt; excludes "
+            "--null-gate, --port and --mock.",
+        )
+    )
+    exit_gene_space: str = field(
+        metadata=_option(
+            "--exit-genes",
+            api="exit_gene_space",
+            choices=["fixed", "extended"],
+            default="fixed",
+            help="Exit gene space: 'fixed' = a fixed-%% stop and target per genome (default); "
+            "'extended' = the GA also draws ATR/trailing/safety stops, ATR/risk-reward targets "
+            "and a time exit (notes.exit_gene_space). Needs --sizing-mode atr, and --leverage 1 "
+            "(or a --liquidation-mode / bankroll grid); excludes --port.",
+        )
+    )
+    null_gate: bool = field(
+        metadata=_option(
+            "--null-gate",
+            api="null_gate",
+            action="store_true",
+            default=False,
+            help="Opt-in timing-null gate: a champion's as-traded return must beat 95%% of random "
+            "re-timings of its own trades (notes.timing_null_gate). Needs real NT backtests, one "
+            "symbol or --symbol-agg worst, --liquidation-mode off and no --bankroll-* grid.",
+        )
+    )
+    symbol_agg: str = field(
+        metadata=_option(
+            "--symbol-agg",
+            api="symbol_agg",
+            stored="always",
+            choices=["portfolio", "worst", "pooled"],
+            default="portfolio",
+            help="Multi-symbol scoring: 'portfolio' = one shared-account backtest "
+            "over all symbols (default); 'worst' = each symbol backtested alone and "
+            "the genome scored by its worst symbol (min Sharpe/return/PF, max DD, "
+            "MIN trades per symbol) so no single symbol can carry the rest; 'pooled' = "
+            "each symbol on its own account, scored as ONE hypothesis on the equal-weight "
+            "pool of their daily mark-to-market returns (needs 2+ symbols and --evaluator nt; "
+            "champions need (3N+4)//5 profitable coins).",
+        )
+    )
+    # Always sent: an explicit 0 must reach the CLI to turn its default holdout off.
+    train_test_split: float = field(
+        metadata=_option(
+            "--train-test-split",
+            api="train_test_split",
+            sent="always",
+            type=float,
+            default=DEFAULT_TRAIN_TEST_SPLIT,
+            help="TRAIN fraction of the date range (default: 0.8 = last 20%% is a "
+            "holdout used once as the final pass/fail gate; 0 disables the holdout).",
+        )
+    )
+    cross_window_months: str | None = field(
+        metadata=_option(
+            "--cross-window-months",
+            api="cross_window_months",
+            sent="custom",
+            stored="custom",
+            type=str,
+            default=None,
+            help="Comma-separated month offsets for cross-window validation (e.g. '1,2'). "
+            "Re-runs top strategies on sub-windows of the TRAIN range starting N months "
+            "later; every shifted window must pass (the in-sample window never counts).",
+        )
+    )
+    holdout_min_sharpe_365: float | None = field(
+        metadata=_option(
+            "--holdout-min-sharpe-365",
+            replaces="--holdout-min-sharpe",
+            type=_finite_float,
+            default=None,
+            help="Holdout gate: holdout Sharpe (annualised with 365 days, as shown on screen) "
+            "must exceed this (default: 0.0).",
+        )
+    )
+    holdout_min_trades: int | None = field(
+        metadata=_option(
+            "--holdout-min-trades",
+            type=int,
+            default=None,
+            help="Holdout gate trade floor (default: half the train-gate trade rate, "
+            "max(1, min_trades * holdout_days / (2 * train_days))).",
+        )
+    )
+    cross_window_min_sharpe_365: float | None = field(
+        metadata=_option(
+            "--cross-window-min-sharpe-365",
+            api="cross_window_min_sharpe_365",
+            sent="custom",
+            stored="custom",
+            replaces="--cross-window-min-sharpe",
+            type=_finite_float,
+            default=None,
+            help="Min Sharpe (annualised with 365 days, as shown on screen) on each shifted "
+            "window to count as a pass (default: 0.60 on screen = 0.5 stored).",
+        )
+    )
+    seed_from_run: int | None = field(
+        metadata=_option(
+            "--seed-from-run",
+            api="seed_run_id",
+            type=int,
+            default=None,
+            help="Seed initial population with top chromosomes from a prior discovery run ID",
+        )
+    )
+    wfa_oos_step_days: int = field(
+        metadata=_option(
+            "--wfa-oos-step-days",
+            api="wfa_oos_step_days",
+            sent="custom",
+            type=int,
+            default=0,
+            help="Rolling-window stability check step in days (0=disabled). Tiles the "
+            "TRAIN range (never the holdout) with N-day windows.",
+        )
+    )
+    wfa_min_consistency: float = field(
+        metadata=_option(
+            "--wfa-min-consistency",
+            api="wfa_min_consistency",
+            sent="custom",
+            type=float,
+            default=0.75,
+            help="Min fraction of profitable rolling windows (default: 0.75 = 3/4)",
+        )
+    )
+    num_seeds: int = field(
+        metadata=_option(
+            "--num-seeds",
+            api="num_seeds",
+            type=int,
+            default=1,
+            help="Number of random seeds to run. >1 enables multi-seed ensemble: "
+            "runs GA N times, ranks by median Sharpe (default: 1)",
+        )
+    )
+    seed: int | None = field(
+        metadata=_option(
+            "--seed",
+            api="seed",
+            stored="custom",
+            type=int,
+            default=None,
+            help="RNG seed for reproducible GA runs. Default: random (recorded in "
+            "notes). With --num-seeds >1 it is the base: seed i = base + i*7919.",
+        )
+    )
+    bootstrap_min_sharpe: float | None = field(
+        metadata=_option(
+            "--bootstrap-min-sharpe",
+            api="bootstrap_min_sharpe",
+            type=float,
+            default=None,
+            help="Bootstrap CI lower bound threshold. Candidates whose bootstrap "
+            "CI lower bound falls below this t-stat (mean/std*sqrt(n), not an "
+            "annualized Sharpe) are rejected. Timeframe-aware "
+            "default: 0.5 for 1m (wider CIs on high-freq noise), 0.0 for 4h/1d "
+            "(low trade counts make the lower bound structurally < 1.0), "
+            "1.0 otherwise.",
+        )
+    )
+    bootstrap_ci_level: float = field(
+        metadata=_option(
+            "--bootstrap-ci-level",
+            type=float,
+            default=0.95,
+            help="Confidence level for bootstrap t-stat CI (default: 0.95).",
+        )
+    )
+    require_bootstrap_ci: bool = field(
+        metadata=_option(
+            "--no-bootstrap-ci",
+            api="no_bootstrap_ci",
+            sent="custom",
+            stored="custom",
+            action="store_false",
+            default=True,
+            help="Disable the bootstrap t-stat CI hard guardrail.",
+        )
+    )
+    require_dsr: bool = field(
+        metadata=_option(
+            "--no-dsr",
+            action="store_false",
+            default=True,
+            help="Disable the Deflated Sharpe Ratio soft guardrail.",
+        )
+    )
+    dsr_rule: str = field(
+        metadata=_option(
+            "--dsr-rule",
+            choices=["emax", "q95"],
+            default="q95",
+            help="DSR critical value: q95 (default, quantile-matched Monte-Carlo "
+            "spread; design-dsr-q95) or emax (legacy E[maxZ] + 1.6449, reproduces "
+            "earlier runs).",
+        )
+    )
+    require_buy_hold: bool = field(
+        metadata=_option(
+            "--no-buy-hold-gate",
+            action="store_false",
+            default=True,
+            help="Disable the fail-closed buy-and-hold champion gate.",
+        )
+    )
+    fee_tier: str = field(
+        metadata=_option(
+            "--fee-tier",
+            api="fee_tier",
+            type=str,
+            default=DEFAULT_TIER,
+            help="Binance USDT-M VIP fee tier for every screening backtest of this "
+            "run (default: VIP0).",
+        )
+    )
+    bnb_discount: bool = field(
+        metadata=_option(
+            "--no-bnb-discount",
+            api="bnb_discount",
+            positive_flag=(
+                "--bnb-discount",
+                "Charge the BNB-discounted fee rate (the default). Accepted as the "
+                "historic positive spelling; an enabled discount is not stored.",
+            ),
+            action="store_false",
+            default=DEFAULT_BNB_DISCOUNT,
+            help="Charge the full tier rate instead of the default BNB-discounted "
+            "rate (x0.9: VIP0 maker 0.00018 / taker 0.00045).",
+        )
+    )
+    liquidation_mode: str = field(
+        metadata=_option(
+            "--liquidation-mode",
+            api="liquidation_mode",
+            sent="custom",
+            stored="custom",
+            choices=list(LIQUIDATION_MODES),
+            default="off",
+            help="Liquidation mode for every screening backtest of this run "
+            "(off, isolated or cross; default: off). On, the venue runs at "
+            "--leverage and the liquidation counts are reported "
+            "(report-only: no score term, no gate).",
+        )
+    )
+    leverage: float | None = field(
+        metadata=_option(
+            "--leverage",
+            api="leverage",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help=f"Venue leverage for every screening backtest of this run, in every "
+            f"mode (a whole number in [1, 125]; default: {DEFAULT_LEVERAGE}). It "
+            f"changes results only while liquidation is on.",
+        )
+    )
+    liquidation_leverage: float | None = field(
+        metadata=_option(
+            "--liquidation-leverage",
+            api="liquidation_leverage",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help="Deprecated alias for --leverage (given both, they must agree).",
+        )
+    )
+    max_position_pct: float | None = field(
+        metadata=_option(
+            "--max-position-pct",
+            api="max_position_pct",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help="Exposure cap for every screening backtest of this run, in equity "
+            "fractions (a number in (0, 125]; default: 0.5). Only a non-default "
+            "value is recorded in notes.sizing (the API launch also stores it in the "
+            "run parameters).",
+        )
+    )
+    risk_per_trade: float | None = field(
+        metadata=_option(
+            "--risk-per-trade",
+            api="risk_per_trade",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help="Risk budget per trade for every screening backtest of this run, in "
+            "equity fractions (more than 0 and at most 0.5; default: 0.02). Only a "
+            "non-default value is recorded in notes.sizing (the API launch also stores "
+            "it in the run parameters).",
+        )
+    )
+    max_margin_pct: float | None = field(
+        metadata=_option(
+            "--max-margin-pct",
+            api="max_margin_pct",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help="Margin limit for every screening backtest of this run: the margin in "
+            "use across open positions plus pending entries may not exceed this "
+            "fraction of equity (a number in (0, 1]; absent = OFF). Only a set value "
+            "is recorded in notes.sizing (the API launch also stores it in the run "
+            "parameters).",
+        )
+    )
+    sizing_mode: str | None = field(
+        metadata=_option(
+            "--sizing-mode",
+            api="sizing_mode",
+            sent="custom",
+            stored="custom",
+            choices=("risk", "atr"),
+            default=None,
+            help="Stop distance the risk budget divides by: risk (default) = the strategy's "
+            "stop-loss distance; atr = ATR(--sizing-atr-period) x --sizing-atr-multiplier on "
+            "the strategy timeframe, so positions shrink when volatility rises (the "
+            "--max-position-pct cap still applies). atr is recorded in notes.sizing.",
+        )
+    )
+    sizing_atr_period: int | None = field(
+        metadata=_option(
+            "--sizing-atr-period",
+            api="sizing_atr_period",
+            sent="custom",
+            stored="custom",
+            type=int,
+            default=None,
+            help="ATR period for --sizing-mode atr (a whole number in [2, 10000]; default 14).",
+        )
+    )
+    sizing_atr_multiplier: float | None = field(
+        metadata=_option(
+            "--sizing-atr-multiplier",
+            api="sizing_atr_multiplier",
+            sent="custom",
+            stored="custom",
+            type=float,
+            default=None,
+            help="ATR multiple used as the sizing stop distance for --sizing-mode atr "
+            "(a number in (0, 20]; default 2).",
+        )
+    )
+    bankroll_modes: str | None = field(
+        metadata=_option(
+            "--bankroll-modes",
+            type=str,
+            default=None,
+            help="Bankroll grid (give all three --bankroll-* flags): comma-separated margin modes, "
+            "isolated and/or cross. Discovery then searches every mode x leverage x cushion cell "
+            "(at most 12) and each champion records its cell. Excludes --liquidation-mode, "
+            "--leverage and --max-margin-pct.",
+        )
+    )
+    bankroll_leverages: str | None = field(
+        metadata=_option(
+            "--bankroll-leverages",
+            type=str,
+            default=None,
+            help="Bankroll grid: comma-separated leverages, whole numbers from 1 to 125.",
+        )
+    )
+    bankroll_max_margin_pcts: str | None = field(
+        metadata=_option(
+            "--bankroll-max-margin-pcts",
+            type=str,
+            default=None,
+            help="Bankroll grid: comma-separated margin limits (numbers in (0, 1]).",
+        )
+    )
+    immigrant_fraction: float = field(
+        metadata=_option(
+            "--immigrant-fraction",
+            api="immigrant_fraction",
+            type=float,
+            default=0.15,
+            help="Fraction of population replaced when Shannon entropy drops below "
+            "--entropy-threshold. 0 disables random-immigrant injection.",
+        )
+    )
+    entropy_threshold: float = field(
+        metadata=_option(
+            "--entropy-threshold",
+            api="entropy_threshold",
+            type=float,
+            default=0.4,
+            help="Population entropy below this triggers random-immigrant injection.",
+        )
+    )
+    use_crowding: bool = field(
+        metadata=_option(
+            "--no-crowding",
+            api="crowding_enabled",
+            action="store_false",
+            default=True,
+            help="Disable deterministic crowding selection (falls back to classic tournament).",
+        )
+    )
     given: frozenset[str]
 
     @classmethod
@@ -708,7 +783,7 @@ class DiscoveryRunSpec:
         cls, args: argparse.Namespace, given: frozenset[str] = frozenset()
     ) -> DiscoveryRunSpec:
         """Read every spec dest from a parsed namespace."""
-        values: dict[str, Any] = {dest: getattr(args, dest) for dest in _SPEC_DESTS}
+        values: dict[str, Any] = {dest: getattr(args, dest) for dest in OPTIONS}
         return cls(**values, given=given)
 
     @classmethod
@@ -720,10 +795,10 @@ class DiscoveryRunSpec:
         the parser default. Bad argv keeps argparse's own SystemExit(2).
         """
         parser = build_parser()
-        namespace = argparse.Namespace(**dict.fromkeys(_SPEC_DESTS, _UNSET))
+        namespace = argparse.Namespace(**dict.fromkeys(OPTIONS, _UNSET))
         parsed = parser.parse_args(["--run-id", "0", *argv], namespace=namespace)
-        given = frozenset(dest for dest in _SPEC_DESTS if getattr(parsed, dest) is not _UNSET)
-        for dest in _SPEC_DESTS:
+        given = frozenset(dest for dest in OPTIONS if getattr(parsed, dest) is not _UNSET)
+        for dest in OPTIONS:
             if getattr(parsed, dest) is _UNSET:
                 setattr(parsed, dest, parser.get_default(dest))
         return cls.from_args(parsed, given)
@@ -734,81 +809,44 @@ class DiscoveryRunSpec:
     ) -> DiscoveryRunSpec:
         """The spec an API launch request runs (the router's adapter).
 
-        The API's rules (formerly the router's argv and params ladders) decide
-        which dests are ``given``; every other dest keeps the parser default.
+        Each option's ``sent`` rule decides whether it is ``given``; the ``custom`` ones
+        are handled below, and every other dest keeps the parser default.
         ``start_date`` / ``end_date`` are the dates the router resolved (it owns
         the "today" fallback). An empty indicator pool is forwarded as ``""``
         rather than refused here: the router owns that 422.
         """
         parser = build_parser()
-        values: dict[str, Any] = {dest: parser.get_default(dest) for dest in _SPEC_DESTS}
+        values: dict[str, Any] = {dest: parser.get_default(dest) for dest in OPTIONS}
         given: set[str] = set()
 
         def _give(dest: str, value: object) -> None:
             values[dest] = value
             given.add(dest)
 
-        settings = body.liquidation_settings()
-        _give("population_size", body.population)
-        _give("max_generations", body.generations)
-        _give("mutation_rate", body.mutation_rate)
-        _give("crossover_rate", body.crossover_rate)
-        _give("elite_count", body.elite_count)
-        _give("tournament_size", body.tournament_size)
-        _give("convergence_generations", body.convergence_generations)
-        _give("max_workers", body.max_workers)
+        for dest, option in OPTIONS.items():
+            if option.api is None or option.sent == "custom":
+                continue
+            value = getattr(body, option.api)
+            if option.sent == "always" or value != values[dest]:
+                _give(dest, value)
         _give("symbols", ",".join(body.symbols))
         _give("timeframe", body.timeframes[0] if body.timeframes else "4h")
         _give("start_date", start_date)
         _give("end_date", end_date)
         if body.indicator_pool is not None:
             _give("indicator_pool", ",".join(body.indicator_pool))
-        if body.direction is not None:
-            _give("direction", body.direction)
         if body.eval_windows >= 1:
             _give("eval_windows", body.eval_windows)
-        if body.symbol_agg != "portfolio":
-            _give("symbol_agg", body.symbol_agg)
-        # Always passed: the CLI default is a holdout (0.8), so an explicit 0 must
-        # reach the subprocess to disable it.
-        _give("train_test_split", body.train_test_split)
         if body.cross_window_months:
             _give("cross_window_months", ",".join(str(m) for m in body.cross_window_months))
             if body.cross_window_min_sharpe_365 is not None:
                 _give("cross_window_min_sharpe_365", body.cross_window_min_sharpe_365)
-        if body.num_seeds > 1:
-            _give("num_seeds", body.num_seeds)
         if body.wfa_oos_step_days > 0:
             _give("wfa_oos_step_days", body.wfa_oos_step_days)
             _give("wfa_min_consistency", body.wfa_min_consistency)
-        if body.immigrant_fraction != 0.15:
-            _give("immigrant_fraction", body.immigrant_fraction)
-        if body.entropy_threshold != 0.4:
-            _give("entropy_threshold", body.entropy_threshold)
-        if not body.crowding_enabled:
-            _give("use_crowding", False)
-        if body.seed_run_id is not None:
-            _give("seed_from_run", body.seed_run_id)
-        if body.seed is not None:
-            _give("seed", body.seed)
         if body.no_bootstrap_ci:
             _give("require_bootstrap_ci", False)
-        if body.bootstrap_min_sharpe is not None:
-            _give("bootstrap_min_sharpe", body.bootstrap_min_sharpe)
-        if not body.bnb_discount:
-            _give("bnb_discount", False)
-        if body.fee_tier != DEFAULT_TIER:
-            _give("fee_tier", body.fee_tier)
-        if body.evaluator != "nt":
-            _give("evaluator", body.evaluator)
-        if body.gate_pool == "top_k":  # "all" is the CLI default: a default launch omits it
-            _give("gate_pool", body.gate_pool)
-        if body.fitness != "v1":  # "v1" is the CLI default: only v2 is forwarded (and stored)
-            _give("fitness", body.fitness)
-        if body.exit_gene_space == "extended":  # "fixed" is the CLI default: omitted
-            _give("exit_gene_space", body.exit_gene_space)
-        if body.null_gate:
-            _give("null_gate", True)
+        settings = body.liquidation_settings()
         # Run-level leverage settings are forwarded only as needed (vibe-quant-6wq6w):
         # the mode when on, and --leverage only when it is not the default, so a
         # default launch keeps its argv identical to today (C6).
@@ -819,14 +857,7 @@ class DiscoveryRunSpec:
         # Run-level sizing is forwarded only when it is not the default, so a default
         # launch keeps its argv byte-identical to today (bead vibe-quant-2gyk1.2, S27).
         sizing_params = body.sizing_settings().to_params()
-        for dest in (
-            "max_position_pct",
-            "risk_per_trade",
-            "max_margin_pct",
-            "sizing_mode",
-            "sizing_atr_period",
-            "sizing_atr_multiplier",
-        ):
+        for dest in _SIZING_DESTS:
             if dest in sizing_params:
                 _give(dest, sizing_params[dest])
         # A bankroll grid is forwarded as the three flags, exactly as the request gave it
@@ -838,84 +869,51 @@ class DiscoveryRunSpec:
             _give("bankroll_max_margin_pcts", ",".join(str(x) for x in grid.max_margin_pcts))
         return cls(**values, given=frozenset(given))
 
+    def _carried(self, dest: str, option: RunOption) -> bool:
+        """Whether this launch passes the option on: given, and for a bare flag also not the
+        default (the historic ``--bnb-discount`` spelling means the default: noise, S2)."""
+        if dest not in self.given:
+            return False
+        return not (option.bare and getattr(self, dest) == option.parser["default"])
+
     def to_argv(self) -> list[str]:
         """The CLI argv for the ``given`` dests, in canonical order."""
         argv: list[str] = []
-        for dest, flag in _ARGV_FIELDS:
-            if dest not in self.given:
+        for dest, option in OPTIONS.items():
+            if not self._carried(dest, option):
                 continue
-            # Only the opt-out is a flag: the historic positive spelling means the
-            # default, so re-emitting it would be noise (S2).
-            if dest == "bnb_discount" and self.bnb_discount:
+            flag = option.flag
+            if option.bare:
+                argv.append(flag)
                 continue
             value = str(getattr(self, dest))
-            if dest in _BARE_FLAGS:
-                argv.append(flag)
-            elif dest == "cross_window_months" or value.startswith("-"):
+            # argparse reads a separate value with a leading "-" ("-1,2", "-1e-05") as an option.
+            if dest == "cross_window_months" or value.startswith("-"):
                 argv.append(f"{flag}={value}")
             else:
                 argv.extend([flag, value])
         return argv
 
     def to_params(self) -> dict[str, object]:
-        """The API launch's stored parameters, in today's key order.
+        """The API launch's stored parameters: each option's ``stored`` rule, then the rest.
 
-        The keys the router's params ladder wrote: the GA/worker block always,
-        then each option exactly when ``from_request`` gave it, with the run-level
-        liquidation and sizing settings last (``seed`` is never stored).
+        The run-level liquidation and sizing settings store only what is not the default;
+        ``seed`` is never stored.
         """
         params: dict[str, object] = {
-            "population": self.population_size,
-            "generations": self.max_generations,
-            "mutation_rate": self.mutation_rate,
-            "crossover_rate": self.crossover_rate,
-            "elite_count": self.elite_count,
-            "tournament_size": self.tournament_size,
-            "convergence_generations": self.convergence_generations,
-            "max_workers": self.max_workers,
+            option.api: getattr(self, dest)
+            for dest, option in OPTIONS.items()
+            if option.api is not None
+            and option.stored != "custom"
+            and (self._carried(dest, option) or "always" in (option.sent, option.stored))
         }
         if "indicator_pool" in self.given:
             params["indicator_pool"] = self.indicator_pool_list() or []
-        if "direction" in self.given:
-            params["direction"] = self.direction
-        if "eval_windows" in self.given:
-            params["eval_windows"] = self.eval_windows
-        # Always recorded; train_test_split 0 is an explicit opt-out of the default holdout.
-        params["symbol_agg"] = self.symbol_agg
-        params["train_test_split"] = self.train_test_split
         if "cross_window_months" in self.given:
             params["cross_window_months"] = self.cross_window_month_list()
             params["cross_window_min_sharpe"] = self.resolved_cross_window_min_sharpe()
-        if "num_seeds" in self.given:
-            params["num_seeds"] = self.num_seeds
-        if "wfa_oos_step_days" in self.given:
-            params["wfa_oos_step_days"] = self.wfa_oos_step_days
-            params["wfa_min_consistency"] = self.wfa_min_consistency
-        if "immigrant_fraction" in self.given:
-            params["immigrant_fraction"] = self.immigrant_fraction
-        if "entropy_threshold" in self.given:
-            params["entropy_threshold"] = self.entropy_threshold
-        if "use_crowding" in self.given:
-            params["crowding_enabled"] = False
-        if "seed_from_run" in self.given:
-            params["seed_run_id"] = self.seed_from_run
         if "require_bootstrap_ci" in self.given:
             params["no_bootstrap_ci"] = True
-        if "bootstrap_min_sharpe" in self.given:
-            params["bootstrap_min_sharpe"] = self.bootstrap_min_sharpe
-        if "bnb_discount" in self.given and not self.bnb_discount:
-            params["bnb_discount"] = False
-        if "fee_tier" in self.given:
-            params["fee_tier"] = self.fee_tier
-        if "evaluator" in self.given:
-            params["evaluator"] = self.evaluator
-        params["gate_pool"] = self.gate_pool  # always: old rows without it ran top_k
-        if self.fitness != "v1":  # opt-in: a v1 launch writes no fitness key (SHARED default)
-            params["fitness"] = self.fitness
-        if self.exit_gene_space == "extended":  # opt-in: default params unchanged
-            params["exit_gene_space"] = self.exit_gene_space
-        if self.null_gate:  # opt-in (vibe-quant-clmmc.14): default params unchanged
-            params["null_gate"] = True
         # The leverage settings the CLI will actually run with (vibe-quant-6wq6w):
         # nothing for a default launch, {"leverage": L} when off at a non-default L,
         # {"liquidation_mode", "leverage"} when on (C6/C8/C9). Promote/replay inherit them.
@@ -1059,52 +1057,34 @@ class DiscoveryRunSpec:
         """The ``DiscoveryConfig`` this run executes with.
 
         ``symbols`` is the RESOLVED list the caller runs the backtests on (the
-        CLI falls back to the run row's symbols when ``--symbols ""``).
+        CLI falls back to the run row's symbols when ``--symbols ""``). Every option with
+        a same-named config field is passed on as it is, unless it is resolved below.
         """
         from vibe_quant.discovery.pipeline import DiscoveryConfig
 
         cap = self.stop_cap(symbols)
-        return DiscoveryConfig(
-            prior_trials_fn=prior_trials_fn,
-            population_size=self.population_size,
-            max_generations=self.max_generations,
-            mutation_rate=self.mutation_rate,
-            crossover_rate=self.crossover_rate,
-            elite_count=self.elite_count,
-            tournament_size=self.tournament_size,
-            convergence_generations=self.convergence_generations,
-            max_workers=self.worker_count(),
-            symbols=symbols,
-            timeframe=self.timeframe,
-            start_date=plan.train_start,
-            end_date=plan.train_end,
-            indicator_pool=self.indicator_pool_list(),
-            direction=self.direction,
-            eval_windows=self.eval_window_count(),
-            symbol_agg=self.symbol_agg,
-            train_test_split=self.train_test_split,
-            holdout_start_date=plan.holdout_start or "",
-            holdout_end_date=plan.holdout_end or "",
-            cross_window_months=self.cross_window_month_list(),
-            cross_window_min_sharpe=self.resolved_cross_window_min_sharpe(),
-            wfa_oos_step_days=self.wfa_oos_step_days,
-            wfa_min_consistency=self.wfa_min_consistency,
-            holdout_min_sharpe=self.resolved_holdout_min_sharpe(),
-            holdout_min_trades=self.holdout_min_trades,
-            require_bootstrap_ci=self.require_bootstrap_ci,
-            bootstrap_min_sharpe=self.resolved_bootstrap_min_sharpe(),
-            bootstrap_ci_level=self.bootstrap_ci_level,
-            require_dsr=self.require_dsr,
-            dsr_rule=cast("Literal['emax', 'q95']", self.dsr_rule),
-            require_buy_hold=self.require_buy_hold,
-            use_crowding=self.use_crowding,
-            immigrant_fraction=self.immigrant_fraction,
-            entropy_threshold=self.entropy_threshold,
-            gate_pool=cast("Literal['top_k', 'all']", self.gate_pool),
-            fitness=cast("Literal['v1', 'v2']", self.fitness),
-            exit_gene_space=cast("Literal['fixed', 'extended']", self.exit_gene_space),
-            stop_loss_max=None if cap is None else cap.max_pct,
-        )
+        config_fields = {f.name for f in fields(DiscoveryConfig)}
+        same_named: dict[str, Any] = {
+            dest: getattr(self, dest) for dest in OPTIONS if dest in config_fields
+        }
+        resolved: dict[str, Any] = {
+            "prior_trials_fn": prior_trials_fn,
+            "max_workers": self.worker_count(),
+            "symbols": symbols,
+            "start_date": plan.train_start,
+            "end_date": plan.train_end,
+            "indicator_pool": self.indicator_pool_list(),
+            "eval_windows": self.eval_window_count(),
+            "holdout_start_date": plan.holdout_start or "",
+            "holdout_end_date": plan.holdout_end or "",
+            "cross_window_months": self.cross_window_month_list(),
+            "cross_window_min_sharpe": self.resolved_cross_window_min_sharpe(),
+            "holdout_min_sharpe": self.resolved_holdout_min_sharpe(),
+            "bootstrap_min_sharpe": self.resolved_bootstrap_min_sharpe(),
+            "null_gate": False,  # the CLI run turns it on together with its seed
+            "stop_loss_max": None if cap is None else cap.max_pct,
+        }
+        return DiscoveryConfig(**(same_named | resolved))
 
     def stop_cap(self, symbols: Sequence[str]) -> StopCap | None:
         """The run's stop cap on the RESOLVED ``symbols`` (None = the range is unchanged).
@@ -1189,14 +1169,7 @@ class DiscoveryRunSpec:
         return SizingSettings.from_params(
             {
                 key: value
-                for key, value in (
-                    ("max_position_pct", self.max_position_pct),
-                    ("risk_per_trade", self.risk_per_trade),
-                    ("max_margin_pct", self.max_margin_pct),
-                    ("sizing_mode", self.sizing_mode),
-                    ("sizing_atr_period", self.sizing_atr_period),
-                    ("sizing_atr_multiplier", self.sizing_atr_multiplier),
-                )
+                for key, value in ((dest, getattr(self, dest)) for dest in _SIZING_DESTS)
                 if value is not None
             }
         )
@@ -1263,6 +1236,12 @@ class DiscoveryRunSpec:
             _numbers("--bankroll-max-margin-pcts", cast("str", self.bankroll_max_margin_pcts)),
             sizing,
         )
+
+
+#: Every option by its spec field name, in declaration (``--help`` and argv) order.
+OPTIONS: dict[str, RunOption] = {
+    f.name: f.metadata["option"] for f in fields(DiscoveryRunSpec) if "option" in f.metadata
+}
 
 
 class SymbolAggLaunchError(ValueError):

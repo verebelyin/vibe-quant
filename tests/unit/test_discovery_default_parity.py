@@ -14,61 +14,24 @@ from dataclasses import MISSING
 
 from vibe_quant.api.schemas.discovery import DiscoveryLaunchRequest
 from vibe_quant.discovery.pipeline import DiscoveryConfig
-from vibe_quant.discovery.run_spec import DiscoveryRunSpec, build_parser
+from vibe_quant.discovery.run_spec import OPTIONS, DiscoveryRunSpec, build_parser
 
-#: (config field, CLI dest, API field). ``None`` = that path has no such knob.
+_CONFIG_FIELDS = {f.name for f in dataclasses.fields(DiscoveryConfig)}
+
+#: Options the pipeline config does not take. ``to_config`` passes the others on by name, so
+#: an option whose config field is missing or misnamed is dropped silently unless listed here.
+NOT_IN_CONFIG = {
+    "port", "num_seeds", "seed", "seed_from_run", "evaluator", "bnb_discount", "fee_tier",
+    "liquidation_mode", "leverage", "liquidation_leverage", "max_position_pct",
+    "risk_per_trade", "max_margin_pct", "sizing_mode", "sizing_atr_period",
+    "sizing_atr_multiplier", "bankroll_modes", "bankroll_leverages", "bankroll_max_margin_pcts",
+}  # fmt: skip
+
+#: (config field, CLI dest, API field). ``None`` = that path has no such knob. The typed
+#: 365-day limits are converted into the config field without the suffix.
 SHARED: list[tuple[str | None, str, str | None]] = [
-    ("population_size", "population_size", "population"),
-    ("max_generations", "max_generations", "generations"),
-    ("mutation_rate", "mutation_rate", "mutation_rate"),
-    ("crossover_rate", "crossover_rate", "crossover_rate"),
-    ("elite_count", "elite_count", "elite_count"),
-    ("tournament_size", "tournament_size", "tournament_size"),
-    ("convergence_generations", "convergence_generations", "convergence_generations"),
-    ("max_workers", "max_workers", "max_workers"),
-    ("symbols", "symbols", "symbols"),
-    ("timeframe", "timeframe", "timeframes"),
-    ("start_date", "start_date", "start_date"),
-    ("end_date", "end_date", "end_date"),
-    ("indicator_pool", "indicator_pool", "indicator_pool"),
-    ("direction", "direction", "direction"),
-    ("eval_windows", "eval_windows", "eval_windows"),
-    ("symbol_agg", "symbol_agg", "symbol_agg"),
-    ("gate_pool", "gate_pool", "gate_pool"),
-    ("fitness", "fitness", "fitness"),
-    ("exit_gene_space", "exit_gene_space", "exit_gene_space"),
-    ("null_gate", "null_gate", "null_gate"),
-    ("train_test_split", "train_test_split", "train_test_split"),
-    ("cross_window_months", "cross_window_months", "cross_window_months"),
-    ("cross_window_min_sharpe", "cross_window_min_sharpe_365", "cross_window_min_sharpe_365"),
-    ("wfa_oos_step_days", "wfa_oos_step_days", "wfa_oos_step_days"),
-    ("wfa_min_consistency", "wfa_min_consistency", "wfa_min_consistency"),
-    ("holdout_min_sharpe", "holdout_min_sharpe_365", None),
-    ("holdout_min_trades", "holdout_min_trades", None),
-    ("require_bootstrap_ci", "require_bootstrap_ci", "no_bootstrap_ci"),
-    ("bootstrap_min_sharpe", "bootstrap_min_sharpe", "bootstrap_min_sharpe"),
-    ("bootstrap_ci_level", "bootstrap_ci_level", None),
-    ("require_dsr", "require_dsr", None),
-    ("dsr_rule", "dsr_rule", None),
-    ("require_buy_hold", "require_buy_hold", None),
-    ("use_crowding", "use_crowding", "crowding_enabled"),
-    ("immigrant_fraction", "immigrant_fraction", "immigrant_fraction"),
-    ("entropy_threshold", "entropy_threshold", "entropy_threshold"),
-    (None, "num_seeds", "num_seeds"),
-    (None, "seed", "seed"),
-    (None, "seed_from_run", "seed_run_id"),
-    (None, "evaluator", "evaluator"),
-    (None, "bnb_discount", "bnb_discount"),
-    (None, "fee_tier", "fee_tier"),
-    (None, "liquidation_mode", "liquidation_mode"),
-    (None, "leverage", "leverage"),
-    (None, "liquidation_leverage", "liquidation_leverage"),
-    (None, "max_position_pct", "max_position_pct"),
-    (None, "risk_per_trade", "risk_per_trade"),
-    (None, "max_margin_pct", "max_margin_pct"),
-    (None, "sizing_mode", "sizing_mode"),
-    (None, "sizing_atr_period", "sizing_atr_period"),
-    (None, "sizing_atr_multiplier", "sizing_atr_multiplier"),
+    (name if (name := dest.removesuffix("_365")) in _CONFIG_FIELDS else None, dest, option.api)
+    for dest, option in OPTIONS.items()
 ]
 
 #: option -> ((config, CLI, API), why the defaults must differ).
@@ -185,8 +148,12 @@ def test_intentional_default_differences_are_pinned() -> None:
         )
 
 
+def test_every_option_reaches_the_config_or_is_exempt() -> None:
+    assert {dest for config_name, dest, _ in SHARED if config_name is None} == NOT_IN_CONFIG
+
+
 def test_every_api_field_is_classified() -> None:
-    """A new API field must be added to SHARED (or explicitly exempted here)."""
+    """A new API field must belong to an option (or be exempted here)."""
     api = _api_defaults()
     classified = {row[2] for row in SHARED if row[2] is not None}
     assert set(api) - classified == {"entry_order", "bankroll_grid"}
@@ -201,16 +168,22 @@ CLI_ONLY: dict[str, str] = {
     "bankroll_modes": "API takes them as one bankroll_grid object",
     "bankroll_leverages": "API takes them as one bankroll_grid object",
     "bankroll_max_margin_pcts": "API takes them as one bankroll_grid object",
+    "holdout_min_sharpe_365": "gate tuning, no API field yet",
+    "holdout_min_trades": "gate tuning, no API field yet",
+    "bootstrap_ci_level": "gate tuning, no API field yet",
+    "require_dsr": "API launches always run the DSR gate (preflight has its own no_dsr)",
+    "dsr_rule": "gate tuning, no API field yet",
+    "require_buy_hold": "gate tuning, no API field yet",
 }
 
 
 def test_every_cli_flag_is_classified() -> None:
-    """A new CLI flag must reach the API (SHARED) or be exempted in CLI_ONLY with a reason.
+    """A new CLI flag must name its API field or be exempted in CLI_ONLY with a reason.
 
     The ATR sizing flags (2026-11-05) shipped CLI-only and only an external review
     noticed that the dashboard could not launch them.
     """
-    shared = {row[1] for row in SHARED}
+    shared = {dest for _, dest, api_name in SHARED if api_name is not None}
     assert set(_cli_defaults()) - shared == set(CLI_ONLY)
 
 
