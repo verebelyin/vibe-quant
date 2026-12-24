@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import shutil
@@ -51,6 +52,8 @@ from vibe_quant.data.verify import (
 from vibe_quant.utils import generate_month_range
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from vibe_quant.data.metrics import VisionFile
 
 logger = logging.getLogger(__name__)
@@ -2919,10 +2922,8 @@ def _run_universe(top: int, as_of: date | None) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for data ingestion."""
-    import argparse
-
+def _build_parser() -> argparse.ArgumentParser:
+    """The ``python -m vibe_quant.data`` parser: one subcommand per ``_COMMANDS`` entry."""
     from vibe_quant.data.universe import parse_as_of
 
     parser = argparse.ArgumentParser(
@@ -3196,271 +3197,319 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Comma-separated symbols to verify (default: all in archive)",
     )
+    return parser
 
-    args = parser.parse_args(argv)
 
-    if args.command == "ingest":
-        symbols = [s.strip() for s in args.symbols.split(",")]
-        try:
-            start_date = (
-                datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
-                if args.start
-                else None
-            )
-            end_date = (
-                datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-            )
-        except ValueError as e:
-            print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-            return 1
-        months = (
-            get_months_in_range(start_date, end_date or datetime.now(UTC))
-            if start_date is not None
-            else get_years_months_to_download(args.years)
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    symbols = [s.strip() for s in args.symbols.split(",")]
+    try:
+        start_date = (
+            datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC) if args.start else None
         )
-        gate = _full_tier_preflight(
-            symbols, months, table="raw_klines", with_catalog=True, yes=args.yes
-        )
-        if gate is not None:
-            return gate
-        ingest_results = ingest_all(
-            symbols=symbols,
-            years=args.years,
-            start_date=start_date,
-            end_date=end_date,
-            verbose=True,
-        )
-        failed = {
-            sym: [*cnts.get("failed_months", []), *cnts.get("failed_ranges", [])]
-            for sym, cnts in ingest_results.items()
-            if cnts.get("failed_months") or cnts.get("failed_ranges")
-        }
-        if failed:
-            print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-            for sym, fm in failed.items():
-                print(f"  {sym}: {', '.join(fm)}", file=sys.stderr)
-            return 1
-    elif args.command == "status":
-        status = get_status()
-        print("\nData Status:")
-        print("=" * 50)
-        for symbol, info in status["symbols"].items():
-            print(f"\n{symbol}:")
-            if "archive" in info:
-                a = info["archive"]
-                print(f"  Archive: {a['klines_1m']} klines")
-                print(f"    Range: {a['start']} to {a['end']}")
-            if "research" in info:
-                print("  Archive: research tier (1h/1d LAST + funding, no 1m)")
-                for key, r in info["research"].items():
-                    print(f"    {key}: {r['count']:,}  {r['start']} to {r['end']}")
-            if "detail" in info:
-                for intv, d in info["detail"].items():
-                    print(f"  Detail {intv}: {d['klines']:,} klines")
-                    print(f"    Range: {d['start']} to {d['end']}")
-            if "catalog" in info:
-                for key, count in info["catalog"].items():
-                    print(f"  Catalog {key}: {count}")
-            if "metrics" in info:
-                m = info["metrics"]
-                print(f"  Metrics: {m['rows']:,} rows {m['start']} to {m['end']}")
-        for currency, d in status["dvol"].items():
-            print(f"\nDVOL {currency}: {d['candles']:,} candles {d['start']} to {d['end']}")
-    elif args.command == "detail":
-        symbols = [s.strip() for s in args.symbols.split(",")]
-        try:
-            start_date = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
-            end_date = (
-                datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-            )
-        except ValueError as e:
-            print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-            return 1
-        archive = RawDataArchive()
-        catalog = CatalogManager()
-        detail_failed: list[str] = []
-        with catalog_write_lock(catalog._catalog_path):
-            for symbol in symbols:
-                print(f"\n{'=' * 50}")
-                print(f"Detail data: {symbol} @ {args.interval}")
-                print(f"{'=' * 50}")
-                detail_counts = ingest_detail_data(
-                    symbol=symbol,
-                    interval=args.interval,
-                    start_date=start_date,
-                    end_date=end_date,
-                    archive=archive,
-                    catalog=catalog,
-                    verbose=True,
-                )
-                detail_failed += [f"{symbol}: {r}" for r in detail_counts.get("failed_ranges", [])]
-        archive.close()
-        if detail_failed:
-            print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-            for line in detail_failed:
-                print(f"  {line}", file=sys.stderr)
-            return 1
-    elif args.command == "download-mark":
-        symbols = [s.strip() for s in args.symbols.split(",")]
-        try:
-            mark_start = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
-            mark_end = (
-                datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-            )
-        except ValueError as e:
-            print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-            return 1
-        gate = _full_tier_preflight(
-            symbols,
-            get_months_in_range(mark_start, mark_end or datetime.now(UTC)),
-            table="raw_mark_klines",
-            with_catalog=args.catalog,
-            yes=args.yes,
-        )
-        if gate is not None:
-            return gate
-        mark_archive = RawDataArchive()
-        mark_failed: list[str] = []
+        end_date = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
+    except ValueError as e:
+        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
+        return 1
+    months = (
+        get_months_in_range(start_date, end_date or datetime.now(UTC))
+        if start_date is not None
+        else get_years_months_to_download(args.years)
+    )
+    gate = _full_tier_preflight(
+        symbols, months, table="raw_klines", with_catalog=True, yes=args.yes
+    )
+    if gate is not None:
+        return gate
+    ingest_results = ingest_all(
+        symbols=symbols,
+        years=args.years,
+        start_date=start_date,
+        end_date=end_date,
+        verbose=True,
+    )
+    failed = {
+        sym: [*cnts.get("failed_months", []), *cnts.get("failed_ranges", [])]
+        for sym, cnts in ingest_results.items()
+        if cnts.get("failed_months") or cnts.get("failed_ranges")
+    }
+    if failed:
+        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
+        for sym, fm in failed.items():
+            print(f"  {sym}: {', '.join(fm)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_status(_args: argparse.Namespace) -> int:
+    status = get_status()
+    print("\nData Status:")
+    print("=" * 50)
+    for symbol, info in status["symbols"].items():
+        print(f"\n{symbol}:")
+        if "archive" in info:
+            a = info["archive"]
+            print(f"  Archive: {a['klines_1m']} klines")
+            print(f"    Range: {a['start']} to {a['end']}")
+        if "research" in info:
+            print("  Archive: research tier (1h/1d LAST + funding, no 1m)")
+            for key, r in info["research"].items():
+                print(f"    {key}: {r['count']:,}  {r['start']} to {r['end']}")
+        if "detail" in info:
+            for intv, d in info["detail"].items():
+                print(f"  Detail {intv}: {d['klines']:,} klines")
+                print(f"    Range: {d['start']} to {d['end']}")
+        if "catalog" in info:
+            for key, count in info["catalog"].items():
+                print(f"  Catalog {key}: {count}")
+        if "metrics" in info:
+            m = info["metrics"]
+            print(f"  Metrics: {m['rows']:,} rows {m['start']} to {m['end']}")
+    for currency, d in status["dvol"].items():
+        print(f"\nDVOL {currency}: {d['candles']:,} candles {d['start']} to {d['end']}")
+    return 0
+
+
+def _cmd_detail(args: argparse.Namespace) -> int:
+    symbols = [s.strip() for s in args.symbols.split(",")]
+    try:
+        start_date = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
+        end_date = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
+    except ValueError as e:
+        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
+        return 1
+    archive = RawDataArchive()
+    catalog = CatalogManager()
+    detail_failed: list[str] = []
+    with catalog_write_lock(catalog._catalog_path):
         for symbol in symbols:
             print(f"\n{'=' * 50}")
-            print(f"Mark-price 1m klines: {symbol}")
+            print(f"Detail data: {symbol} @ {args.interval}")
             print(f"{'=' * 50}")
-            try:
-                mark_counts = ingest_mark_klines(
-                    symbol,
-                    start_date=mark_start,
-                    end_date=mark_end,
-                    archive=mark_archive,
-                    verbose=True,
-                )
-            except ValueError as e:
-                print(f"Error: {e}", file=sys.stderr)
-                mark_failed.append(f"{symbol}: {e}")
-                continue
-            print(
-                f"  {symbol}: {mark_counts['months_downloaded']} months downloaded, "
-                f"{mark_counts['months_skipped']} skipped, "
-                f"{len(mark_counts['unavailable_months'])} unavailable, "
-                f"{len(mark_counts['failed_months'])} failed, "
-                f"{len(mark_counts['unpublished_days'])} unpublished days, "
-                f"{len(mark_counts['failed_days'])} failed days, "
-                f"{mark_counts['mark_klines_inserted']:,} rows inserted"
+            detail_counts = ingest_detail_data(
+                symbol=symbol,
+                interval=args.interval,
+                start_date=start_date,
+                end_date=end_date,
+                archive=archive,
+                catalog=catalog,
+                verbose=True,
             )
-            if mark_counts["failed_days"]:
-                print(f"    FAILED days: {', '.join(mark_counts['failed_days'])}")
-            mark_failed += [f"{symbol}: {m}" for m in mark_counts["failed_months"]]
-        if args.catalog:
-            mark_catalog = CatalogManager()
-            with catalog_write_lock(mark_catalog._catalog_path):
-                for symbol in symbols:
-                    mark_bars = build_mark_bars(mark_catalog, mark_archive, symbol)
-                    print(f"  {symbol}: {mark_bars:,} MARK 1m bars in catalog")
-        mark_archive.close()
-        if mark_failed:
-            print("\nERROR: mark-price downloads failed (holes in archive):", file=sys.stderr)
-            for line in mark_failed:
-                print(f"  {line}", file=sys.stderr)
-            return 1
-    elif args.command == "update":
-        if args.state_db is not None and not Path(args.state_db).exists():
-            print(f"ERROR: state DB {args.state_db} does not exist", file=sys.stderr)
-            return 1
-        symbols = [s.strip() for s in args.symbols.split(",")]
-        update_results = update_all(symbols=symbols, verbose=True)
-        if not args.skip_shadow:
-            from vibe_quant.db.connection import DEFAULT_DB_PATH
-
-            _run_shadow_hook(args.state_db or DEFAULT_DB_PATH, update_results)
-        update_failed = [
-            f"{sym}: {r}" for sym, c in update_results.items() for r in c.get("failed_ranges", [])
-        ]
-        if update_failed:
-            print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-            for line in update_failed:
-                print(f"  {line}", file=sys.stderr)
-            return 1
-    elif args.command == "funding-intervals":
-        symbols = [s.strip() for s in args.symbols.split(",")]
-        intervals_archive = RawDataArchive()
-        interval_failed = False
-        for symbol in symbols:
-            try:
-                inserted = ingest_funding_intervals(symbol, intervals_archive, verbose=True)
-            except MonthlyDownloadError as e:
-                print(f"{symbol}: funding interval fetch failed ({e})", file=sys.stderr)
-                interval_failed = True
-                continue
-            print(f"{symbol}: archived {inserted} funding intervals")
-        intervals_archive.close()
-        if interval_failed:
-            return 1
-    elif args.command == "universe":
-        return _run_universe(args.top, args.as_of)
-    elif args.command == "download-research":
-        return download_research_tier(
-            yes=args.yes, dry_run=args.dry_run, include_full=args.include_full
-        )
-    elif args.command == "download-metrics":
-        if args.symbols:
-            metric_symbols = [s.strip() for s in args.symbols.split(",")]
-        else:
-            from vibe_quant.data import universe
-
-            universe_symbols, _as_of = universe.read_universe(universe.UNIVERSE_FILE)
-            metric_symbols = list(dict.fromkeys([*SUPPORTED_SYMBOLS, *universe_symbols]))
-        return download_metrics(
-            metric_symbols,
-            args.start,
-            args.end or datetime.now(UTC).date() - timedelta(days=1),
-            recheck=args.recheck,
-            yes=args.yes,
-            dry_run=args.dry_run,
-        )
-    elif args.command == "download-dvol":
-        currencies = [c.strip().upper() for c in args.currencies.split(",")]
-        return download_dvol(currencies, args.start, yes=args.yes)
-    elif args.command == "ack-metrics":
-        return ack_metrics(args.symbol, args.day, args.reason)
-    elif args.command == "accept-gap":
-        return accept_gap(args.symbol, args.interval, args.from_time, args.to_time, args.reason)
-    elif args.command == "rebuild":
-        rebuild_from_archive(verbose=True)
-    elif args.command == "verify":
-        archive = RawDataArchive()
-        symbols = (
-            [s.strip() for s in args.symbols.split(",")]
-            if args.symbols
-            else archive.get_symbols_with_mark()
-        )
-
-        if not symbols:
-            print("No symbols to verify")
-            archive.close()
-            return 0
-
-        print("\nData Verification Report")
-        print("=" * 50)
-
-        has_issues = False
-        for symbol in symbols:
-            if archive.get_kline_count(symbol, "1m") == 0 and (
-                archive.get_kline_count(symbol, "1h") or archive.get_kline_count(symbol, "1d")
-            ):
-                has_issues |= _print_research_verify(archive, symbol)
-            else:
-                has_issues |= _print_kline_verify(archive, symbol)
-            has_issues |= _print_positioning_verify(archive, symbol)
-        _print_dvol_verify(archive)
-
-        archive.close()
-
-        print("\n" + "=" * 50)
-        if has_issues:
-            print("ISSUES FOUND")
-            return 1
-        print("ALL CHECKS PASSED")
-
+            detail_failed += [f"{symbol}: {r}" for r in detail_counts.get("failed_ranges", [])]
+    archive.close()
+    if detail_failed:
+        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
+        for line in detail_failed:
+            print(f"  {line}", file=sys.stderr)
+        return 1
     return 0
+
+
+def _cmd_download_mark(args: argparse.Namespace) -> int:
+    symbols = [s.strip() for s in args.symbols.split(",")]
+    try:
+        mark_start = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
+        mark_end = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
+    except ValueError as e:
+        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
+        return 1
+    gate = _full_tier_preflight(
+        symbols,
+        get_months_in_range(mark_start, mark_end or datetime.now(UTC)),
+        table="raw_mark_klines",
+        with_catalog=args.catalog,
+        yes=args.yes,
+    )
+    if gate is not None:
+        return gate
+    mark_archive = RawDataArchive()
+    mark_failed: list[str] = []
+    for symbol in symbols:
+        print(f"\n{'=' * 50}")
+        print(f"Mark-price 1m klines: {symbol}")
+        print(f"{'=' * 50}")
+        try:
+            mark_counts = ingest_mark_klines(
+                symbol,
+                start_date=mark_start,
+                end_date=mark_end,
+                archive=mark_archive,
+                verbose=True,
+            )
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            mark_failed.append(f"{symbol}: {e}")
+            continue
+        print(
+            f"  {symbol}: {mark_counts['months_downloaded']} months downloaded, "
+            f"{mark_counts['months_skipped']} skipped, "
+            f"{len(mark_counts['unavailable_months'])} unavailable, "
+            f"{len(mark_counts['failed_months'])} failed, "
+            f"{len(mark_counts['unpublished_days'])} unpublished days, "
+            f"{len(mark_counts['failed_days'])} failed days, "
+            f"{mark_counts['mark_klines_inserted']:,} rows inserted"
+        )
+        if mark_counts["failed_days"]:
+            print(f"    FAILED days: {', '.join(mark_counts['failed_days'])}")
+        mark_failed += [f"{symbol}: {m}" for m in mark_counts["failed_months"]]
+    if args.catalog:
+        mark_catalog = CatalogManager()
+        with catalog_write_lock(mark_catalog._catalog_path):
+            for symbol in symbols:
+                mark_bars = build_mark_bars(mark_catalog, mark_archive, symbol)
+                print(f"  {symbol}: {mark_bars:,} MARK 1m bars in catalog")
+    mark_archive.close()
+    if mark_failed:
+        print("\nERROR: mark-price downloads failed (holes in archive):", file=sys.stderr)
+        for line in mark_failed:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    if args.state_db is not None and not Path(args.state_db).exists():
+        print(f"ERROR: state DB {args.state_db} does not exist", file=sys.stderr)
+        return 1
+    symbols = [s.strip() for s in args.symbols.split(",")]
+    update_results = update_all(symbols=symbols, verbose=True)
+    if not args.skip_shadow:
+        from vibe_quant.db.connection import DEFAULT_DB_PATH
+
+        _run_shadow_hook(args.state_db or DEFAULT_DB_PATH, update_results)
+    update_failed = [
+        f"{sym}: {r}" for sym, c in update_results.items() for r in c.get("failed_ranges", [])
+    ]
+    if update_failed:
+        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
+        for line in update_failed:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_funding_intervals(args: argparse.Namespace) -> int:
+    symbols = [s.strip() for s in args.symbols.split(",")]
+    intervals_archive = RawDataArchive()
+    interval_failed = False
+    for symbol in symbols:
+        try:
+            inserted = ingest_funding_intervals(symbol, intervals_archive, verbose=True)
+        except MonthlyDownloadError as e:
+            print(f"{symbol}: funding interval fetch failed ({e})", file=sys.stderr)
+            interval_failed = True
+            continue
+        print(f"{symbol}: archived {inserted} funding intervals")
+    intervals_archive.close()
+    if interval_failed:
+        return 1
+    return 0
+
+
+def _cmd_universe(args: argparse.Namespace) -> int:
+    return _run_universe(args.top, args.as_of)
+
+
+def _cmd_download_research(args: argparse.Namespace) -> int:
+    return download_research_tier(
+        yes=args.yes, dry_run=args.dry_run, include_full=args.include_full
+    )
+
+
+def _cmd_download_metrics(args: argparse.Namespace) -> int:
+    if args.symbols:
+        metric_symbols = [s.strip() for s in args.symbols.split(",")]
+    else:
+        from vibe_quant.data import universe
+
+        universe_symbols, _as_of = universe.read_universe(universe.UNIVERSE_FILE)
+        metric_symbols = list(dict.fromkeys([*SUPPORTED_SYMBOLS, *universe_symbols]))
+    return download_metrics(
+        metric_symbols,
+        args.start,
+        args.end or datetime.now(UTC).date() - timedelta(days=1),
+        recheck=args.recheck,
+        yes=args.yes,
+        dry_run=args.dry_run,
+    )
+
+
+def _cmd_download_dvol(args: argparse.Namespace) -> int:
+    currencies = [c.strip().upper() for c in args.currencies.split(",")]
+    return download_dvol(currencies, args.start, yes=args.yes)
+
+
+def _cmd_ack_metrics(args: argparse.Namespace) -> int:
+    return ack_metrics(args.symbol, args.day, args.reason)
+
+
+def _cmd_accept_gap(args: argparse.Namespace) -> int:
+    return accept_gap(args.symbol, args.interval, args.from_time, args.to_time, args.reason)
+
+
+def _cmd_rebuild(_args: argparse.Namespace) -> int:
+    rebuild_from_archive(verbose=True)
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    archive = RawDataArchive()
+    symbols = (
+        [s.strip() for s in args.symbols.split(",")]
+        if args.symbols
+        else archive.get_symbols_with_mark()
+    )
+
+    if not symbols:
+        print("No symbols to verify")
+        archive.close()
+        return 0
+
+    print("\nData Verification Report")
+    print("=" * 50)
+
+    has_issues = False
+    for symbol in symbols:
+        if archive.get_kline_count(symbol, "1m") == 0 and (
+            archive.get_kline_count(symbol, "1h") or archive.get_kline_count(symbol, "1d")
+        ):
+            has_issues |= _print_research_verify(archive, symbol)
+        else:
+            has_issues |= _print_kline_verify(archive, symbol)
+        has_issues |= _print_positioning_verify(archive, symbol)
+    _print_dvol_verify(archive)
+
+    archive.close()
+
+    print("\n" + "=" * 50)
+    if has_issues:
+        print("ISSUES FOUND")
+        return 1
+    print("ALL CHECKS PASSED")
+    return 0
+
+
+_COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "ingest": _cmd_ingest,
+    "status": _cmd_status,
+    "detail": _cmd_detail,
+    "download-mark": _cmd_download_mark,
+    "update": _cmd_update,
+    "funding-intervals": _cmd_funding_intervals,
+    "universe": _cmd_universe,
+    "download-research": _cmd_download_research,
+    "download-metrics": _cmd_download_metrics,
+    "download-dvol": _cmd_download_dvol,
+    "ack-metrics": _cmd_ack_metrics,
+    "accept-gap": _cmd_accept_gap,
+    "rebuild": _cmd_rebuild,
+    "verify": _cmd_verify,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for data ingestion."""
+    args = _build_parser().parse_args(argv)
+    return _COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":
