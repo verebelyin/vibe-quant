@@ -44,7 +44,7 @@ def test_adaptive_rsi_in_ga_pool() -> None:
     pool = build_indicator_pool()
     assert "ADAPTIVE_RSI" in pool
     entry = pool["ADAPTIVE_RSI"]
-    assert entry.param_ranges == {"period": (5.0, 50.0), "alpha": (0.1, 0.9)}
+    assert entry.param_ranges == {"period": (5.0, 50.0), "alpha": (0.7, 0.9)}
     assert entry.default_threshold_range == (20.0, 80.0)
 
 

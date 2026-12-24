@@ -8,7 +8,7 @@
 # Per round (default): the triggered policy tests first (a red one ends the step), then the
 # changed tests + import closure + by-path/name consumers, timing tests deselected; a test
 # file whose PASS (data/swarm/_gate-cache/files, shared by all worktrees) no later diff
-# reaches is skipped. --full (verifier, before land): whole tests/unit + the timing files.
+# reaches is skipped. --full (verifier, before land): whole tests/unit + tests/integration + timing files.
 # --list-tests prints the selection and runs nothing.
 # One "PASS|FAIL|SKIP <name>: <detail>" line per check, then "GATE PASS" /
 # "GATE FAIL (n failed)"; exit 0/1. Fails closed (bad base, empty diff, git errors).

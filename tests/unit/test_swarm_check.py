@@ -1984,6 +1984,20 @@ class TestPinnedText:
         assert "tests/unit/test_pin.py" in pin.detail
         assert f'pins removed text "{_PIN}"' in pin.detail
 
+    @pytest.mark.parametrize(("full", "status"), [(False, "FAIL"), (True, "PASS")])
+    def test_an_integration_pin_counts_as_run_only_with_full(
+        self, tmp_path: Path, full: bool, status: str
+    ) -> None:
+        repo, blobs = _pinned_repo(tmp_path)
+        (repo / "tests" / "integration").mkdir()
+        (repo / "tests" / "unit" / "test_pin.py").rename(repo / "tests/integration/test_pin.py")
+        cfg = _cfg(tmp_path, repo, base="HEAD", exactness="never", frontend="never", full=full)
+        runner = DeclaredGit(repo, blobs=blobs, dirty=["vibe_quant/foo.py"])
+        checks = {c.name: c for c in swarm_check.run_checks(cfg, runner)}
+        assert checks["pinned-text"].status == status, checks["pinned-text"].detail
+        ran = any("tests/integration" in c for c in runner.calls)
+        assert ran == full  # "counts as run" must mean pytest really got the directory
+
 
 _STALE_THREAD = (
     "thread:delegated-task:command%3Amcp%3Aaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee%3Adelegate-task%3A"

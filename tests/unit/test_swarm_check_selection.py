@@ -486,10 +486,11 @@ class TestFullMode:
                     "-m",
                     "not timing",
                 ],
-                [*plan.commands[2][0][:-2], "-m", "timing"],
+                ["tests/integration"],
+                [*plan.commands[3][0][:-2], "-m", "timing"],
             ]
         )
-        timing = plan.commands[2][0][:-2]  # the files, not a 12k-test collection of tests/unit
+        timing = plan.commands[3][0][:-2]  # the files, not a 12k-test collection of tests/unit
         assert timing and all(f.startswith("tests/unit/") and f.endswith(".py") for f in timing)
         assert plan.fail_fast == 1
         assert plan.notes == ["full tests/unit: --full (integration mode)"]

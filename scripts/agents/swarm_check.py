@@ -21,7 +21,8 @@ name (path-mentions, a changed module named in a string, script consumers, the t
 a changed .md) + the files a `-k <stems>` can match (filtered by -k, so the explicit files
 still run whole), `timing` tests deselected; then a serial `-m timing` call over the changed
 test files only. A caller two hops away is left to --full, the verifier's net.
-INTEGRATION (`--full`, the verifier before land): the whole tests/unit in parallel, then
+INTEGRATION (`--full`, the verifier before land): the whole tests/unit in parallel, then all of
+tests/integration and
 every `timing` test serially. A conftest/__init__ .py, pyproject.toml, uv.lock, a
 `__main__.py` outside vibe_quant/, a non-Python file under vibe_quant/ or tests/ (readers not
 modelled) or any file the selection cannot read or parse makes a per-round run full too:
@@ -174,7 +175,8 @@ pinned-text: when the diff touches vibe_quant/**/*.py the gate collects the stri
 (>= 12 chars after strip) that existed in the BASE version of each changed file and no longer
 appear anywhere in the worktree's vibe_quant/ (plain substring search over all .py files),
 then FAILs for each tests/**/test_*.py that still pins one of them UNLESS the gate already
-runs that file (it is a changed test file, an importer file, or the whole tests/unit runs).
+runs that file (it is a changed test file, an importer file, or the whole tests/unit +
+tests/integration run).
 A literal the changed file still holds by ast (implicitly concatenated f-string pieces merge
 across lines, so no source text has it) is not removed.
 That catches a pin OUTSIDE the targeted set that stays green here and goes red in the full
@@ -346,6 +348,7 @@ T3_DB_ENV = "SWARM_T3_DB"
 T3_DB_DEFAULT = Path.home() / ".t3" / "userdata" / "statev2.sqlite"
 STALE_READS_SHOWN_CHARS = 120
 PINNED_TEXT_MIN_CHARS = 12  # a literal shorter than this is too generic to be a pinned string
+INTEGRATION_TESTS = "tests/integration"  # run whole by --full only
 PINNED_TEXT_SHOWN_CHARS = 60  # how much of the removed literal a pinned-text FAIL quotes
 # Checks that shell out to a real tool: their FAIL lines carry the "(full output: LOG above)"
 # pointer. scope/clean/bus-inbox/stubs/internal are git/config facts with no tool transcript.
@@ -621,7 +624,7 @@ class Config:
     # overrides the scope FAIL detail when the diff is empty; set only for the auto-selected
     # origin/main base, where "empty diff" means "nothing unpushed to gate".
     empty_diff_detail: str = ""
-    full: bool = False  # --full: integration mode, the whole tests/unit + every timing test
+    full: bool = False  # --full: tests/unit + tests/integration + every timing test
     # --expect-pins / SWARM_EXPECT_PINS: a declared comparability break's new exactness pins
     # (exactness_239.py --expect); empty = the script's own constants.
     expect_pins: str = ""
@@ -1119,7 +1122,7 @@ def test_already_run(path: str, test_run: TestRun) -> bool:
     """True if the gate's own pytest selection already covers `path` (so it will go red here)."""
     if path in test_run.explicit:
         return True
-    return test_run.full_unit and path.startswith("tests/unit/")
+    return test_run.full_unit and path.startswith(("tests/unit/", f"{INTEGRATION_TESTS}/"))
 
 
 def pinned_text_check(cfg: Config, state: GitState, run: RunFn, test_run: TestRun) -> Check:
@@ -3201,7 +3204,7 @@ def plan_tests(cfg: Config, state: GitState) -> TestPlan:
     by path/name, plus the files a `-k <stems>` can match (filtered by -k), with `timing`
     tests deselected; then a serial `-m timing` call over the changed test files only.
     --full (integration) or a full_suite_reason runs the whole tests/unit in parallel, then
-    every `timing` test serially."""
+    tests/integration and every `timing` test serially."""
     changed = reviewable_paths(state.changed)  # the bus's board/telemetry mirror files
     reason = "--full (integration mode)" if cfg.full else full_suite_reason(changed)
     selected: set[str] = set()
@@ -3235,6 +3238,12 @@ def plan_tests(cfg: Config, state: GitState) -> TestPlan:
                     ["tests/unit", *ignore, *PYTEST_PARALLEL_ARGS, "-m", f"not {TIMING_MARK}"],
                     False,
                     "",
+                ),
+                # serial: 39 tests in 1.5 s cost less than an xdist start-up
+                *(
+                    [([INTEGRATION_TESTS], False, "")]
+                    if any((cfg.worktree / INTEGRATION_TESTS).rglob("test_*.py"))
+                    else []
                 ),
                 *(
                     [([*timing_args, "-m", TIMING_MARK], True, "no timing tests matched")]
@@ -4971,7 +4980,7 @@ def main(argv: Sequence[str] | None = None, run: RunFn | None = None) -> int:
     parser.add_argument(
         "--full",
         action="store_true",
-        help="integration mode: whole tests/unit + every timing test (the verifier, before land)",
+        help="integration mode: whole tests/unit + tests/integration + timing tests (the verifier, before land)",
     )
     parser.add_argument(
         "--list-tests",
