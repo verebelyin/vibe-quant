@@ -12,7 +12,6 @@ if TYPE_CHECKING:
 
 from vibe_quant.screening.consistency import (
     ConsistencyChecker,
-    ConsistencyResult,
     check_consistency,
 )
 
@@ -79,49 +78,6 @@ def db_path(tmp_path: Path) -> Path:
     conn.commit()
     conn.close()
     return db_file
-
-
-class TestConsistencyResult:
-    """Tests for ConsistencyResult dataclass."""
-
-    def test_create_result(self) -> None:
-        """Can create consistency result."""
-        result = ConsistencyResult(
-            strategy_name="test",
-            screening_run_id=1,
-            validation_run_id=1,
-            screening_sharpe=2.0,
-            validation_sharpe=1.5,
-            sharpe_degradation=0.25,
-            screening_return=50.0,
-            validation_return=40.0,
-            return_degradation=0.20,
-            is_execution_sensitive=False,
-            parameters='{"period": 14}',
-            checked_at="2026-01-01T00:00:00",
-        )
-        assert result.strategy_name == "test"
-        assert result.sharpe_degradation == 0.25
-        assert not result.is_execution_sensitive
-
-    def test_result_is_frozen(self) -> None:
-        """Result should be immutable."""
-        result = ConsistencyResult(
-            strategy_name="test",
-            screening_run_id=1,
-            validation_run_id=1,
-            screening_sharpe=2.0,
-            validation_sharpe=1.5,
-            sharpe_degradation=0.25,
-            screening_return=50.0,
-            validation_return=40.0,
-            return_degradation=0.20,
-            is_execution_sensitive=False,
-            parameters="{}",
-            checked_at="2026-01-01T00:00:00",
-        )
-        with pytest.raises(AttributeError):
-            result.strategy_name = "changed"  # type: ignore[misc]
 
 
 class TestConsistencyChecker:

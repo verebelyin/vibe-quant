@@ -7,7 +7,6 @@ import numpy as np
 from vibe_quant.discovery.fitness import FitnessResult
 from vibe_quant.discovery.guardrails import (
     GuardrailConfig,
-    GuardrailResult,
     apply_discovery_dsr,
     apply_guardrails,
     check_complexity,
@@ -58,11 +57,6 @@ class TestGuardrailConfig:
         assert cfg.require_wfa is True
         assert cfg.wfa_min_efficiency == 0.5
         assert cfg.require_purged_kfold is False
-
-    def test_custom_values(self) -> None:
-        cfg = GuardrailConfig(min_trades=100, max_complexity=6)
-        assert cfg.min_trades == 100
-        assert cfg.max_complexity == 6
 
 
 # ---------------------------------------------------------------------------
@@ -386,22 +380,3 @@ class TestApplyGuardrails:
         assert result.min_trades_passed is False
         assert result.complexity_passed is False
         assert len(result.reasons) == 2
-
-
-# ---------------------------------------------------------------------------
-# GuardrailResult
-# ---------------------------------------------------------------------------
-
-
-class TestGuardrailResult:
-    def test_dataclass_fields(self) -> None:
-        r = GuardrailResult(
-            passed=True,
-            min_trades_passed=True,
-            complexity_passed=True,
-        )
-        assert r.passed is True
-        assert r.dsr_passed is None
-        assert r.wfa_passed is None
-        assert r.kfold_passed is None
-        assert r.reasons == []

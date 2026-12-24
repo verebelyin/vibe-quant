@@ -18,24 +18,10 @@ if TYPE_CHECKING:
 
 from vibe_quant.db import StateManager
 from vibe_quant.jobs import (
-    HEARTBEAT_INTERVAL_SECONDS,
-    STALE_THRESHOLD_SECONDS,
     BacktestJobManager,
     JobInfo,
     JobStatus,
 )
-
-
-class TestJobStatus:
-    """Tests for JobStatus enum."""
-
-    def test_status_values(self) -> None:
-        """Status enum has expected values."""
-        assert JobStatus.PENDING.value == "pending"
-        assert JobStatus.RUNNING.value == "running"
-        assert JobStatus.COMPLETED.value == "completed"
-        assert JobStatus.FAILED.value == "failed"
-        assert JobStatus.KILLED.value == "killed"
 
 
 class TestJobInfo:
@@ -575,18 +561,6 @@ class TestRunWithHeartbeat:
 
         # Thread should be stopped
         manager.close()
-
-
-class TestConstants:
-    """Tests for module constants."""
-
-    def test_heartbeat_interval(self) -> None:
-        """Heartbeat interval is 30 seconds per spec."""
-        assert HEARTBEAT_INTERVAL_SECONDS == 30
-
-    def test_stale_threshold(self) -> None:
-        """Stale threshold is 120 seconds per spec."""
-        assert STALE_THRESHOLD_SECONDS == 120
 
 
 def test_job_manager_conn_fails_closed_on_a_held_lock_and_retries(

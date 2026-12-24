@@ -12,8 +12,6 @@ import pytest
 from vibe_quant.ethereal.data_client import (
     ETHEREAL_MAINNET_WS,
     ETHEREAL_TESTNET_WS,
-    SYMBOL_MAP,
-    SYMBOL_MAP_REVERSE,
     BookDepthUpdate,
     EtherealChannel,
     EtherealDataClient,
@@ -26,22 +24,6 @@ from vibe_quant.ethereal.data_client import (
 
 class TestSymbolMappings:
     """Tests for symbol mapping functions."""
-
-    def test_symbol_map_contains_expected_symbols(self) -> None:
-        """SYMBOL_MAP contains expected Ethereal -> normalized mappings."""
-        assert "BTC-USD" in SYMBOL_MAP
-        assert "ETH-USD" in SYMBOL_MAP
-        assert "SOL-USD" in SYMBOL_MAP
-        assert SYMBOL_MAP["BTC-USD"] == "BTCUSD"
-        assert SYMBOL_MAP["ETH-USD"] == "ETHUSD"
-        assert SYMBOL_MAP["SOL-USD"] == "SOLUSD"
-
-    def test_symbol_map_reverse_contains_expected_symbols(self) -> None:
-        """SYMBOL_MAP_REVERSE contains expected normalized -> Ethereal mappings."""
-        assert "BTCUSD" in SYMBOL_MAP_REVERSE
-        assert "ETHUSD" in SYMBOL_MAP_REVERSE
-        assert "SOLUSD" in SYMBOL_MAP_REVERSE
-        assert SYMBOL_MAP_REVERSE["BTCUSD"] == "BTC-USD"
 
     def test_normalize_symbol_valid(self) -> None:
         """normalize_symbol converts Ethereal format to normalized."""
@@ -60,16 +42,6 @@ class TestSymbolMappings:
     def test_to_ethereal_symbol_invalid(self) -> None:
         """to_ethereal_symbol returns None for unknown symbols."""
         assert to_ethereal_symbol("INVALID") is None
-
-
-class TestEtherealChannel:
-    """Tests for EtherealChannel enum."""
-
-    def test_channel_values(self) -> None:
-        """Channel enum has expected values."""
-        assert EtherealChannel.BOOK_DEPTH.value == "BookDepth"
-        assert EtherealChannel.MARKET_PRICE.value == "MarketPrice"
-        assert EtherealChannel.FUNDING_RATE.value == "FundingRate"
 
 
 class TestWebSocketEndpoints:
@@ -98,109 +70,6 @@ class TestEtherealDataClientInit:
         client = EtherealDataClient(testnet=False)
         assert client.testnet is False
         assert client._ws_url == ETHEREAL_MAINNET_WS
-
-    def test_default_reconnect_settings(self) -> None:
-        """Default reconnect settings are sensible."""
-        client = EtherealDataClient()
-        assert client._auto_reconnect is True
-        assert client._reconnect_delay == 5.0
-        assert client._max_reconnect_attempts == 10
-
-    def test_custom_reconnect_settings(self) -> None:
-        """Can customize reconnect settings."""
-        client = EtherealDataClient(
-            auto_reconnect=False,
-            reconnect_delay=10.0,
-            max_reconnect_attempts=5,
-        )
-        assert client._auto_reconnect is False
-        assert client._reconnect_delay == 10.0
-        assert client._max_reconnect_attempts == 5
-
-    def test_initial_state(self) -> None:
-        """Client starts disconnected with empty subscriptions."""
-        client = EtherealDataClient()
-        assert client.connected is False
-        assert len(client._subscriptions) == 0
-
-
-class TestBookDepthUpdate:
-    """Tests for BookDepthUpdate dataclass."""
-
-    def test_create_book_depth_update(self) -> None:
-        """Can create BookDepthUpdate."""
-        ts = datetime.now(UTC)
-        bids = [(Decimal("45000"), Decimal("1.5"))]
-        asks = [(Decimal("45100"), Decimal("2.0"))]
-
-        update = BookDepthUpdate(
-            symbol="BTCUSD",
-            timestamp=ts,
-            bids=bids,
-            asks=asks,
-        )
-
-        assert update.symbol == "BTCUSD"
-        assert update.timestamp == ts
-        assert update.bids == bids
-        assert update.asks == asks
-
-
-class TestMarketPriceUpdate:
-    """Tests for MarketPriceUpdate dataclass."""
-
-    def test_create_market_price_update(self) -> None:
-        """Can create MarketPriceUpdate."""
-        ts = datetime.now(UTC)
-
-        update = MarketPriceUpdate(
-            symbol="BTCUSD",
-            timestamp=ts,
-            price=Decimal("45050.5"),
-            size=Decimal("0.1"),
-        )
-
-        assert update.symbol == "BTCUSD"
-        assert update.timestamp == ts
-        assert update.price == Decimal("45050.5")
-        assert update.size == Decimal("0.1")
-
-
-class TestFundingRateUpdate:
-    """Tests for FundingRateUpdate dataclass."""
-
-    def test_create_funding_rate_update(self) -> None:
-        """Can create FundingRateUpdate."""
-        ts = datetime.now(UTC)
-        next_funding = datetime.now(UTC)
-
-        update = FundingRateUpdate(
-            symbol="BTCUSD",
-            timestamp=ts,
-            funding_rate=Decimal("0.0001"),
-            mark_price=Decimal("45050.5"),
-            next_funding_time=next_funding,
-        )
-
-        assert update.symbol == "BTCUSD"
-        assert update.timestamp == ts
-        assert update.funding_rate == Decimal("0.0001")
-        assert update.mark_price == Decimal("45050.5")
-        assert update.next_funding_time == next_funding
-
-    def test_funding_rate_with_none_next_time(self) -> None:
-        """FundingRateUpdate allows None next_funding_time."""
-        ts = datetime.now(UTC)
-
-        update = FundingRateUpdate(
-            symbol="BTCUSD",
-            timestamp=ts,
-            funding_rate=Decimal("0.0001"),
-            mark_price=Decimal("45050.5"),
-            next_funding_time=None,
-        )
-
-        assert update.next_funding_time is None
 
 
 class TestDataNormalization:

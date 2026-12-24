@@ -197,7 +197,8 @@ def _argv(db: Path, run_id: int, *extra: str) -> list[str]:
     return [
         "prog", "--run-id", str(run_id), "--population-size", "6", "--max-generations", "2",
         "--elite-count", "1", "--symbols", "BTCUSDT,ETHUSDT", "--timeframe", "1h",
-        "--start-date", "2025-01-01", "--end-date", "2025-04-01", "--db", str(db), *extra,
+        "--start-date", "2025-01-01", "--end-date", "2025-04-01", "--db", str(db),
+        "--max-workers", "-1", *extra,
     ]  # fmt: skip
 
 

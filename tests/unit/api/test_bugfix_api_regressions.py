@@ -8,7 +8,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from vibe_quant.api.app import create_app
-from vibe_quant.api.schemas.data import DataQualityResponse
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
@@ -171,31 +170,6 @@ async def test_equity_curve_uses_actual_starting_balance(
     assert points[0]["equity"] == 50_000.0
     # Second point = starting_balance + net_pnl
     assert points[1]["equity"] == 50_100.0
-
-
-# ---------------------------------------------------------------------------
-# 4. Data quality response can have null score (regression: vibe-quant-pafy)
-# ---------------------------------------------------------------------------
-
-
-def test_data_quality_response_allows_null_score() -> None:
-    """DataQualityResponse schema must accept quality_score=None."""
-    resp = DataQualityResponse(
-        symbol="BTCUSDT",
-        gaps=[],
-        quality_score=None,
-    )
-    assert resp.quality_score is None
-
-
-def test_data_quality_response_accepts_float_score() -> None:
-    """DataQualityResponse schema must also accept a float score."""
-    resp = DataQualityResponse(
-        symbol="BTCUSDT",
-        gaps=[],
-        quality_score=0.95,
-    )
-    assert resp.quality_score == 0.95
 
 
 # ---------------------------------------------------------------------------

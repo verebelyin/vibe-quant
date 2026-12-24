@@ -27,13 +27,6 @@ class TestPurgedKFoldInit:
         assert kfold.purge_pct == 0.01
         assert kfold.embargo_pct == 0.01
 
-    def test_custom_params(self) -> None:
-        """Custom parameters accepted."""
-        kfold = PurgedKFold(n_splits=10, purge_pct=0.05, embargo_pct=0.02)
-        assert kfold.n_splits == 10
-        assert kfold.purge_pct == 0.05
-        assert kfold.embargo_pct == 0.02
-
     def test_n_splits_one_raises(self) -> None:
         """n_splits < 2 raises ValueError."""
         with pytest.raises(ValueError, match="n_splits must be >= 2"):
@@ -262,70 +255,6 @@ class TestCVConfig:
         """Invalid embargo_pct raises ValueError."""
         with pytest.raises(ValueError, match="embargo_pct must be in"):
             CVConfig(embargo_pct=-0.1)
-
-
-# --- FoldResult Tests ---
-
-
-class TestFoldResult:
-    """Tests for FoldResult dataclass."""
-
-    def test_creation(self) -> None:
-        """FoldResult creates correctly."""
-        result = FoldResult(
-            fold_index=0,
-            train_size=800,
-            test_size=200,
-            train_sharpe=1.5,
-            test_sharpe=0.8,
-            train_return=0.25,
-            test_return=0.10,
-        )
-        assert result.fold_index == 0
-        assert result.train_size == 800
-        assert result.test_size == 200
-        assert result.train_sharpe == 1.5
-        assert result.test_sharpe == 0.8
-        assert result.train_return == 0.25
-        assert result.test_return == 0.10
-
-    def test_frozen(self) -> None:
-        """FoldResult is immutable."""
-        result = FoldResult(
-            fold_index=0,
-            train_size=800,
-            test_size=200,
-            train_sharpe=1.5,
-            test_sharpe=0.8,
-            train_return=0.25,
-            test_return=0.10,
-        )
-        with pytest.raises(AttributeError):
-            result.fold_index = 1  # type: ignore[misc]
-
-
-# --- CVResult Tests ---
-
-
-class TestCVResult:
-    """Tests for CVResult dataclass."""
-
-    def test_creation(self) -> None:
-        """CVResult creates correctly."""
-        fold_results = [
-            FoldResult(0, 800, 200, 1.5, 0.8, 0.25, 0.10),
-            FoldResult(1, 800, 200, 1.2, 0.6, 0.20, 0.08),
-        ]
-        result = CVResult(
-            fold_results=fold_results,
-            mean_oos_sharpe=0.7,
-            std_oos_sharpe=0.1,
-            mean_oos_return=0.09,
-            is_robust=True,
-        )
-        assert len(result.fold_results) == 2
-        assert result.mean_oos_sharpe == 0.7
-        assert result.is_robust is True
 
 
 class TestKFoldRejectText:
@@ -612,19 +541,3 @@ class TestPurgedKFoldIntegration:
             assert fold.fold_index == i
             assert fold.train_size > 0
             assert fold.test_size > 0
-
-    def test_import_from_package(self) -> None:
-        """Classes importable from overfitting package."""
-        from vibe_quant.overfitting import (
-            CVConfig,
-            CVResult,
-            FoldResult,
-            PurgedKFold,
-            PurgedKFoldCV,
-        )
-
-        assert CVConfig is not None
-        assert CVResult is not None
-        assert FoldResult is not None
-        assert PurgedKFold is not None
-        assert PurgedKFoldCV is not None

@@ -918,7 +918,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         ).fetchone()
         is not None
     )
-    conn.executescript(SCHEMA_SQL)
+    # A brand-new database is built in one transaction: faster than a commit per
+    # statement, and a crash midway leaves no half-built schema behind.
+    conn.executescript(SCHEMA_SQL if existed else f"BEGIN IMMEDIATE;{SCHEMA_SQL};COMMIT;")
     # Only a genuinely absent row is (re-)created, and only a failure of THAT
     # insert is reported as an unreseedable kill-switch row: a held writer lock
     # while the row is present must stay the plain OperationalError.

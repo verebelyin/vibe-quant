@@ -41,34 +41,6 @@ def _assert_usable(chrom: StrategyChromosome) -> None:
             assert lo <= gene.parameters[name] <= hi
 
 
-class TestStrategyGene:
-    def test_create_basic(self) -> None:
-        gene = StrategyGene(
-            indicator_type="RSI",
-            parameters={"period": 14},
-            condition="crosses_below",
-            threshold=30.0,
-        )
-        assert gene.indicator_type == "RSI"
-        assert gene.parameters == {"period": 14}
-        assert gene.condition == "crosses_below"
-        assert gene.threshold == 30.0
-
-    def test_mutable(self) -> None:
-        gene = StrategyGene("EMA", {"period": 20}, "greater_than", 0.0)
-        gene.threshold = 50.0
-        assert gene.threshold == 50.0
-
-    def test_all_indicators_representable(self) -> None:
-        """Every pool indicator can be instantiated as a gene."""
-        for name, ind_def in INDICATOR_POOL.items():
-            params: dict[str, int | float] = {
-                k: int(lo) for k, (lo, _hi) in ind_def.param_ranges.items()
-            }
-            gene = StrategyGene(name, params, "greater_than", 0.0)
-            assert gene.indicator_type == name
-
-
 # =============================================================================
 # Random generation
 # =============================================================================

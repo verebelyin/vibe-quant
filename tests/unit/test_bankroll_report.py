@@ -1230,7 +1230,7 @@ def test_worker_crash_fails_only_its_row(world: World, monkeypatch: pytest.Monke
     _spawn_world(world, monkeypatch, {"2.0": "die", "0.5": "slow"})
     reports = []
     for workers in (2, 1):
-        _r, report_id, _j, code = world.launch({"workers": workers})
+        _r, report_id, _j, code = world.launch({"multiples": [0.5, 1.0, 2.0], "workers": workers})
         row = world.report(report_id)
         assert (code, row["status"]) == (0, "completed"), row["error_message"]
         reports.append(row["report"])
@@ -1291,18 +1291,18 @@ def _recording_connect(database, *args, **kwargs):
     return _connect(database, *args, **kwargs)
 sqlite3.connect = _recording_connect
 """
-REAL_START, REAL_END = "2025-03-01", "2025-06-01"
+REAL_START, REAL_END = "2025-03-01", "2025-04-01"
 
 
 def _real_archive(path: Path, symbol: str) -> Path:
-    """Nonzero 8h funding + Vision intervals over the 3-month window (plus margins)."""
+    """Nonzero 8h funding + Vision intervals over the window (plus margins)."""
     from datetime import UTC, datetime
 
     from vibe_quant.data.archive import RawDataArchive
 
     day = 86_400_000
     start = int(datetime(2025, 3, 1, tzinfo=UTC).timestamp() * 1000) - 3 * day
-    end = int(datetime(2025, 6, 1, tzinfo=UTC).timestamp() * 1000) + 2 * day
+    end = int(datetime(2025, 4, 1, tzinfo=UTC).timestamp() * 1000) + 2 * day
     settlements = range(start, end, 8 * 3_600_000)
     archive = RawDataArchive(path)
     try:
@@ -1325,9 +1325,9 @@ def _tree_digest(root: Path) -> dict[str, tuple[int, int]]:
     }
 
 
-@pytest.mark.slow(reason="real NT validation run() + two 3-engine reports in fresh processes")
+@pytest.mark.slow(reason="real NT validation run() + two 2-engine reports in fresh processes")
 def test_real_report_fresh_process(tmp_path: Path) -> None:
-    """A real 1-symbol 4h 3-month funded parent (isolated, leverage 50: liquidated).
+    """A real 1-symbol 4h one-month funded parent (isolated, leverage 50: liquidated).
 
     Fresh CLI processes, spawned workers: every worker opens only the report's archive
     snapshot; the baseline equals the parent's stored headline exactly and the k=1 row is
@@ -1339,19 +1339,16 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
     import subprocess
     import sys
 
-    from tests.unit.test_validation_variant import _BARS, _NEEDED, CATALOG, clone_catalog
+    from tests.unit.test_validation_variant import _BARS, _NEEDED, clone_catalog
     from vibe_quant.validation.runner import ValidationRunner
 
     mark = "BTCUSDT-PERP.BINANCE-1-MINUTE-MARK-EXTERNAL"
     if not all((_BARS / d).is_dir() for d in (*_NEEDED, mark)):
         pytest.skip("needs the BTCUSDT 4h, 1m and 1m MARK catalog")
     db = tmp_path / "state.db"
-    catalog = clone_catalog(tmp_path / "catalog", ["BTCUSDT"])
-    subprocess.run(
-        ["cp", "-c", "-R", str(CATALOG.resolve() / "data" / "bar" / mark),
-         str(catalog / "data" / "bar" / mark)],
-        check=True,
-    )  # fmt: skip
+    catalog = clone_catalog(
+        tmp_path / "catalog", ["BTCUSDT"], ["4-HOUR-LAST", "1-MINUTE-LAST", "1-MINUTE-MARK"]
+    )
     archive = _real_archive(tmp_path / "raw_data.db", "BTCUSDT")
     hasher = dsl_hasher(NAME)
     params = {"liquidation_mode": "isolated", "leverage": 50, "max_position_pct": 1.0}
@@ -1389,7 +1386,7 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
             stored_identity = json.loads(sm.get_backtest_result(run_id)["notes"])  # type: ignore[index]
             assert hasher(dict(RSI_DSL)) == stored_identity["validation_input"]["dsl_sha256"]
             report_id, job_id = sm.admit_bankroll_report(
-                run_id, {"multiples": [0.5, 1.0, 2.0], "workers": workers},
+                run_id, {"multiples": [1.0, 2.0], "workers": workers},
                 dsl_hash=hasher, job_alive=alive, terminate=never_signal,
             )  # fmt: skip
         finally:
@@ -1425,7 +1422,7 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
             pid, path = line.split("\t")
             opened.setdefault(int(pid), set()).add(path)
         workers_opened = {p: s for p, s in opened.items() if p != proc.pid}
-        assert len(workers_opened) == 3, opened  # one process per engine run
+        assert len(workers_opened) == 2, opened  # one process per engine run
         for paths in workers_opened.values():
             resolved = {Path(x.removeprefix("file:").split("?")[0]).resolve() for x in paths}
             assert resolved == {snapshot_db.resolve()}, paths

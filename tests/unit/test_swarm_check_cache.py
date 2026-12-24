@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -79,7 +81,7 @@ def _git(repo: Path, *args: str) -> str:
         "GIT_AUTHOR_EMAIL": "g@t",
         "GIT_COMMITTER_NAME": "g",
         "GIT_COMMITTER_EMAIL": "g@t",
-        "PATH": "/usr/bin:/bin",
+        "PATH": os.environ["PATH"],
     }
     return subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env=env
@@ -136,7 +138,23 @@ class _Pytest:
 _SELECTED = ["tests/unit/test_foo.py", "tests/unit/test_other.py", "tests/unit/test_tool.py"]
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _template(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The start repo is built once (seven git processes); each test works on its own copy."""
+    global _TEMPLATE
+    _TEMPLATE = tmp_path_factory.mktemp("cache-repo")
+    _build_cache_repo(_TEMPLATE)
+
+
+_TEMPLATE = Path()
+
+
 def _cache_repo(tmp_path: Path) -> Path:
+    shutil.copytree(_TEMPLATE, tmp_path, dirs_exist_ok=True)
+    return tmp_path / "wt"
+
+
+def _build_cache_repo(tmp_path: Path) -> None:
     """main: three modules and three tests; feature: one commit changing all three modules.
     test_tool.py reaches scripts/agents/tool.py only BY PATH (the board_io case)."""
     repo = tmp_path / "wt"
@@ -166,7 +184,6 @@ def _cache_repo(tmp_path: Path) -> Path:
             "scripts/agents/tool.py": "T = 2\n",
         },
     )
-    return repo
 
 
 def _main_env(main: Path) -> None:

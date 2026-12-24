@@ -30,6 +30,7 @@ from tests.unit.test_plugins.test_tv_ma_plugins import (
     _frame,
     _merged,
     assert_identical,
+    each_with_a_tf,
     n_for_two_trims,
     ohlc_bars,
     r_ema,
@@ -435,8 +436,7 @@ ST_PARAMS = [
 ]
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("params", ST_PARAMS)
+@pytest.mark.parametrize("params,tf", each_with_a_tf(ST_PARAMS))
 def test_supertrend_runtime_equals_reference_through_two_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -503,8 +503,7 @@ SL_PARAMS = [
 ]
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("params", SL_PARAMS)
+@pytest.mark.parametrize("params,tf", each_with_a_tf(SL_PARAMS))
 def test_signal_levels_runtime_equals_reference_through_two_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -524,8 +523,7 @@ def test_signal_levels_sma_atr_is_exact_on_a_trimmed_buffer(
 ICH_PARAMS = [{}, {"conversion_period": 3, "base_period": 5, "span_period": 8, "offset": 2}]
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("params", ICH_PARAMS)
+@pytest.mark.parametrize("params,tf", each_with_a_tf(ICH_PARAMS))
 def test_ichimoku_lead_exact_through_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -582,13 +580,14 @@ RSI_PARAMS = [
 ]
 
 
-@pytest.mark.parametrize("tf", TFS)
 @pytest.mark.parametrize(
-    "params",
-    [
-        {"period": 5, "lb_left": 2, "lb_right": 2, "take_profit_level": 60.0},
-        {"period": 4, "take_profit_level": 55.0, "offset": 1},
-    ],
+    "params,tf",
+    each_with_a_tf(
+        [
+            {"period": 5, "lb_left": 2, "lb_right": 2, "take_profit_level": 60.0},
+            {"period": 4, "take_profit_level": 55.0, "offset": 1},
+        ]
+    ),
 )
 def test_rsi_div_long_exit_pulse_matches_reference_through_two_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
@@ -604,8 +603,7 @@ def test_rsi_div_long_exit_pulse_matches_reference_through_two_trims(
     assert sum(want["long_exit"]) >= 1, "the fixture must fire the exit pulse"
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("params", RSI_PARAMS)
+@pytest.mark.parametrize("params,tf", each_with_a_tf(RSI_PARAMS))
 def test_rsi_div_runtime_equals_reference_through_two_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

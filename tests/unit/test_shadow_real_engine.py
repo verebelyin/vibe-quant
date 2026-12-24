@@ -1,8 +1,8 @@
 """Shadow tracker acceptance on the real NautilusTrader engine and the real BTC/ETH catalog.
 
 The tracker's unit tests (``test_shadow_tracker.py``) drive a fake ``run_frozen``. Here the
-real validation engine runs on an APFS clone of the real catalog and a slim copy of the real
-archive (BTCUSDT/ETHUSDT rows since 2026-05-01, copied through a read-only attach), so
+real validation engine runs on private slices of the real catalog and the real archive
+(BTCUSDT/ETHUSDT, DATA_START..DATA_END, the archive copied through a read-only attach), so
 nothing under ``data/`` is written.
 
 R-prov (design arch-c7-2): a run that ends earlier must reproduce the longer run's daily
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -29,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.catalog_slice import slice_catalog
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.shadow import tracker
@@ -46,7 +46,9 @@ SRC_CATALOG = REPO / "data" / "catalog"
 SRC_ARCHIVE = REPO / "data" / "archive" / "raw_data.db"
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
 SERIES = ("4-HOUR-LAST", "1-MINUTE-LAST", "1-MINUTE-MARK")
-ARCHIVE_SINCE = datetime(2026, 5, 1, tzinfo=UTC)
+# The private catalog and archive hold these days: a week before the earliest run start to
+# past NEEDED_C (both real stores grow every day; the tests must not).
+DATA_START, DATA_END = "2026-07-12", "2026-11-10"
 # The last update below asks for days through 2026-11-07, so coverage must reach C >= 11-08.
 NEEDED_C = date(2026, 11, 8)
 UPDATE_BUDGET_S = 180.0
@@ -71,48 +73,29 @@ PREREG = (
 
 @dataclass(frozen=True)
 class Market:
-    """A private catalog clone and archive copy (both under the test's tmp dir)."""
+    """A private catalog slice and archive copy (both under the test's tmp dir)."""
 
     catalog: Path
     archive: Path
 
 
-def _clone_catalog(dst: Path) -> None:
-    """APFS clone (``cp -c``) of BTC/ETH instruments and their 4h, 1m and 1m MARK bars."""
-    src = SRC_CATALOG.resolve()
-    for sym in SYMBOLS:
-        inst = f"{sym}-PERP.BINANCE"
-        pairs = [
-            (src / "data" / "crypto_perpetual" / inst, dst / "data" / "crypto_perpetual" / inst)
-        ]
-        pairs += [
-            (
-                src / "data" / "bar" / f"{inst}-{s}-EXTERNAL",
-                dst / "data" / "bar" / f"{inst}-{s}-EXTERNAL",
-            )
-            for s in SERIES
-        ]
-        for s, d in pairs:
-            d.parent.mkdir(parents=True, exist_ok=True)
-            done = subprocess.run(["cp", "-c", "-R", str(s), str(d)], capture_output=True)
-            if done.returncode != 0:
-                pytest.skip(f"cp -c clone unsupported here: {done.stderr!r}")
-
-
 def _copy_archive(dst: Path) -> None:
-    """BTC/ETH 1m klines, 1m mark klines, funding and intervals since ARCHIVE_SINCE."""
+    """BTC/ETH 1m klines, 1m mark klines, funding and intervals of DATA_START..DATA_END."""
     arch = RawDataArchive(dst)
     _ = arch.conn  # creates the schema
     arch.close()
-    since = int(ARCHIVE_SINCE.timestamp() * 1000)
+    since, until = (
+        int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1000)
+        for day in (DATA_START, DATA_END)
+    )
     con = sqlite3.connect(f"file:{dst}", uri=True)
     try:
         con.execute("ATTACH DATABASE ? AS src", (f"file:{SRC_ARCHIVE.resolve()}?mode=ro",))
         for table, where in (
-            ("raw_klines", "interval = '1m' AND open_time >= ?"),
-            ("raw_mark_klines", "interval = '1m' AND open_time >= ?"),
-            ("raw_funding_rates", "funding_time >= ?"),
-            ("raw_funding_intervals", "funding_time >= ?"),
+            ("raw_klines", "interval = '1m' AND open_time >= ? AND open_time < ?"),
+            ("raw_mark_klines", "interval = '1m' AND open_time >= ? AND open_time < ?"),
+            ("raw_funding_rates", "funding_time >= ? AND funding_time < ?"),
+            ("raw_funding_intervals", "funding_time >= ? AND funding_time < ?"),
         ):
             cols = ", ".join(
                 r[1] for r in con.execute(f"PRAGMA main.table_info({table})") if r[1] != "id"
@@ -121,7 +104,7 @@ def _copy_archive(dst: Path) -> None:
                 con.execute(
                     f"INSERT INTO main.{table} ({cols}) SELECT {cols} FROM src.{table} "
                     f"WHERE symbol = ? AND {where}",
-                    (sym, since),
+                    (sym, since, until),
                 )
         con.commit()
     finally:
@@ -141,7 +124,7 @@ def market(tmp_path_factory: pytest.TempPathFactory) -> Market:
         pytest.skip(f"needs the real catalog series and archive (missing: {missing or 'archive'})")
     root = tmp_path_factory.mktemp("shadow_real")
     m = Market(root / "catalog", root / "raw_data.db")
-    _clone_catalog(m.catalog)
+    slice_catalog(SRC_CATALOG, m.catalog, SYMBOLS, SERIES, DATA_START, DATA_END)
     _copy_archive(m.archive)
     c_day, why = coverage_day(
         SYMBOLS,
@@ -149,7 +132,7 @@ def market(tmp_path_factory: pytest.TempPathFactory) -> Market:
         catalog=m.catalog,
         archive=m.archive,
         mark=True,
-        run_start=date(2026, 6, 1),
+        run_start=date(2026, 7, 19),
     )
     if c_day < NEEDED_C:
         pytest.skip(f"data covers only through C = {c_day} ({why}); needs {NEEDED_C}")
@@ -205,13 +188,13 @@ def _held_across(short: ValidationResult, long: ValidationResult, end: str) -> N
 
 
 MODES = {
-    "4h_market": Mode(("BTCUSDT",), "4h", {}, "2026-06-01", "2026-07-25", "2026-08-01"),
-    "1m_market": Mode(("BTCUSDT",), "1m", {}, "2026-08-01", "2026-08-08", "2026-08-15"),
+    "4h_market": Mode(("BTCUSDT",), "4h", {}, "2026-08-01", "2026-08-15", "2026-08-22"),
+    "1m_market": Mode(("BTCUSDT",), "1m", {}, "2026-08-01", "2026-08-04", "2026-08-07"),
     "4h_post_only": Mode(
         ("BTCUSDT",),
         "4h",
         {"entry_order": "post_only", "maker_offset_ticks": 1},
-        "2026-06-01",
+        "2026-08-01",
         "2026-08-25",
         "2026-09-01",
         _maker_filled,
@@ -222,7 +205,7 @@ MODES = {
         ("BTCUSDT",),
         "4h",
         {"liquidation_mode": "cross"},
-        "2026-06-01",
+        "2026-08-01",
         "2026-08-25",
         "2026-09-01",
         _liquidation("cross", liquidated=False),
@@ -233,15 +216,15 @@ MODES = {
         "1m",
         {"liquidation_mode": "isolated", "leverage": 125},
         "2026-08-01",
-        "2026-08-08",
-        "2026-08-15",
+        "2026-08-04",
+        "2026-08-07",
         _liquidation("isolated", liquidated=True),
     ),
     "4h_held_btc_eth": Mode(
         ("BTCUSDT", "ETHUSDT"),
         "4h",
         {},
-        "2026-06-01",
+        "2026-08-01",
         "2026-08-25",
         "2026-09-01",
         _held_across,
@@ -310,9 +293,9 @@ ROWS: tuple[tuple[str, tuple[str, ...], dict[str, object]], ...] = (
     ("1m BTC", ("BTCUSDT",), DSL_1M),
 )
 ENROL_NOW = datetime(2026, 11, 1, 12, tzinfo=UTC)
-BACKDATE = 61  # enrolled 2026-09-01 12:00 -> first forward day F = 2026-09-02
-WARMUP = 30  # run_start = 2026-08-03
-FIRST = date(2026, 9, 2)
+BACKDATE = 8  # enrolled 2026-10-24 12:00 -> first forward day F = 2026-10-25
+WARMUP = 30  # run_start = 2026-09-25
+FIRST = date(2026, 10, 25)
 
 
 def _timed_run_frozen(log: list[tuple[str, float]]) -> Callable[..., object]:
@@ -385,7 +368,7 @@ def test_update_three_real_rows(
         return {label: by_id[i] for label, i in ids.items()}
 
     for row in rows().values():
-        assert (row["first_day"], row["run_start"]) == ("2026-09-02", "2026-08-03")
+        assert (row["first_day"], row["run_start"]) == ("2026-10-25", "2026-09-25")
 
     # pass 1 (timed): today 11-01 -> C 10-31 -> committed through 10-30
     summary, wall = _update(state, market, date(2026, 11, 1))
@@ -399,7 +382,7 @@ def test_update_three_real_rows(
         assert (row["state"], row["committed_through"]) == ("tracking", "2026-10-30"), row
         days = state.get_shadow_days(ids[label])
         assert [d for d, _ in days] == list(
-            range(_epoch_day("2026-09-02"), _epoch_day("2026-10-31"))
+            range(_epoch_day("2026-10-25"), _epoch_day("2026-10-31"))
         )
         assert any(r != 0.0 for _, r in days), label  # the row really traded forward
         first_pass[label] = days

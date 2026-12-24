@@ -74,6 +74,8 @@ def test_main_runs_and_persists_result(tmp_path: Path, monkeypatch) -> None:
             "--db",
             str(db_path),
             "--mock",
+            "--max-workers",
+            "-1",
         ],
     )
 
@@ -120,6 +122,8 @@ def test_multi_seed_runs(tmp_path: Path, monkeypatch) -> None:
             "--db",
             str(db_path),
             "--mock",
+            "--max-workers",
+            "-1",
         ],
     )
 
@@ -174,6 +178,8 @@ def test_cross_window_metadata_persisted_to_notes(tmp_path: Path, monkeypatch) -
             "--db",
             str(db_path),
             "--mock",
+            "--max-workers",
+            "-1",
         ],
     )
 

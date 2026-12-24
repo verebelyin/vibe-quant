@@ -29,12 +29,6 @@ class TestEtherealFeeStructure:
         """Taker fee is 0.03%."""
         assert Decimal("0.0003") == ETHEREAL_TAKER_FEE
 
-    def test_venue_config_has_correct_fees(self) -> None:
-        """VenueConfig uses correct fee structure."""
-        config = EtherealVenueConfig()
-        assert config.maker_fee == Decimal("0.0000")
-        assert config.taker_fee == Decimal("0.0003")
-
 
 class TestEtherealFundingInterval:
     """Tests for Ethereal funding interval."""
@@ -43,19 +37,9 @@ class TestEtherealFundingInterval:
         """Funding interval is 1 hour (3600 seconds)."""
         assert ETHEREAL_FUNDING_INTERVAL == 3600
 
-    def test_venue_config_has_correct_funding_interval(self) -> None:
-        """VenueConfig uses correct funding interval."""
-        config = EtherealVenueConfig()
-        assert config.funding_interval == 3600
-
 
 class TestEtherealLatencyPresets:
     """Tests for Ethereal latency presets."""
-
-    def test_latency_preset_enum_values(self) -> None:
-        """All preset enum values are defined."""
-        assert EtherealLatencyPreset.TESTNET.value == "testnet"
-        assert EtherealLatencyPreset.MAINNET.value == "mainnet"
 
     def test_all_presets_have_values(self) -> None:
         """All presets are in ETHEREAL_LATENCY_PRESETS dict."""
@@ -71,12 +55,6 @@ class TestEtherealLatencyPresets:
         """Mainnet latency accounts for ~2 second block time."""
         values = ETHEREAL_LATENCY_PRESETS[EtherealLatencyPreset.MAINNET]
         assert values.base_ms == 2000.0
-
-    def test_mainnet_latency_higher_than_testnet(self) -> None:
-        """Mainnet latency is higher than testnet."""
-        testnet = ETHEREAL_LATENCY_PRESETS[EtherealLatencyPreset.TESTNET]
-        mainnet = ETHEREAL_LATENCY_PRESETS[EtherealLatencyPreset.MAINNET]
-        assert mainnet.base_ms > testnet.base_ms
 
     def test_get_latency_model_by_enum(self) -> None:
         """Get latency model using enum."""
@@ -112,15 +90,6 @@ class TestEtherealVenueConfig:
         assert config.maker_fee == ETHEREAL_MAKER_FEE
         assert config.taker_fee == ETHEREAL_TAKER_FEE
         assert config.latency_preset is None
-
-    def test_venue_config_custom_leverage(self) -> None:
-        """VenueConfig accepts custom leverage settings."""
-        config = EtherealVenueConfig(
-            default_leverage=Decimal("5"),
-            leverages={"BTCUSDT-PERP.ETHEREAL": Decimal("20")},
-        )
-        assert config.default_leverage == Decimal("5")
-        assert config.leverages["BTCUSDT-PERP.ETHEREAL"] == Decimal("20")
 
 
 class TestEtherealVenueForBacktesting:

@@ -199,15 +199,6 @@ def test_run_no_longer_accepts_num_observations(tmp_path: Path) -> None:
         pipeline.close()
 
 
-def test_pipeline_uses_the_public_migrate_add_columns() -> None:
-    """pipeline.py must reach the helper through schema's public name, not the private one."""
-    import vibe_quant.db.schema as schema
-    import vibe_quant.overfitting.pipeline as pipeline_module
-
-    assert schema.migrate_add_columns is not None
-    assert pipeline_module.migrate_add_columns is schema.migrate_add_columns
-
-
 def test_recheck_consumes_the_record_discovery_actually_writes(tmp_path: Path) -> None:
     """Contract with ``apply_discovery_dsr_returns``: its real record promotes to the
     same Sharpe/moments/T, and rechecking at the run's own N reproduces its p-value

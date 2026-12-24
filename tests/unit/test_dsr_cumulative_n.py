@@ -779,7 +779,7 @@ def _main_notes(
         "prog", "--run-id", str(run_id), "--population-size", "6", "--max-generations", "2",
         "--elite-count", "1", "--symbols", "BTCUSDT", "--timeframe", "1h",
         "--start-date", "2025-01-01", "--end-date", "2025-02-01",
-        "--num-seeds", str(num_seeds), "--db", str(db_path), "--mock",
+        "--num-seeds", str(num_seeds), "--db", str(db_path), "--mock", "--max-workers", "-1",
     ]  # fmt: skip
     monkeypatch.setattr("sys.argv", argv)
     assert cli.main() == 0

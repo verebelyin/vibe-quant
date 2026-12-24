@@ -10,7 +10,6 @@ rows' helpers (``account_env``, ``is_key_rotation``) it now owns.
 
 from __future__ import annotations
 
-import inspect
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -49,43 +48,6 @@ def _save_raw(store: StatePersistence, trader_id: str, node_status: str) -> None
         (trader_id, node_status),
     )
     store.conn.commit()
-
-
-def test_module_owns_the_six_lookups() -> None:
-    """One module, six functions: three reads, the gate, and the rotation helpers."""
-    for name in (
-        "latest_own",
-        "latest_in_env",
-        "newer_other",
-        "has_prior_state",
-        "account_env",
-        "is_key_rotation",
-    ):
-        assert callable(getattr(lineage, name, None)), name
-
-
-def test_every_lookup_takes_the_store_first() -> None:
-    """The connection is the caller's: no hidden store, no module-level connection."""
-    for name in ("latest_own", "latest_in_env", "newer_other", "has_prior_state"):
-        first = next(iter(inspect.signature(getattr(lineage, name)).parameters))
-        assert first == "store", name
-
-
-def test_store_no_longer_owns_the_lineage_lookups() -> None:
-    """The move is complete: one copy of each rule, in lineage."""
-    for name in (
-        "load_latest_account_checkpoint",
-        "load_latest_env_checkpoint",
-        "load_newer_account_checkpoint",
-        "has_account_checkpoint",
-    ):
-        assert not hasattr(StatePersistence, name), name
-
-
-def test_row_to_checkpoint_is_public() -> None:
-    """One parser, public, so lineage does not carry a second copy."""
-    assert callable(StatePersistence.row_to_checkpoint)
-    assert not hasattr(StatePersistence, "_row_to_checkpoint")
 
 
 @pytest.mark.parametrize(

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.catalog_slice import slice_catalog
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.parser import validate_strategy_dict
@@ -98,27 +99,11 @@ IDENTITY_KEYS = {
 # --- fixtures -----------------------------------------------------------------
 
 
-def clone_catalog(dst: Path, symbols: Sequence[str]) -> Path:
-    """APFS clone (``cp -c``) of the symbols' instruments and 4h/1m LAST bars."""
-    src = CATALOG.resolve()
-    for symbol in symbols:
-        inst = f"{symbol}-PERP.BINANCE"
-        pairs = [
-            (src / "data" / "crypto_perpetual" / inst, dst / "data" / "crypto_perpetual" / inst)
-        ]
-        pairs += [
-            (
-                src / "data" / "bar" / f"{inst}-{tf}-LAST-EXTERNAL",
-                dst / "data" / "bar" / f"{inst}-{tf}-LAST-EXTERNAL",
-            )
-            for tf in ("4-HOUR", "1-MINUTE")
-        ]
-        for s, d in pairs:
-            d.parent.mkdir(parents=True, exist_ok=True)
-            done = subprocess.run(["cp", "-c", "-R", str(s), str(d)], capture_output=True)
-            if done.returncode != 0:
-                pytest.skip(f"cp -c clone unsupported here: {done.stderr!r}")
-    return dst
+def clone_catalog(
+    dst: Path, symbols: Sequence[str], series: Sequence[str] = ("4-HOUR-LAST", "1-MINUTE-LAST")
+) -> Path:
+    """A private catalog with the symbols' real bars around the START..END window."""
+    return slice_catalog(CATALOG, dst, symbols, series, "2025-02-25", "2025-04-05")
 
 
 def funded_archive(path: Path, symbols: Sequence[str], *, taker: bool = False) -> Path:

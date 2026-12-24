@@ -11,7 +11,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 from vibe_quant.dsl.plugin_scaffold import (
-    VALID_CATEGORIES,
     _normalize_name,
     main,
     scaffold_plugin,
@@ -202,8 +201,3 @@ def test_scaffold_generated_test_passes(tmp_path: Path) -> None:
     assert result.returncode == 0, (
         f"Generated test failed.\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
-
-
-def test_valid_categories_are_reasonable() -> None:
-    assert "Trend" in VALID_CATEGORIES
-    assert "Custom" in VALID_CATEGORIES

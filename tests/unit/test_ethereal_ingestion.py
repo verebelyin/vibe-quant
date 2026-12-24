@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from vibe_quant.ethereal.ingestion import (
-    ETHEREAL_TIMEFRAMES,
     EtherealArchive,
     _safe_years_ago,
     archive_to_catalog,
@@ -470,12 +469,3 @@ class TestSafeYearsAgo:
         d = datetime(2024, 2, 29, tzinfo=UTC)
         result = _safe_years_ago(d, 4)
         assert result == datetime(2020, 2, 29, tzinfo=UTC)
-
-
-class TestSupportedTimeframes:
-    """Tests for supported timeframes constant."""
-
-    def test_all_timeframes_present(self) -> None:
-        """Should have all expected timeframes."""
-        expected = ["1m", "5m", "15m", "1h", "4h", "1d"]
-        assert expected == ETHEREAL_TIMEFRAMES

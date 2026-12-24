@@ -43,7 +43,6 @@ from tests.unit.test_paper_warmup_node import _make, _source
 from vibe_quant.data.catalog import get_bar_type
 from vibe_quant.data.downloader import RestDownloadError
 from vibe_quant.nt_compat import retain_log_guard
-from vibe_quant.paper import node as node_mod
 from vibe_quant.paper import warmup
 from vibe_quant.paper.guard import GuardState
 from vibe_quant.paper.node import NodeState
@@ -291,8 +290,3 @@ async def test_failed_topup_keeps_the_session_with_entries_off_and_touches_no_or
         assert _entries() == []
     finally:
         await _stop(node, run_loop)
-
-
-def test_node_module_has_no_cold_atr_refusal_left() -> None:
-    assert not hasattr(node_mod, "_check_atr_warmup")
-    assert not hasattr(node_mod, "_MAX_ATR_WARMUP_SECONDS")

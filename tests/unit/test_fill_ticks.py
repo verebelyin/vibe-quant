@@ -184,8 +184,8 @@ def test_concurrent_processes_one_valid_dir(tmp_path: Path) -> None:
     cat = tmp_path / "catalog"
     _write_catalog(cat, _minutes(DAY0, 7 * 24 * 60))  # enough work that unlocked builds overlap
     end = DAY0 + 7 * 24 * HOUR - 2 * MIN
-    with mp.get_context("spawn").Pool(8) as pool:
-        out = pool.map(_worker, [(str(cat), DAY0, end)] * 8, chunksize=1)
+    with mp.get_context("spawn").Pool(4) as pool:
+        out = pool.map(_worker, [(str(cat), DAY0, end)] * 4, chunksize=1)
     assert len(set(out)) == 1
     d = _only_dir(tmp_path)
     assert str(d) == out[0]

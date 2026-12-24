@@ -175,13 +175,14 @@ def _walk(n: int, seed: int) -> pd.DataFrame:
 # --- bit identity ------------------------------------------------------------------------
 
 
-@pytest.mark.slow(reason="3.2M real bars x old and new ADX + VIDYA kernels, ~5 s")
 @pytest.mark.skipif(not (REAL_CATALOG / "data" / "bar" / BTC_1M).is_dir(), reason="no real catalog")
 def test_real_btc_1m_origin_history_vidya_and_adx26_are_bit_identical() -> None:
-    """Every bar of the BTC 1m origin history up to 2026-03-08 (the 03-01..03-08 run included)."""
+    """The last 400,000 BTC 1m bars (nine months) up to 2026-03-08, the 03-01..03-08 run
+    included. Both kernels carry state from bar to bar, so one differing bar would show."""
     hist = nt_runner._decode_bar_file(str(REAL_CATALOG), BTC_1M)
     assert hist is not None
-    keep = hist["ts_init"] < RUN_END_NS
+    end = int(np.searchsorted(hist["ts_init"], RUN_END_NS))
+    keep = slice(end - 400_000, end)
     frame = pd.DataFrame({k: hist[k][keep] for k in ("open", "high", "low", "close", "volume")})
     old, new = _old_and_new(frame)
     run = hist["ts_init"][keep] >= RUN_START_NS

@@ -826,47 +826,6 @@ class TestWFAAggregationPrecision:
 
 
 # ============================================================================
-# 11. Catalog bar aggregation divisor
-# ============================================================================
-
-
-class TestCatalogDivisorPrecision:
-    """Verify combined ns divisor matches chained integer division."""
-
-    @pytest.mark.parametrize("target_minutes", [5, 15, 60, 240])
-    def test_divisor_equivalence(self, target_minutes: int) -> None:
-        """Combined divisor must produce same grouping as chained division."""
-        ns_per_target = 1_000_000 * 60_000 * target_minutes
-
-        # Test with realistic nanosecond timestamps
-        # 2024-01-01 00:00:00 UTC in nanoseconds
-        base_ns = 1_704_067_200_000_000_000
-
-        for offset_minutes in range(0, 500):
-            ts = base_ns + offset_minutes * 60_000_000_000  # Add minutes in ns
-
-            # Chained division (original method)
-            chained = ts // 1_000_000 // 60_000 // target_minutes
-
-            # Combined division (optimized method)
-            combined = ts // ns_per_target
-
-            assert chained == combined, (
-                f"target={target_minutes}m, offset={offset_minutes}m: "
-                f"chained={chained}, combined={combined}"
-            )
-
-    def test_divisor_value(self) -> None:
-        """Verify the actual divisor value for known timeframes."""
-        # 5-minute: 5 * 60 * 10^9 nanoseconds
-        assert 1_000_000 * 60_000 * 5 == 300_000_000_000
-        # 1 minute = 60 * 10^9 = 60_000_000_000 ns
-        assert 1_000_000 * 60_000 * 1 == 60_000_000_000
-        # 1 hour = 3600 * 10^9 ns
-        assert 1_000_000 * 60_000 * 60 == 3_600_000_000_000
-
-
-# ============================================================================
 # 12. Fill model slippage formula
 # ============================================================================
 

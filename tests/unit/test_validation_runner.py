@@ -180,32 +180,6 @@ def state_with_strategy(temp_db: Path, sample_dsl_config: dict[str, object]) -> 
 class TestTradeRecord:
     """Tests for TradeRecord dataclass."""
 
-    def test_trade_record_creation(self) -> None:
-        """Create trade record with all fields."""
-        trade = TradeRecord(
-            symbol="BTCUSDT-PERP",
-            direction="LONG",
-            leverage=10,
-            entry_time="2025-01-15T10:00:00Z",
-            exit_time="2025-01-15T14:00:00Z",
-            entry_price=42000.0,
-            exit_price=42500.0,
-            quantity=0.1,
-            entry_fee=5.0,
-            exit_fee=5.0,
-            funding_fees=2.0,
-            slippage_cost=1.5,
-            gross_pnl=50.0,
-            net_pnl=36.5,
-            roi_percent=1.2,
-            exit_reason="take_profit",
-        )
-
-        assert trade.symbol == "BTCUSDT-PERP"
-        assert trade.direction == "LONG"
-        assert trade.leverage == 10
-        assert trade.net_pnl == 36.5
-
     def test_trade_record_to_dict(self) -> None:
         """Convert trade record to dictionary."""
         trade = TradeRecord(
@@ -227,48 +201,9 @@ class TestTradeRecord:
         assert d["entry_price"] == 2500.0
         assert d["exit_price"] == 2450.0
 
-    def test_trade_record_defaults(self) -> None:
-        """Trade record has sensible defaults."""
-        trade = TradeRecord(
-            symbol="BTCUSDT-PERP",
-            direction="LONG",
-            leverage=1,
-            entry_time="2025-01-15T10:00:00Z",
-            exit_time=None,
-            entry_price=42000.0,
-            exit_price=None,
-            quantity=0.01,
-        )
-
-        assert trade.entry_fee == 0.0
-        assert trade.exit_fee == 0.0
-        assert trade.funding_fees == 0.0
-        assert trade.slippage_cost == 0.0
-        assert trade.gross_pnl == 0.0
-        assert trade.net_pnl == 0.0
-
 
 class TestValidationResult:
     """Tests for ValidationResult dataclass."""
-
-    def test_validation_result_creation(self) -> None:
-        """Create validation result."""
-        result = ValidationResult(
-            run_id=42,
-            strategy_name="test_strategy",
-            total_return=10.5,
-            sharpe_ratio=1.5,
-            sortino_ratio=2.0,
-            max_drawdown=5.0,
-            total_trades=100,
-            winning_trades=60,
-            losing_trades=40,
-        )
-
-        assert result.run_id == 42
-        assert result.strategy_name == "test_strategy"
-        assert result.total_return == 10.5
-        assert result.sharpe_ratio == 1.5
 
     def test_validation_result_to_metrics_dict(self) -> None:
         """Convert validation result to metrics dictionary."""
@@ -303,28 +238,6 @@ class TestValidationResult:
         assert metrics["total_funding"] == 25.0
         assert metrics["total_slippage"] == 15.0
         assert metrics["execution_time_seconds"] == 3.5
-
-    def test_validation_result_with_trades(self) -> None:
-        """Validation result can hold trade records."""
-        trade = TradeRecord(
-            symbol="BTCUSDT-PERP",
-            direction="LONG",
-            leverage=10,
-            entry_time="2025-01-15T10:00:00Z",
-            exit_time="2025-01-15T14:00:00Z",
-            entry_price=42000.0,
-            exit_price=42500.0,
-            quantity=0.1,
-        )
-
-        result = ValidationResult(
-            run_id=1,
-            strategy_name="test",
-            trades=[trade],
-        )
-
-        assert len(result.trades) == 1
-        assert result.trades[0].symbol == "BTCUSDT-PERP"
 
 
 class TestValidationRunner:

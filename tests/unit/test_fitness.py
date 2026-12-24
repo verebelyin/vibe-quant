@@ -649,11 +649,6 @@ class TestSlTpPenalty:
         )
         assert cfg.min_trades == 75  # Should keep explicit value, not override to 100
 
-    def test_fitness_result_is_frozen(self) -> None:
-        r = _make_result()
-        with pytest.raises(AttributeError):
-            r.sharpe_ratio = 999.0  # type: ignore[misc]
-
 
 class TestEvaluationErrorMarker:
     def test_evaluate_single_records_error_on_raise(self) -> None:

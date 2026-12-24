@@ -268,6 +268,17 @@ def _isolate_paper_account_locks(tmp_path: Any) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _short_paper_seed(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seed a paper start with 1,000 bars, not 8,000: every node test replays the whole seed.
+
+    ``test_paper_warmup_*`` checks the seed itself and keeps the real length.
+    """
+    warmup = sys.modules.get("vibe_quant.paper.warmup")
+    if warmup is not None and not request.path.name.startswith("test_paper_warmup_"):
+        monkeypatch.setattr(warmup, "SEED_BARS", 1_000)
+
+
+@pytest.fixture(autouse=True)
 def _restore_aux_data_paths() -> Iterator[None]:
     """Undo ``aux_data.configure`` leaks: its archive/catalog paths are module globals.
 
@@ -359,6 +370,39 @@ def restore_ga_indicator_pool() -> Iterator[None]:
             else:
                 # First import happened inside the test: nothing had filtered it yet.
                 genome.MA_POOL.update(genome.build_ma_pool())
+
+
+#: Job modules that run an engine on the real catalog.
+_ENGINE_JOBS = frozenset({"vibe_quant", "vibe_quant.discovery", "vibe_quant.bankroll"})
+_REAL_POPEN = subprocess.Popen
+
+
+class _JobSubprocess:
+    """``subprocess`` as the job manager sees it: an engine job becomes ``sleep 5``.
+
+    A test that mocks ``subprocess.Popen`` still receives the real command.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(subprocess, name)
+
+    def Popen(self, command: list[str], **kwargs: Any) -> Any:  # noqa: N802
+        engine = command[1:2] == ["-m"] and command[2] in _ENGINE_JOBS
+        if engine and subprocess.Popen is _REAL_POPEN:
+            command = ["sleep", "5"]
+        return subprocess.Popen(command, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _launches_start_no_engine_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A launch endpoint under test starts a sleeping process, never a real backtest.
+
+    The endpoint returns as soon as the job is spawned, so the test ended while the run went
+    on over the real catalog: up to 30 CPU seconds per launch that no test looked at.
+    """
+    jobs = sys.modules.get("vibe_quant.jobs.manager")
+    if jobs is not None:
+        monkeypatch.setattr(jobs, "subprocess", _JobSubprocess())
 
 
 def _noop_data_precheck(*args: object, **kwargs: object) -> None:

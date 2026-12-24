@@ -204,6 +204,7 @@ def _feed_reference(strategy: Any, bars: list[Bar]) -> Signals:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow(reason="the generated feed replayed bar by bar over real data")
 @needs_catalog
 @needs_archive
 def test_asof_column_equals_generated_feed_bar_for_bar(_aux_data: None) -> None:
@@ -396,6 +397,7 @@ def test_registry_has_an_asof_context_spec() -> None:
     ]
 
 
+@pytest.mark.slow(reason="one generated-strategy run per context indicator")
 @needs_catalog
 @needs_archive
 @pytest.mark.parametrize("name", [n for n in _ASOF if n not in aux_data.POSITIONING_TYPES])
@@ -613,6 +615,7 @@ def _fills(positions: list[Any]) -> list[tuple[Any, ...]]:
     return out
 
 
+@pytest.mark.slow(reason="real NT engine run compared against the fast tier")
 @needs_catalog
 @needs_archive
 @pytest.mark.usefixtures("_aux_data")
@@ -620,7 +623,7 @@ def _fills(positions: list[Any]) -> list[tuple[Any, ...]]:
     ("genome", "start", "end"),
     [
         (_taker_willr(), "2026-03-06", "2026-03-07"),
-        (_taker_roc_crosses(), "2026-03-02", "2026-03-05"),
+        (_taker_roc_crosses(), "2026-03-02", "2026-03-04"),
     ],
     ids=["A_long_willr_1d", "B_both_cross_roc_3d"],
 )

@@ -1,8 +1,8 @@
 """R44: a real shadow update, triggered by the data-update hook, touches nothing but shadow state.
 
 Design arch-c7-2 contract row R44. A subprocess runs ``python -m vibe_quant.data update``'s
-``main`` (downloads stubbed: the network is guarded) on a private cwd: a hard-linked BTCUSDT
-catalog and a BTCUSDT-only archive cut from the real one. Guards: every socket connect / DNS
+``main`` (downloads stubbed: the network is guarded) on a private cwd: BTCUSDT-only
+slices of the last 75 days of the real catalog and archive. Guards: every socket connect / DNS
 lookup raises, importing ``vibe_quant.paper`` / ``vibe_quant.ethereal`` /
 ``nautilus_trader.adapters`` raises, and ``TradingNode.__init__`` raises. A backdated test row
 runs through the real engine on its catalog snapshot. The run must complete, run the engine
@@ -12,21 +12,25 @@ no snapshot dir left behind.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import subprocess
 import sys
 import textwrap
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
+from tests.unit.catalog_slice import slice_catalog
 
 _REPO = Path(__file__).resolve().parents[2]
 _REAL_CATALOG = _REPO / "data" / "catalog" / "data"
 _REAL_ARCHIVE = _REPO / "data" / "archive" / "raw_data.db"
 _SYM = "BTCUSDT"
-_CUT_MS = 1_756_684_800_000  # 2025-09-01: the archive slice the row's window needs
+_KEEP_MS = 75 * 86_400_000  # the archive slice kept: the row's ~5 weeks plus a margin
 
 _SCRIPT = textwrap.dedent(
     r"""
@@ -162,19 +166,16 @@ _SCRIPT = textwrap.dedent(
 )
 
 
-def _link_catalog(dst: Path) -> None:
-    for src in [
-        *(_REAL_CATALOG / "bar").glob(f"{_SYM}-PERP.BINANCE-*-LAST-EXTERNAL"),
-        _REAL_CATALOG / "crypto_perpetual" / f"{_SYM}-PERP.BINANCE",
-    ]:
-        for f in src.rglob("*"):
-            if f.is_file():
-                target = dst / "data" / f.relative_to(_REAL_CATALOG)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.link(f, target)
+def _slice_start() -> int:
+    """Open time (ms) the private slices start at: ``_KEEP_MS`` before the archive's last bar."""
+    with contextlib.closing(sqlite3.connect(f"file:{_REAL_ARCHIVE}?mode=ro", uri=True)) as real:
+        (last,) = real.execute(
+            "SELECT MAX(open_time) FROM raw_klines WHERE symbol = ? AND interval = '1m'", (_SYM,)
+        ).fetchone()
+    return int(last) - _KEEP_MS
 
 
-def _cut_archive(dst: Path) -> None:
+def _cut_archive(dst: Path, since_ms: int) -> None:
     from vibe_quant.data.archive import ARCHIVE_SCHEMA
 
     real = sqlite3.connect(f"file:{_REAL_ARCHIVE}?mode=ro", uri=True)
@@ -183,7 +184,7 @@ def _cut_archive(dst: Path) -> None:
     queries = {
         "raw_klines": (
             "SELECT * FROM raw_klines WHERE symbol = ? AND interval = '1m' AND open_time >= ?",
-            (_SYM, _CUT_MS),
+            (_SYM, since_ms),
         ),
         "raw_funding_rates": ("SELECT * FROM raw_funding_rates WHERE symbol = ?", (_SYM,)),
         "raw_funding_intervals": ("SELECT * FROM raw_funding_intervals WHERE symbol = ?", (_SYM,)),
@@ -207,8 +208,19 @@ def _cut_archive(dst: Path) -> None:
 )
 def test_real_update_touches_only_shadow_state(tmp_path: Path) -> None:
     (tmp_path / "data" / "archive").mkdir(parents=True)
-    _link_catalog(tmp_path / "data" / "catalog")
-    _cut_archive(tmp_path / "data" / "archive" / "raw_data.db")
+    since_ms = _slice_start()
+    slice_catalog(
+        _REAL_CATALOG.parent,
+        tmp_path / "data" / "catalog",
+        [_SYM],
+        [
+            d.name.removeprefix(f"{_SYM}-PERP.BINANCE-").removesuffix("-EXTERNAL")
+            for d in (_REAL_CATALOG / "bar").glob(f"{_SYM}-PERP.BINANCE-*-LAST-EXTERNAL")
+        ],
+        datetime.fromtimestamp(since_ms / 1000, UTC).isoformat(),
+        "2100-01-01",
+    )
+    _cut_archive(tmp_path / "data" / "archive" / "raw_data.db", since_ms)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TELEGRAM_", "HTTP", "HTTPS"))}
     out = subprocess.run(
         [sys.executable, "-c", _SCRIPT, str(tmp_path / "state.db")],

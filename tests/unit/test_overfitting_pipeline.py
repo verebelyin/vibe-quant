@@ -290,18 +290,6 @@ class TestFilterConfig:
         assert config.enable_wfa is False
         assert config.enable_purged_kfold is True
 
-    def test_custom_config(self) -> None:
-        """Can create custom config."""
-        config = FilterConfig(
-            enable_dsr=True,
-            enable_wfa=False,
-            enable_purged_kfold=True,
-            dsr_significance=0.01,
-            dsr_confidence_threshold=0.99,
-        )
-        assert config.dsr_significance == 0.01
-        assert config.dsr_confidence_threshold == 0.99
-
 
 class TestMockBacktestRunner:
     """Tests for MockBacktestRunner."""
@@ -513,30 +501,6 @@ class TestOverfittingPipeline:
             assert f["passed_deflated_sharpe"] in (1, None)
 
         pipeline.close()
-
-
-class TestCandidateResult:
-    """Tests for CandidateResult dataclass."""
-
-    def test_create_result(self) -> None:
-        """Can create candidate result."""
-        result = CandidateResult(
-            sweep_result_id=1,
-            run_id=1,
-            strategy_name="test",
-            parameters='{"period": 14}',
-            sharpe_ratio=2.0,
-            total_return=50.0,
-            passed_dsr=True,
-            passed_wfa=False,
-            passed_cv=None,
-            passed_all=False,
-        )
-        assert result.sweep_result_id == 1
-        assert result.passed_dsr is True
-        assert result.passed_wfa is False
-        assert result.passed_cv is None
-        assert result.passed_all is False
 
 
 class TestPipelineResult:

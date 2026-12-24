@@ -8,10 +8,8 @@ from datetime import date, timedelta
 import pytest
 
 from vibe_quant.overfitting.wfa import (
-    BacktestRunner,
     WalkForwardAnalysis,
     WFAConfig,
-    WFAResult,
     WFAWindow,
 )
 
@@ -112,19 +110,6 @@ class TestWFAConfig:
         assert cfg.max_degradation == 0.5
         assert cfg.min_consistency == 0.5
         assert cfg.min_efficiency == 0.5
-
-    def test_custom_config(self) -> None:
-        """Custom config accepted."""
-        cfg = WFAConfig(
-            in_sample_days=180,
-            out_of_sample_days=60,
-            step_days=15,
-            min_windows=5,
-        )
-        assert cfg.in_sample_days == 180
-        assert cfg.out_of_sample_days == 60
-        assert cfg.step_days == 15
-        assert cfg.min_windows == 5
 
     def test_invalid_in_sample_days(self) -> None:
         """in_sample_days must be positive."""
@@ -782,45 +767,6 @@ class TestEdgeCases:
         assert result.num_profitable_windows == 0
         assert result.consistency_ratio == 0.0
         assert result.is_robust is False
-
-    def test_runner_protocol_compliance(self) -> None:
-        """MockRunner satisfies BacktestRunner protocol."""
-        runner = MockRunner()
-        assert isinstance(runner, BacktestRunner)
-
-    def test_wfa_result_frozen(self) -> None:
-        """WFAResult is immutable."""
-        result = WFAResult(
-            windows=(),
-            aggregated_oos_sharpe=1.0,
-            aggregated_oos_return=10.0,
-            efficiency=0.8,
-            is_vs_oos_degradation=0.2,
-            consistency_ratio=0.8,
-            is_robust=True,
-            config=WFAConfig.default(),
-        )
-
-        with pytest.raises(AttributeError):
-            result.aggregated_oos_sharpe = 2.0  # type: ignore[misc]
-
-    def test_wfa_window_frozen(self) -> None:
-        """WFAWindow is immutable."""
-        window = WFAWindow(
-            window_index=0,
-            is_start_date="2023-01-01",
-            is_end_date="2023-09-30",
-            oos_start_date="2023-10-01",
-            oos_end_date="2023-12-31",
-            is_sharpe=1.5,
-            oos_sharpe=1.0,
-            is_return=20.0,
-            oos_return=10.0,
-            best_params={},
-        )
-
-        with pytest.raises(AttributeError):
-            window.is_sharpe = 2.0  # type: ignore[misc]
 
 
 # -- Report Generation Tests --

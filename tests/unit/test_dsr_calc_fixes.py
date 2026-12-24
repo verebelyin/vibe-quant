@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.overfitting.dsr import (
-    TRADING_DAYS_PER_YEAR,
     calculate_dsr,
     deannualize_sharpe,
 )
@@ -37,9 +36,6 @@ class TestDeannualizeSharpe:
 
     def test_custom_periods(self) -> None:
         assert deannualize_sharpe(3.0, periods_per_year=365) == pytest.approx(3.0 / math.sqrt(365))
-
-    def test_constant(self) -> None:
-        assert TRADING_DAYS_PER_YEAR == 252.0
 
 
 class TestComputeDayCount:

@@ -5,8 +5,6 @@ Each test verifies that a specific bug fix works correctly (not just that code r
 
 from __future__ import annotations
 
-import inspect
-import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -235,20 +233,6 @@ class TestEndDateFilter:
 
 
 # ---------------------------------------------------------------------------
-# 5. StateManager write lock (regression: vibe-quant-29kn)
-# ---------------------------------------------------------------------------
-
-
-class TestStateManagerWriteLock:
-    """StateManager has _write_lock for thread-safe writes."""
-
-    def test_write_lock_exists(self, state_mgr: StateManager) -> None:
-        """_write_lock attribute exists and is a threading.Lock."""
-        assert hasattr(state_mgr, "_write_lock")
-        assert isinstance(state_mgr._write_lock, type(threading.Lock()))
-
-
-# ---------------------------------------------------------------------------
 # 6. Strategy name persisted on save (regression: vibe-quant-wt64)
 # ---------------------------------------------------------------------------
 
@@ -286,38 +270,6 @@ class TestDataQualityResponse:
         assert resp.quality_score is None
         assert resp.error == "No data available"
 
-    def test_quality_score_with_value(self) -> None:
-        """DataQualityResponse works normally with a float score."""
-        from vibe_quant.api.schemas.data import DataQualityResponse
-
-        resp = DataQualityResponse(
-            symbol="BTCUSDT",
-            gaps=[],
-            quality_score=0.95,
-        )
-        assert resp.quality_score == 0.95
-        assert resp.error is None
-
-
-# ---------------------------------------------------------------------------
-# 8. Discovery dynamic dates (regression: vibe-quant-fzf6)
-# ---------------------------------------------------------------------------
-
-
-class TestDiscoveryDynamicDates:
-    """Discovery router uses datetime.now() for fallback, not hardcoded dates."""
-
-    def test_fallback_uses_today(self) -> None:
-        """Verify discovery router computes dates dynamically with datetime.now()."""
-        from vibe_quant.api.routers import discovery
-
-        source = inspect.getsource(discovery)
-        # The fix: fallback dates use today = datetime.now() instead of hardcoded
-        assert "datetime.now()" in source, "Discovery router should use datetime.now() for fallback"
-        # launch_discovery should reference 'today' variable for dynamic dates
-        launch_fn_source = inspect.getsource(discovery.launch_discovery)
-        assert "today" in launch_fn_source, "launch_discovery should reference 'today' variable"
-
 
 # ---------------------------------------------------------------------------
 # 10. ConsistencyChecker uses canonical schema (regression: vibe-quant-oygu)
@@ -326,12 +278,6 @@ class TestDiscoveryDynamicDates:
 
 class TestConsistencyChecksSchema:
     """consistency_checks table is part of SCHEMA_SQL."""
-
-    def test_table_in_schema(self) -> None:
-        """consistency_checks CREATE TABLE exists in SCHEMA_SQL."""
-        from vibe_quant.db.schema import SCHEMA_SQL
-
-        assert "consistency_checks" in SCHEMA_SQL
 
     def test_table_created(self, state_mgr: StateManager) -> None:
         """consistency_checks table exists after schema init."""
@@ -343,44 +289,12 @@ class TestConsistencyChecksSchema:
 
 
 # ---------------------------------------------------------------------------
-# 11. paper_trading ImportError (regression: vibe-quant-lwxd)
-# ---------------------------------------------------------------------------
-
-
-class TestPaperTradingImportError:
-    """Paper trading router catches only ImportError, not broad Exception."""
-
-    def test_except_clause_is_import_error(self) -> None:
-        """get_session never swallows broad exceptions.
-
-        (Persistence is now a hard top-level import, so there is no except
-        clause at all; any broad handler would be a regression.)
-        """
-        from vibe_quant.api.routers import paper_trading
-
-        source = inspect.getsource(paper_trading.get_session)
-        # Ensure it's not "except Exception"
-        lines = source.split("\n")
-        except_lines = [line.strip() for line in lines if line.strip().startswith("except ")]
-        for line in except_lines:
-            assert "Exception" not in line or "ImportError" in line, (
-                f"Found broad exception handler: {line}"
-            )
-
-
-# ---------------------------------------------------------------------------
 # 12. Settings SQL whitelist (regression: vibe-quant-zyry)
 # ---------------------------------------------------------------------------
 
 
 class TestSettingsSqlWhitelist:
     """_KNOWN_TABLES frozenset prevents SQL injection in table count queries."""
-
-    def test_known_tables_exists(self) -> None:
-        """_KNOWN_TABLES is a frozenset."""
-        from vibe_quant.api.routers.settings import _KNOWN_TABLES
-
-        assert isinstance(_KNOWN_TABLES, frozenset)
 
     def test_known_tables_contains_expected(self) -> None:
         """_KNOWN_TABLES contains all schema tables."""

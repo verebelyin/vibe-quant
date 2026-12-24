@@ -21,7 +21,7 @@ import math
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -38,8 +38,25 @@ from vibe_quant.dsl.plugins import _tv_ma  # noqa: E402
 from vibe_quant.dsl.prefix_memo import MEMO  # noqa: E402
 from vibe_quant.dsl.pta_replay import pta_window_starts, replay_pta_series  # noqa: E402
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
 NAN = float("nan")
 TFS = ("1m", "1h")
+
+
+def each_with_a_tf(cases: Iterable[Any]) -> list[tuple[Any, ...]]:
+    """Every case once, the timeframes taking turns.
+
+    The timeframe only names the buffer: the bars are the same for each, so running every
+    case on every timeframe repeats the same arithmetic.
+    """
+    return [
+        (*(case if isinstance(case, tuple) else (case,)), TFS[i % len(TFS)])
+        for i, case in enumerate(cases)
+    ]
+
+
 FINITE_KINDS = ("sma", "wma", "hma", "hma_tv", "thma", "tma", "tsf")
 RECURSIVE_KINDS = ("ema", "rma", "ehma", "dema", "tema", "t3", "wwma", "zlema", "var")
 ALL_KINDS = FINITE_KINDS + RECURSIVE_KINDS
@@ -498,19 +515,20 @@ def assert_stream_replay_reference(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tf", TFS)
 @pytest.mark.parametrize(
-    "mode,period",
-    [
-        ("hma", 55),
-        ("ehma", 55),
-        ("thma", 55),
-        ("hma", 7),
-        ("ehma", 7),
-        ("thma", 21),
-        ("hma_tv", 14),
-        ("hma_tv", 7),
-    ],
+    "mode,period,tf",
+    each_with_a_tf(
+        [
+            ("hma", 55),
+            ("ehma", 55),
+            ("thma", 55),
+            ("hma", 7),
+            ("ehma", 7),
+            ("thma", 21),
+            ("hma_tv", 14),
+            ("hma_tv", 7),
+        ]
+    ),
 )
 def test_hull_runtime_equals_reference_through_two_trims(
     mode: str, period: int, tf: str, monkeypatch: pytest.MonkeyPatch
@@ -523,10 +541,11 @@ def test_hull_runtime_equals_reference_through_two_trims(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
 @pytest.mark.parametrize(
-    "mode,period",
-    [("hma", 55), ("thma", 55), ("hma", 7), ("thma", 21), ("hma_tv", 14), ("hma_tv", 55)],
+    "mode,period,tf",
+    each_with_a_tf(
+        [("hma", 55), ("thma", 55), ("hma", 7), ("thma", 21), ("hma_tv", 14), ("hma_tv", 55)]
+    ),
 )
 def test_hull_finite_modes_exact_through_trims(
     mode: str, period: int, tf: str, monkeypatch: pytest.MonkeyPatch
@@ -542,8 +561,7 @@ def test_hull_finite_modes_exact_through_trims(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("kind", ALL_KINDS)
+@pytest.mark.parametrize("kind,tf", each_with_a_tf(ALL_KINDS))
 def test_ma_runtime_equals_reference_every_kind(
     kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -553,8 +571,7 @@ def test_ma_runtime_equals_reference_every_kind(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("kind", FINITE_KINDS)
+@pytest.mark.parametrize("kind,tf", each_with_a_tf(FINITE_KINDS))
 def test_ma_finite_kinds_exact_through_trims(
     kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -564,8 +581,7 @@ def test_ma_finite_kinds_exact_through_trims(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("kind", ALL_KINDS)
+@pytest.mark.parametrize("kind,tf", each_with_a_tf(ALL_KINDS))
 def test_ma_macd_runtime_equals_reference_every_kind(
     kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -582,8 +598,7 @@ def test_ma_macd_runtime_equals_reference_every_kind(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("kind", FINITE_KINDS)
+@pytest.mark.parametrize("kind,tf", each_with_a_tf(FINITE_KINDS))
 def test_ma_macd_finite_kinds_exact_through_trims(
     kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -593,8 +608,9 @@ def test_ma_macd_finite_kinds_exact_through_trims(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("params", [{}, {"fast_period": 3, "slow_period": 8, "offset": 3}])
+@pytest.mark.parametrize(
+    "params,tf", each_with_a_tf([{}, {"fast_period": 3, "slow_period": 8, "offset": 3}])
+)
 def test_ao_exact_through_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,8 +620,9 @@ def test_ao_exact_through_trims(
     )
 
 
-@pytest.mark.parametrize("tf", TFS)
-@pytest.mark.parametrize("src", ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4"])
+@pytest.mark.parametrize(
+    "src,tf", each_with_a_tf(["open", "high", "low", "close", "hl2", "hlc3", "ohlc4"])
+)
 def test_price_exact_through_trims(src: str, tf: str, monkeypatch: pytest.MonkeyPatch) -> None:
     params = {"src": src, "offset": 26}
     assert real_cap("PRICE", params) == 400

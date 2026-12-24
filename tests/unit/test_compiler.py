@@ -213,16 +213,6 @@ class TestCompileMinimalStrategy:
         assert "_maybe_delay_validation_action" in source
         assert "_dispatch_pending_validation_action" in source
 
-    @pytest.mark.skip(reason="Requires indicator registry NT class loading fix")
-    def test_compile_generates_indicator_import(
-        self, compiler: StrategyCompiler, minimal_strategy_yaml: str
-    ) -> None:
-        """Compiled code should import indicator class."""
-        dsl = parse_strategy_string(minimal_strategy_yaml)
-        source = compiler.compile(dsl)
-
-        assert "RelativeStrengthIndex" in source
-
     def test_compile_generates_bar_type_subscription(
         self, compiler: StrategyCompiler, minimal_strategy_yaml: str
     ) -> None:
@@ -256,21 +246,6 @@ class TestCompileMultiTFStrategy:
         assert "self.subscribe_bars(self.bar_type_5m)" in source
         assert "self.subscribe_bars(self.bar_type_1h)" in source
         assert "self.subscribe_bars(self.bar_type_4h)" in source
-
-    @pytest.mark.skip(reason="Requires indicator registry NT class loading fix")
-    def test_compile_multi_tf_registers_indicators_on_correct_bars(
-        self, compiler: StrategyCompiler, multi_tf_strategy_yaml: str
-    ) -> None:
-        """Indicators should register on their respective timeframe bars."""
-        dsl = parse_strategy_string(multi_tf_strategy_yaml)
-        source = compiler.compile(dsl)
-
-        # RSI on 5m
-        assert "self.register_indicator_for_bars(self.bar_type_5m, self.ind_rsi)" in source
-        # RSI on 1h
-        assert "self.register_indicator_for_bars(self.bar_type_1h, self.ind_rsi_1h)" in source
-        # EMA on 4h
-        assert "self.register_indicator_for_bars(self.bar_type_4h, self.ind_ema_trend)" in source
 
     def test_compile_multi_tf_has_all_entry_conditions(
         self, compiler: StrategyCompiler, multi_tf_strategy_yaml: str
@@ -409,18 +384,6 @@ class TestCompileToModule:
 
         assert hasattr(module, "TestMinimalStrategy")
 
-    @pytest.mark.skip(reason="StrategyConfig uses msgspec, not stdlib dataclass")
-    def test_compile_to_module_config_is_dataclass(
-        self, compiler: StrategyCompiler, minimal_strategy_yaml: str
-    ) -> None:
-        """Config class should be a dataclass."""
-        dsl = parse_strategy_string(minimal_strategy_yaml)
-        module = compiler.compile_to_module(dsl)
-
-        from dataclasses import is_dataclass
-
-        assert is_dataclass(module.TestMinimalConfig)
-
     def test_compile_to_module_strategy_has_required_methods(
         self, compiler: StrategyCompiler, minimal_strategy_yaml: str
     ) -> None:
@@ -522,17 +485,6 @@ class TestConfigClassGeneration:
 
 class TestHelperMethods:
     """Tests for helper method generation."""
-
-    @pytest.mark.skip(reason="Requires indicator registry NT class loading fix")
-    def test_generates_indicators_ready_method(
-        self, compiler: StrategyCompiler, minimal_strategy_yaml: str
-    ) -> None:
-        """Should generate _indicators_ready method."""
-        dsl = parse_strategy_string(minimal_strategy_yaml)
-        source = compiler.compile(dsl)
-
-        assert "_indicators_ready" in source
-        assert ".initialized" in source
 
     def test_generates_get_indicator_value_method(
         self, compiler: StrategyCompiler, minimal_strategy_yaml: str

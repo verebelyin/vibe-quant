@@ -3,13 +3,11 @@
 from decimal import Decimal
 
 import pytest
-from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.instruments import CryptoPerpetual
 
 from vibe_quant.ethereal.instruments import (
     ETHEREAL_FUNDING_INTERVAL_SECS,
     ETHEREAL_INSTRUMENT_CONFIGS,
-    ETHEREAL_VENUE,
     create_ethereal_instrument,
     get_all_ethereal_instruments,
     get_ethereal_instrument,
@@ -55,21 +53,6 @@ class TestFundingInterval:
     def test_funding_interval_is_1_hour(self) -> None:
         """Funding interval is 1 hour (3600 seconds)."""
         assert ETHEREAL_FUNDING_INTERVAL_SECS == 3600
-
-    def test_funding_interval_is_hourly_not_8_hourly(self) -> None:
-        """Funding interval is NOT 8 hours (Binance default)."""
-        binance_funding_interval = 8 * 3600
-        assert binance_funding_interval != ETHEREAL_FUNDING_INTERVAL_SECS
-        assert binance_funding_interval > ETHEREAL_FUNDING_INTERVAL_SECS
-
-
-class TestEtherealVenue:
-    """Tests for venue identifier."""
-
-    def test_venue_is_ethereal(self) -> None:
-        """Venue identifier is ETHEREAL."""
-        assert str(ETHEREAL_VENUE) == "ETHEREAL"
-        assert isinstance(ETHEREAL_VENUE, Venue)
 
 
 class TestCreateEtherealInstrument:

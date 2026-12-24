@@ -7,7 +7,6 @@ import pytest
 from vibe_quant.overfitting.dsr import (
     EULER_MASCHERONI,
     DeflatedSharpeRatio,
-    DSRResult,
     calculate_dsr,
 )
 
@@ -19,11 +18,6 @@ class TestDeflatedSharpeRatioInit:
         """Default significance level is 0.05."""
         dsr = DeflatedSharpeRatio()
         assert dsr.significance_level == 0.05
-
-    def test_custom_significance(self) -> None:
-        """Custom significance level is accepted."""
-        dsr = DeflatedSharpeRatio(significance_level=0.01)
-        assert dsr.significance_level == 0.01
 
     def test_zero_significance_raises(self) -> None:
         """Zero significance level raises ValueError."""
@@ -237,21 +231,6 @@ class TestDSRCalculation:
 
 class TestDSRResult:
     """Tests for DSRResult dataclass."""
-
-    def test_result_immutable(self) -> None:
-        """DSRResult is frozen (immutable)."""
-        result = DSRResult(
-            deflated_sharpe=1.5,
-            p_value=0.03,
-            is_significant=True,
-            expected_max_sharpe=2.0,
-            sharpe_variance=0.01,
-            observed_sharpe=2.5,
-            num_trials=100,
-            num_observations=252,
-        )
-        with pytest.raises(AttributeError):  # FrozenInstanceError
-            result.p_value = 0.5  # type: ignore[misc]
 
     def test_result_contains_inputs(self) -> None:
         """Result stores original inputs."""

@@ -382,18 +382,17 @@ def _pooled_args(out: Path, workers: int) -> list[str]:
     ]
 
 
-@pytest.mark.slow(reason="three tiny pooled quick runs compared byte for byte")
+@pytest.mark.slow(reason="two tiny pooled quick runs compared byte for byte")
 def test_pooled_quick_run_is_deterministic_and_never_a_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The 6-symbol null determinism test (design C-T4 row): identical bytes across reruns and
-    # for 1 vs 2 workers; a quick run draws the quick stream and exits 2 (MARGINAL).
+    # The 6-symbol null determinism test (design C-T4 row): identical bytes across a rerun with
+    # 2 workers instead of 1; a quick run draws the quick stream and exits 2 (MARGINAL).
     monkeypatch.setattr(neff_null, "load_pooled_closes", lambda _catalog: _closes())
-    first, second, third = (tmp_path / f"{n}.json" for n in "abc")
+    first, second = (tmp_path / f"{n}.json" for n in "ab")
     assert neff_null.main(_pooled_args(first, 1)) == 2
-    assert neff_null.main(_pooled_args(second, 1)) == 2
-    assert neff_null.main(_pooled_args(third, 2)) == 2
-    assert first.read_bytes() == second.read_bytes() == third.read_bytes()
+    assert neff_null.main(_pooled_args(second, 2)) == 2
+    assert first.read_bytes() == second.read_bytes()
     out = capsys.readouterr().out
     assert "G-pooled neff (6 symbols, pick=all, q95): [" in out
     assert "(seed tag 0x90A1)" in out

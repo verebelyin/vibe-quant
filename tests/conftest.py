@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import subprocess
 import tempfile
 
 # Must run before any vibe_quant import: DEFAULT_DB_PATH is resolved at import
@@ -25,6 +26,12 @@ os.environ.setdefault(
     "VIBE_QUANT_LOG_DIR", os.path.join(tempfile.mkdtemp(prefix="vq_test_logs_"), "logs")
 )
 
+# xdist already runs one worker per core, so an "auto" process pool inside a test (discovery,
+# screening) must not start one more process per core, each importing NautilusTrader. The
+# interpreter reads this at start-up: xdist workers and child processes see two cores, the
+# process that loads this file first keeps the real count.
+os.environ.setdefault("PYTHON_CPU_COUNT", "2")
+
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,6 +45,13 @@ if TYPE_CHECKING:
 
     from vibe_quant.data.archive import RawDataArchive
     from vibe_quant.db import StateManager
+
+
+# On macOS ``git`` is a launcher that starts the real one, more than doubling the CPU of each
+# call; tests make thousands. Put git's own folder first (once: workers inherit PATH).
+_git_core = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip()
+if _git_core and _git_core not in os.environ["PATH"].split(os.pathsep):
+    os.environ["PATH"] = _git_core + os.pathsep + os.environ["PATH"]
 
 
 # ------------------------------------------------------------------ network guard

@@ -788,7 +788,7 @@ def test_bankroll_grid_cells_run_the_same_v2_config(monkeypatch: pytest.MonkeyPa
 needs_btc = pytest.mark.skipif(
     not (DEFAULT_CATALOG_PATH / "data" / "bar").exists(), reason="no data catalog"
 )
-START, END = "2024-01-01", "2024-04-01"
+START, END = "2024-01-01", "2024-03-01"
 
 
 def _nt_run(seed: int) -> DiscoveryResult:
@@ -813,7 +813,7 @@ def _nt_run(seed: int) -> DiscoveryResult:
 
 
 @needs_btc
-@pytest.mark.slow(reason="two real NT discovery runs, 2 generations, pop 6, 3 months of 4h BTC")
+@pytest.mark.slow(reason="two real NT discovery runs, 2 generations, pop 6, 2 months of 4h BTC")
 def test_v2_nt_run_is_repeatable_and_its_champions_replay_exactly() -> None:
     """R23 (same seed twice -> same notes and champions) and R28 (a v2 champion of an
     eval_windows=1 run: a fresh screening run of its DSL reproduces sharpe, trades, return, PF and

@@ -48,7 +48,8 @@ if TYPE_CHECKING:
 _TOL = 1e-9
 #: Design Q2: the paper seed is 8,000 bars (5.6 d at 1m, 83 d at 15m).
 _SEED_BARS = 8000
-_LIVE_BARS = 500
+#: The seed cut-off error is largest on the first live bar and decays, so 200 bars show it.
+_LIVE_BARS = 200
 #: R1: T = 2025-07-10 plus two starts spread over 2025-2026 (the catalog is contiguous).
 _T_STARTS = ("2025-07-10", "2025-12-25", "2026-07-15")
 _T_P2 = "2025-07-10"
@@ -175,7 +176,7 @@ def _index_at(bars: Sequence[Bar], day: str) -> int:
 
 
 def _window(tf: str, day: str) -> tuple[list[Bar], list[Bar]]:
-    """``(seed, live)``: the 8,000 bars ending at T and the 500 bars after them."""
+    """``(seed, live)``: the 8,000 bars ending at T and the live bars after them."""
     bars = _bars(tf)
     idx = _index_at(bars, day)
     seed = bars[idx - _SEED_BARS + 1 : idx + 1]
@@ -289,10 +290,10 @@ def _assert_parity(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.slow(reason="real NT engine: 8,000-bar seed replay + 500 live 15m bars per start")
+@pytest.mark.slow(reason="real NT engine: 8,000-bar seed replay + 200 live 15m bars per start")
 @pytest.mark.parametrize("start", _T_STARTS)
 def test_warm_paper_matches_validation_after_seed(start: str) -> None:
-    """R1: seed 8,000 catalog bars ending at T, then live bars T+1..T+500."""
+    """R1: seed 8,000 catalog bars ending at T, then live bars T+1..T+200."""
     seed, live = _window("15m", start)
     base, config_cls = _compile("15m", "15m")
     paper = _probe(base)(config=config_cls(**_params()))
@@ -331,7 +332,7 @@ def test_cold_paper_at_start_diffs_from_validation() -> None:
 
 
 @pytest.mark.timing
-@pytest.mark.slow(reason="8,000-bar 1m cold history + 500 live bars on each side")
+@pytest.mark.slow(reason="8,000-bar 1m cold history + 200 live bars on each side")
 def test_warm_per_bar_cost_within_10ms_of_cold() -> None:
     """R20/P2: on_bar p50 of a warm 1m session is within 10 ms of cold-after-8,000.
 

@@ -120,12 +120,24 @@ def test_fast_decode_equals_the_nt_query(fixture_catalog: Path, bar_type: str, r
     )
 
 
-@pytest.mark.slow(reason="decodes ~3.6M real BTC 1m bars twice (NT objects ~5 s)")
 @pytest.mark.skipif(not (REAL_CATALOG / "data" / "bar" / BTC_1M).is_dir(), reason="no real catalog")
 def test_fast_decode_equals_the_nt_query_on_the_real_btc_1m_catalog() -> None:
+    """The whole real file decodes; one week of every half-year (each price level the coin
+    has traded at) equals NT's own query bit for bit."""
     got = nt_runner._decode_bar_file(str(REAL_CATALOG), BTC_1M)
     assert got is not None and len(got["ts_init"]) > 3_000_000
-    assert_arrays_bit_equal(got, nt_runner._load_bar_arrays(str(REAL_CATALOG), BTC_1M, None, None))
+    ts = got["ts_init"]
+    assert (np.diff(ts) > 0).all()
+    weeks = pd.date_range(pd.Timestamp(ts[0]).ceil("D"), pd.Timestamp(ts[-1]), freq="182D")
+    assert len(weeks) >= 12
+    for start in weeks[:-1]:
+        end = start + pd.Timedelta(days=7)
+        rows = (ts >= start.value) & (ts <= end.value)
+        assert rows.sum() == 7 * 1440, start
+        want = nt_runner._load_bar_arrays(
+            str(REAL_CATALOG), BTC_1M, start.isoformat(), end.isoformat()
+        )
+        assert_arrays_bit_equal({name: got[name][rows] for name in got}, want)
 
 
 def _as_int64(table: pa.Table, column: str) -> pa.Table:

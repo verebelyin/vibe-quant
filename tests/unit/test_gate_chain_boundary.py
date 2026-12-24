@@ -20,6 +20,7 @@ invisible by construction:
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 REMOVED_NAMES: set[str] = {
@@ -143,14 +144,21 @@ def find_violations(
 
 
 def scan(root: Path) -> list[str]:
-    """Every stale-name hit under the scanned trees, relative to ``root``."""
+    """Every stale-name hit under the scanned trees, relative to ``root``.
+
+    Only files whose text holds one of the names are parsed: no other file can hit.
+    """
     hits: list[str] = []
+    names = re.compile("|".join(sorted(REMOVED_NAMES | REMOVED_ATTRS)))
     for name in _SCAN_ROOTS:
         for path in sorted((root / name).rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if not names.search(source):
+                continue
             relpath = path.relative_to(root).as_posix()
             hits.extend(
                 find_violations(
-                    path.read_text(encoding="utf-8"),
+                    source,
                     removed_names=REMOVED_NAMES,
                     removed_attrs=REMOVED_ATTRS,
                     relpath=relpath,

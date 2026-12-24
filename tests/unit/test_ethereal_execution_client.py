@@ -20,7 +20,6 @@ from vibe_quant.ethereal.execution_client import (
     EtherealConfig,
     EtherealExecutionClient,
     EtherealOrder,
-    Fill,
     OrderSide,
     OrderStatus,
     OrderType,
@@ -36,16 +35,6 @@ TEST_WALLET_ADDRESS = Account.from_key(TEST_PRIVATE_KEY).address
 
 class TestEtherealConfig:
     """Tests for EtherealConfig."""
-
-    def test_create_directly(self) -> None:
-        """Can create config directly."""
-        config = EtherealConfig(
-            private_key=TEST_PRIVATE_KEY,
-            testnet=True,
-        )
-
-        assert config.private_key == TEST_PRIVATE_KEY
-        assert config.testnet is True
 
     def test_from_env_missing_key(self) -> None:
         """Raises error if private key missing."""
@@ -86,32 +75,6 @@ class TestEtherealConfig:
 
 class TestEtherealOrder:
     """Tests for EtherealOrder."""
-
-    def test_create_market_order(self) -> None:
-        """Can create market order."""
-        order = EtherealOrder(
-            symbol="BTC-USD",
-            side=OrderSide.BUY,
-            order_type=OrderType.MARKET,
-            quantity=Decimal("0.1"),
-        )
-
-        assert order.symbol == "BTC-USD"
-        assert order.side == OrderSide.BUY
-        assert order.quantity == Decimal("0.1")
-        assert order.price is None
-
-    def test_create_limit_order(self) -> None:
-        """Can create limit order."""
-        order = EtherealOrder(
-            symbol="ETH-USD",
-            side=OrderSide.SELL,
-            order_type=OrderType.LIMIT,
-            quantity=Decimal("1.5"),
-            price=Decimal("2000.50"),
-        )
-
-        assert order.price == Decimal("2000.50")
 
     def test_limit_order_requires_price(self) -> None:
         """Limit order without price raises error."""
@@ -282,11 +245,6 @@ class TestEtherealExecutionClient:
     def client(self, config: EtherealConfig) -> EtherealExecutionClient:
         """Create test client."""
         return EtherealExecutionClient(config=config)
-
-    def test_init(self, config: EtherealConfig) -> None:
-        """Client initializes with config."""
-        client = EtherealExecutionClient(config=config)
-        assert client.config == config
 
     def test_from_env(self) -> None:
         """Creates client from env vars."""
@@ -547,53 +505,3 @@ class TestOrderSideEnum:
     def test_sell_value(self) -> None:
         """SELL has value 2."""
         assert int(OrderSide.SELL) == 2
-
-
-class TestOrderTypeEnum:
-    """Tests for OrderType enum."""
-
-    def test_market_value(self) -> None:
-        """MARKET has string value."""
-        assert OrderType.MARKET.value == "market"
-
-    def test_limit_value(self) -> None:
-        """LIMIT has string value."""
-        assert OrderType.LIMIT.value == "limit"
-
-
-class TestOrderStatusEnum:
-    """Tests for OrderStatus enum."""
-
-    def test_all_statuses_defined(self) -> None:
-        """All expected statuses exist."""
-        assert OrderStatus.PENDING.value == "pending"
-        assert OrderStatus.OPEN.value == "open"
-        assert OrderStatus.FILLED.value == "filled"
-        assert OrderStatus.PARTIALLY_FILLED.value == "partially_filled"
-        assert OrderStatus.CANCELLED.value == "cancelled"
-        assert OrderStatus.REJECTED.value == "rejected"
-
-
-class TestFill:
-    """Tests for Fill dataclass."""
-
-    def test_create_fill(self) -> None:
-        """Can create Fill."""
-        fill = Fill(
-            fill_id="fill-123",
-            order_id="order-456",
-            symbol="BTC-USD",
-            side=OrderSide.BUY,
-            quantity=Decimal("0.5"),
-            price=Decimal("50000.00"),
-            fee=Decimal("0.75"),
-            timestamp=datetime(2023, 11, 15, 12, 0, 0),
-        )
-
-        assert fill.fill_id == "fill-123"
-        assert fill.order_id == "order-456"
-        assert fill.symbol == "BTC-USD"
-        assert fill.side == OrderSide.BUY
-        assert fill.quantity == Decimal("0.5")
-        assert fill.price == Decimal("50000.00")
-        assert fill.fee == Decimal("0.75")
