@@ -297,6 +297,12 @@ GOLDEN_GATE_NAME = "gate_golden.json"
 # Why the golden proofs are skipped ("" when they run): --full or --exactness always. A
 # per-round gate must not pay ~90 s of real-catalog cells for every fix round.
 GOLDEN_SKIP_PER_ROUND = "per-round: runs in --full"
+# ... except the tiers when the diff touches what they measure: a fee change passed its
+# per-round gate and the drift surfaced only at integration.
+EXACTNESS_TIERS_TRIGGERS = (
+    "vibe_quant/validation/consistency.py",
+    "vibe_quant/validation/runner.py",
+)
 CHECK_ORDER = (
     "scope",
     "clean",
@@ -4579,9 +4585,15 @@ def _run_golden_proof(
     return Check(name, "FAIL", detail + f"; pre-existing on main (main: {main_evidence})")
 
 
-def _exactness_tiers_check(cfg: Config, tools: dict[str, list[str]], run: RunFn) -> Check:
+def _exactness_tiers_check(
+    cfg: Config, state: GitState, tools: dict[str, list[str]], run: RunFn
+) -> Check:
     """The 8-cell real-catalog golden: the proof nobody ran when 98cc4b86 moved the numbers."""
     skipped = _golden_skip(cfg)
+    if skipped == GOLDEN_SKIP_PER_ROUND and not set(EXACTNESS_TIERS_TRIGGERS).isdisjoint(
+        state.changed
+    ):
+        skipped = ""
     if skipped:
         return Check("exactness-tiers", "SKIP", skipped)
     return _run_golden_proof(
@@ -4717,7 +4729,7 @@ def run_checks(cfg: Config, run: RunFn = real_run, facts: GitFacts | None = None
             pool.submit(lint, "mypy"),
             pool.submit(_exactness_check, cfg, state, tools, run),
             pool.submit(_exactness_carry_check, cfg, state, tools, run),
-            pool.submit(_exactness_tiers_check, cfg, tools, run),
+            pool.submit(_exactness_tiers_check, cfg, state, tools, run),
             pool.submit(_gate_golden_check, cfg, tools, run),
             pool.submit(_frontend_check, cfg, state, run),
         ]

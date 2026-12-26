@@ -122,7 +122,7 @@ something other than ``none``/empty. An unknown tag exits 2, so a typo is never
 a silently dropped rule.
 
 ``--review`` cuts a ``SPEC`` that is a maker/fixer brief (a ``ROLE: maker`` or
-``ROLE: fixer`` line) down to its GOAL/SCOPE/FACTS/STEPS/DONE WHEN/PRIOR
+``ROLE: fixer`` line) down to its GOAL/SCOPE/FACTS/DONE WHEN/PRIOR
 FINDINGS/RULINGS sections, dropping RULES, RETURN, GATE, WORKTREE and any SWARM
 BUS block: the reviewer has its own. A plain spec file passes through unchanged.
 
@@ -200,9 +200,8 @@ _SPEC_SECTION_RE = re.compile(
     r"^(GOAL|SCOPE|FACTS|STEPS|DONE WHEN|PRIOR FINDINGS|RULINGS|RULES|RETURN|GATE|WORKTREE"
     r"|SWARM BUS)(?=:|,|\s*$|\s+\(|\s+\u2264)"  # a header, not prose that starts with the word
 )
-_SPEC_KEEP = frozenset(
-    {"GOAL", "SCOPE", "FACTS", "STEPS", "DONE WHEN", "PRIOR FINDINGS", "RULINGS"}
-)
+# Not STEPS: "implement, commit, run the gate" is the maker's work, and a reviewer read it as his.
+_SPEC_KEEP = frozenset({"GOAL", "SCOPE", "FACTS", "DONE WHEN", "PRIOR FINDINGS", "RULINGS"})
 _BROAD_UNIT_GLOB = "tests/unit/**/*.py"
 _UNIT_TOP_GLOB = "tests/unit/*.py"
 _UNIT_HINT = (
@@ -543,7 +542,7 @@ def parse_scope(raw: str) -> tuple[list[str], list[str]]:
     checked: list[str] = []
     for part in raw.split(","):
         glob = part.strip()
-        if not glob:
+        if glob in ("", "+"):
             continue
         if glob.startswith("+"):
             rendered.append(glob[1:])
@@ -1086,10 +1085,17 @@ def board_lines(rendered: Iterable[str]) -> list[str]:
     return lines
 
 
+_HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
+_CALLER_MAX = 12  # uses of one name; more = a common word, not a caller list
+_CALLER_TOP = 15  # changed functions listed
+
 _TASK_HEADER_RE = re.compile(r"^(?:#{2,4}[ \t]+|\*\*)(T\d+[a-z]?)(?!\w)")
 _CONTRACT_LINE_RE = re.compile(r"^-[ \t]+(?:Contract|Rows):(.*)$")
 _ROW_REF_RE = re.compile(r"\bR(\d+)([a-z]?)(?:[ \t]*[-–][ \t]*R?(\d+))?")
-_CONTRACT_ROW_RE = re.compile(r"^\|[ \t]*(R\d+[a-z]?)[ \t]*\|")
+# `| R21 [Q1a] |` is row R21: architects tag a row with the user's question it answers.
+_CONTRACT_ROW_RE = re.compile(r"^\|[ \t]*(R\d+[a-z]?)(?:[ \t]*\[[^\]|]*\])?[ \t]*\|")
+_DESIGN_SCOPE_RE = re.compile(r"^-[ \t]+SCOPE:(.*)$")
+_SCOPE_PATH_RE = re.compile(r"`([^`\s]+)`([ \t]*\(new\b)?")
 
 
 def task_section(lines: list[str], task: str) -> list[str] | None:
@@ -1113,6 +1119,22 @@ def task_section(lines: list[str], task: str) -> list[str] | None:
             end = i
             break
     return _without_blank_tail(lines[start:end])
+
+
+def design_scope(path: Path, tasks: Iterable[str]) -> str:
+    """The ``--scope`` the named design tasks declare in their ``- SCOPE:`` lines ("" = none);
+    a path marked ``(new)`` gets the ``+`` of a file the task creates."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return ""  # design_block reports the unreadable file
+    found: list[str] = []
+    for task in tasks:
+        for line in task_section(lines, task) or ():
+            if m := _DESIGN_SCOPE_RE.match(line):
+                for name, new in _SCOPE_PATH_RE.findall(m.group(1)):
+                    found.append(f"+{name.removeprefix('+')}" if new else name)
+    return ",".join(dict.fromkeys(found))
 
 
 def named_rows(text: str, rows: Iterable[str]) -> tuple[set[str], list[str]]:
@@ -1192,6 +1214,58 @@ def word_budgets() -> dict[str, int]:
         ):
             return dict(ast.literal_eval(node.value)) if node.value is not None else {}
     return {}
+
+
+def changed_functions(root: Path, base: str, head: str) -> dict[str, str]:
+    """{function: file} for every non-test Python function a line of ``base..head`` changed,
+    innermost definition first come; a method counts under its own name."""
+    diff = _git(root, "diff", "-U0", "--no-color", f"{base}..{head}", "--", "*.py")
+    changed: dict[str, set[int]] = {}
+    rel = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            rel = line[6:] if line.startswith("+++ b/") else ""
+        elif rel and (m := _HUNK_RE.match(line)):
+            start, count = int(m.group(1)), int(m.group(2) or "1")
+            changed.setdefault(rel, set()).update(range(start, start + max(count, 1)))
+    out: dict[str, str] = {}
+    for rel, numbers in changed.items():
+        if is_test_path(rel):
+            continue
+        try:
+            tree = ast.parse(_git(root, "show", f"{head}:{rel}"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                span = range(node.lineno, (node.end_lineno or node.lineno) + 1)
+                if not node.name.startswith("__") and not numbers.isdisjoint(span):
+                    out.setdefault(node.name, rel)
+    return out
+
+
+def caller_lines(root: Path, base: str, head: str) -> list[str]:
+    """One line per changed function that other non-test code uses: who relies on it.
+
+    A speed change to a shared selection function silently weakened a second caller, and both
+    maker rounds and the brief missed it. A name used in more than ``_CALLER_MAX`` places
+    (``run``, ``main``) says nothing and is skipped."""
+    functions = changed_functions(root, base, head)
+    if not functions:
+        return []
+    cmd = ["git", "-C", str(root), "grep", "-nwE", "|".join(functions), head, "--", "*.py", ":!tests"]  # fmt: skip
+    found = subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
+    uses: dict[str, list[str]] = {name: [] for name in functions}
+    for hit in found.splitlines():
+        _, rel, number, text = hit.split(":", 3)
+        for name in set(re.findall(r"\w+", text)) & uses.keys():
+            if not re.match(rf"\s*(?:async\s+)?def\s+{name}\b", text):
+                uses[name].append(f"{rel}:{number}")
+    shown = [(n, at) for n, at in uses.items() if 0 < len(at) <= _CALLER_MAX]
+    lines = [f"- {n} ({functions[n]}): {', '.join(at)}" for n, at in shown[:_CALLER_TOP]]
+    if len(shown) > _CALLER_TOP:
+        lines.append(f"- ... and {len(shown) - _CALLER_TOP} more changed functions with callers")
+    return lines
 
 
 def headroom_lines(worktree: str, rendered: Iterable[str]) -> list[str]:
@@ -1616,10 +1690,19 @@ def _render_main(argv: list[str] | None = None) -> int:
         "RUN_AS": f"cd {args.worktree} && PYTHONPATH=$PWD {_PYTHON}",
         "PEERS": "none",  # board-protocol.md; --set PEERS=<ids> overrides
     }
-    rendered_globs, checked_globs = parse_scope(args.scope)
     sources = [strip_leading_comment(Path(args.template).read_text())]
     sources += [strip_leading_comment(Path(path).read_text()) for path in args.append]
     template_keys = {key for source in sources for key in _PLACEHOLDER_RE.findall(source)}
+    if not args.scope and args.design and args.task:
+        args.scope = design_scope(Path(args.design), args.task)
+    rendered_globs, checked_globs = parse_scope(args.scope)
+    if not rendered_globs and args.worktree and not args.review and "SCOPE" in template_keys:
+        print(
+            "no --scope: the brief would allow no file and its gate would fail on every change"
+            " (pass --scope, or --design with a task that has a '- SCOPE: `path`' line)",
+            file=sys.stderr,
+        )
+        return 2
     uses_thread = "THREAD" in template_keys  # R19: no {THREAD} anywhere, no board access at all
     values["BOARD_URL"] = os.environ.get("BOARD_URL") or _sibling("boardctl").default_url()
     if uses_thread:
@@ -1902,6 +1985,11 @@ def _render_main(argv: list[str] | None = None) -> int:
             "WORD BUDGETS (tests/unit/test_steering_budget.py; a commit over budget is refused):"
         )
         text += "\n\n" + "\n".join([heading, *budget_lines])
+    if args.review and args.worktree:
+        callers = caller_lines(Path(args.worktree), values["BASE_SHA"], values["HEAD_SHA"])
+        if callers:
+            heading = "CALLERS of the changed functions (does each still get what it relies on?):"
+            text += "\n\n" + "\n".join([heading, *callers])
     if design_text:
         text += "\n\n" + design_text
     text += "\n"

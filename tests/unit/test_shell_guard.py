@@ -70,3 +70,21 @@ def test_hook_blocks_with_exit_2_and_reason_on_stderr() -> None:
     )
     assert out.returncode == 2
     assert "kill the pid you started" in out.stderr
+
+
+def test_stash_is_blocked_in_a_linked_worktree_only(tmp_path: Path) -> None:
+    """A maker's `git stash pop` took another worktree's edits: they share one stash list."""
+    main, linked = tmp_path / "main", tmp_path / "wt"
+    (main / ".git").mkdir(parents=True)
+    (linked / "sub").mkdir(parents=True)
+    (linked / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n")
+    for command in (
+        f"cd {linked} && git stash",
+        f"cd {linked}/sub && git stash pop",
+        f"git -C {linked} -c x.y=z stash push -m wip",
+        "cd ../wt && git stash apply",
+    ):
+        assert guard.reason(command, main), command
+    assert guard.reason("git stash drop", linked)
+    for command in ("git stash pop", f"git -C {linked} stash list", f"cd {linked} && git status"):
+        assert guard.reason(command, main) is None, command

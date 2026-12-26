@@ -1123,6 +1123,22 @@ class TestGoldenProofs:
         checks = swarm_check.run_checks(cfg, runner)
         return {c.name: c for c in checks}, checks, runner
 
+    @pytest.mark.parametrize(
+        ("changed", "status"),
+        [("vibe_quant/validation/runner.py", "FAIL"), ("vibe_quant/validation/batch.py", "SKIP")],
+    )
+    def test_a_round_that_touches_the_measured_runner_runs_the_tiers(
+        self, tmp_path: Path, changed: str, status: str
+    ) -> None:
+        """A fee change passed its per-round gate; the drift surfaced only at integration."""
+        repo = _init_repo(tmp_path)
+        _install_goldens(tmp_path, repo)
+        (repo / changed).parent.mkdir(parents=True, exist_ok=True)
+        (repo / changed).write_text("X = 1\n")
+        drift = {"exactness_tiers.py": (1, "C3-isolated-125: DRIFT\n")}
+        by, _, _ = self._checks(tmp_path, repo, drift)
+        assert by["exactness-tiers"].status == status
+
     def test_tiers_drift_fails_with_the_capture_hint(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         tiers_path, _gate_path = _install_goldens(tmp_path, repo)

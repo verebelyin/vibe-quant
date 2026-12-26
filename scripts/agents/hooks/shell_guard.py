@@ -13,6 +13,9 @@
 - a command stored in a variable (`AB="agent-browser --session x"; $AB open …`): zsh does not
   word-split, so it runs a program named "agent-browser --session x" (exit 127, 3 times
   2026-11-06..11-27). Write the command out, or use a function/array.
+- `git stash` (all but list/show) in a linked worktree: every worktree shares one stash list,
+  and a maker's `pop` took another worktree's edits. Save a patch file instead. (No git hook
+  can do this for the other models: git runs it after `pop` applied the edits.)
 Exit 2 blocks the call and shows stderr to the agent. Unparseable input fails open.
 """
 
@@ -103,8 +106,39 @@ def _gnu_sed_in_place(words: list[str]) -> bool:
     return False
 
 
-def reason(command: str) -> str | None:
+def _linked_worktree(where: Path) -> bool:
+    """``where`` lies in a linked worktree: its nearest ``.git`` is a file, not a directory."""
+    git = next((d / ".git" for d in (where, *where.parents) if (d / ".git").exists()), None)
+    return git is not None and git.is_file()
+
+
+def _shared_stash(segs: list[str], cwd: Path) -> bool:
+    """A stash-changing git call aimed at a linked worktree, following `cd` and `git -C`."""
+    for seg in segs:
+        words = _words(seg)
+        if words[:1] == ["cd"] and len(words) > 1:
+            cwd = cwd / Path(words[1]).expanduser()
+        if words[:1] != ["git"]:
+            continue
+        where, rest = cwd, words[1:]
+        while rest and rest[0].startswith("-"):
+            if rest[0] in {"-C", "-c"} and len(rest) > 1:
+                where = where / rest[1] if rest[0] == "-C" else where
+                rest = rest[1:]
+            rest = rest[1:]
+        changes = rest[:1] == ["stash"] and rest[1:2] not in (["list"], ["show"])
+        if changes and _linked_worktree(where):
+            return True
+    return False
+
+
+def reason(command: str, cwd: Path | None = None) -> str | None:
     segs = _segments(command)  # heredoc bodies and quoted text are not commands
+    if _shared_stash(segs, cwd or Path.cwd()):
+        return (
+            "the stash list is shared by every worktree, so this can take or lose another agent's "
+            "edits; use `git diff > /tmp/<id>.patch`, `git checkout -- <file>`, `git apply`."
+        )
     for seg in segs:
         if _pattern_kill(_words(seg)):
             return "pkill -f / killall hits other agents' processes; kill the pid you started ($!)."
@@ -128,12 +162,14 @@ def reason(command: str) -> str | None:
 
 def main() -> int:
     try:
-        command = json.load(sys.stdin)["tool_input"]["command"]
+        payload = json.load(sys.stdin)
+        command = payload["tool_input"]["command"]
+        cwd = payload.get("cwd")
     except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError):
         return 0
     if not isinstance(command, str):
         return 0
-    why = reason(command)
+    why = reason(command, Path(cwd) if isinstance(cwd, str) and cwd else None)
     if why:
         print(f"shell_guard: {why}", file=sys.stderr)
         return 2

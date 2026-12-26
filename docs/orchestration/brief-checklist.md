@@ -14,7 +14,7 @@
 - Generated-strategy source changes: `tests/fixtures/compiled_source/*.golden`, `test_compiler_golden_source.py`, `test_audit_dsl_runtime.py`.
 - A run flag that changes the run but not its spec hash (lag, placebo, null): list every ledger it writes and its readers; a named test keeps each ledger byte-identical.
 - A new archive table: SPEC § Raw Data Archive schema block joins the docs task.
-- LIVE: each SCOPE path is imported or called from a live entry point (`rg`), so nobody builds dead code.
+- LIVE: each SCOPE path is imported or called from a live entry point (`rg`).
 - A launch precheck mirroring a subprocess: contract rows for the subprocess's input precedence, each step's error classes and every call site of the mirrored resolver.
 - Splitting one change into tasks: assign every string, doc and claim the change invalidates to exactly one task. A new DSL key lands with its codegen, or the compiler raises on it: validated but never emitted is a silent no-op.
 
@@ -23,6 +23,7 @@
 - Name the mechanism a fix must call (found with `rg` at an existing call site) and the fixture builders that already exist (file:symbol, and whether they cover the case).
 - Input-domain changes (parser, validator, translator): a table of input classes (numbers, integral floats, numeric strings, bools, None, junk strings, inf/nan, huge ints) with each outcome, plus the frontend mirror.
 - Test the real thing with fixtures that can fail: real NT events (`TestEventStubs`), a real TelegramBot over mocked HTTP, the real engine for an engine row; every mode × case cell a row claims, the event inside the gap, more items than the cache holds.
+- A new cache: the most keys one run keeps live (symbols × indicators); its size exceeds that.
 - Numbers will move: `pins.json` first.
 - Name existing tests that pin unchanged contract rows. DONE WHEN reuses the gate's commands (bare `.venv/bin/mypy`).
 - Diagnosis briefs list hypotheses per layer crossed.
@@ -41,5 +42,4 @@
 ## Fix rounds
 - Quote each finding and its FIX text verbatim.
 - The gate scope is the whole task scope (round 1 plus this round). Stacked task: `--base <parent branch>`; two or more parents: merge them in the new worktree and use `--base <merge sha>`.
-- Re-review briefs carry prior findings plus the fix delta, not a fresh hunt.
 - After 2 failed rounds: design pass (fold rulings and findings into contract rows; missing row, duplicated logic or unreachable edge?), re-scope. After 3, also change the model or ask the user.

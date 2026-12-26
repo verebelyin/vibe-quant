@@ -562,6 +562,51 @@ def test_design_task_refuses_a_missing_header_or_row(
     assert not (job / "prompts" / "cc-rd-demo-1.md").exists()
 
 
+def test_a_brief_without_scope_takes_the_design_tasks_or_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two makers were sent out with an empty SCOPE because the design held it, not the call;
+    a third brief failed on a row tagged with the question it answers."""
+    design = tmp_path / "design.md"
+    design.write_text(_DESIGN.replace("`+b.py`", "`c.py` (new)").replace("| R3 |", "| R3 [Q1a] |"))
+    repo, template = _repo(tmp_path), _template(tmp_path)
+    job = _job(tmp_path)
+    brief = job / "prompts" / "cc-rd-demo-1.md"
+    for empty in ("", " + ,"):
+        assert mkbrief.main(_argv(job, template, scope=empty, worktree=repo)) == 2
+        assert "no --scope" in capsys.readouterr().err
+    assert not brief.exists()
+
+    extra = ["--design", str(design), "--task", "T2"]
+    assert mkbrief.main(_argv(job, template, scope="", worktree=repo, extra=extra)) == 0
+    text = brief.read_text()
+    assert "--scope 'a.py,c.py'" in text
+    assert "| R3 [Q1a] | c | three | T2 |" in text
+
+
+def test_a_review_brief_names_who_calls_the_changed_function(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "a.py").write_text(
+        "def pick() -> int:\n    return 1\n\n\ndef same() -> int:\n    return 2\n"
+    )
+    (repo / "b.py").write_text("from a import pick, same\n\nX = pick() + same()\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "feat")
+    (repo / "a.py").write_text((repo / "a.py").read_text().replace("return 1", "return 3"))
+    _git(repo, "commit", "-qam", "change pick")
+    job = _job(tmp_path)
+    argv = _argv(
+        job,
+        _template(tmp_path, _REVIEW_TEMPLATE),
+        worktree=repo,
+        extra=["--review", "feat", "--parent", "main"],
+    )
+    assert mkbrief.main(argv) == 0
+    text = (job / "prompts" / "cc-rd-demo-1.md").read_text()
+    assert text.endswith("get what it relies on?):\n- pick (a.py): b.py:1, b.py:3\n")
+
+
 def test_a_budgeted_scope_file_gets_its_word_headroom(tmp_path: Path) -> None:
     """A maker whose SCOPE doc was already at its word budget had its commit refused by the
     hook (4 improve lines): the brief says how many words are left."""
