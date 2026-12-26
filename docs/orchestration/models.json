@@ -26,6 +26,19 @@
       "until": null,
       "note": "user 2026-11-29: \"Run deepseek 4.1 flash latest as much as possible. use sol 6.2 high for code review. Dont use opus too much\""
     },
+    "fable": {
+      "runtime": "t3",
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-fable-5-2",
+        "options": {
+          "effort": "high"
+        }
+      },
+      "enabled": true,
+      "until": null,
+      "note": "user 2026-12-24, when Sol hit its limit: \"you can review with a fable subagent\" -- backup reviewer after gpt-sol only"
+    },
     "sonnet": {
       "runtime": "claude",
       "target": {
@@ -95,6 +108,7 @@
     ],
     "reviewer": [
       "gpt-sol",
+      "fable",
       "opus-high",
       "sonnet"
     ],
@@ -111,11 +125,13 @@
     ],
     "design-review": [
       "gpt-sol",
+      "fable",
       "opus-high",
       "sonnet"
     ],
     "money-verdict": [
       "gpt-sol",
+      "fable",
       "opus-high",
       "sonnet"
     ],

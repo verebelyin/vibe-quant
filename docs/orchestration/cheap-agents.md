@@ -6,9 +6,9 @@ Command Code serves cheap open models; the only one allowed here is DeepSeek V4.
 
 1. **Target.** `mkbrief.py --route <role>` prints the whole `delegate_task` call as `DELEGATE_TASK {json}`; `scripts/agents/models.py route <role>` prints just the target (`providerInstanceId`, `model`, `options`). Call `orchestrator_capabilities` only when a dispatch errors or the route names a provider you have not used this session.
 2. **Delegate.** `delegate_task` with `task` = the dispatch text `mkbrief.py` printed (a pointer to the brief file plus the TELEMETRY line), `target` from step 1, `mode: "async"`, and a `clientRequestId` unique per round (`cc-<slug>-<round>`, `rev-<slug>-<round>`; reuse it only to retry that same call). Record `taskId` in the ledger.
-3. **Wait.** A finished child wakes your thread with a notification: end the turn instead of polling. Then read `handoffs/<id>.md` when the child wrote one (`task_status` prints the report twice). `task_cancel` only when the user asks.
+3. **Wait.** A finished child wakes your thread with a notification: end the turn instead of polling. Then read `handoffs/<id>.md` when the child wrote one (`task_status` prints the report twice). `task_cancel` only when the user asks (or step 5).
 4. **Next round.** A new `delegate_task` with the original brief, the findings verbatim and anything unresolved, under a new `clientRequestId`. A new round never goes through `t3_thread_send`; never `t3_thread_launch`/`create_threads` for children. Children of an older chief thread are invisible to `task_status` (`task_not_found`): use `t3_thread_search '<clientRequestId>'` + `t3_thread_read` (status, last items, provider error).
-5. **Errors.** Network error: resume the same child once: `t3_thread_send` to its `childThreadId` ("continue where you stopped"), new `clientRequestId`; it keeps its context. Only if that send fails: a new `delegate_task` with a RESUME note naming its partial work. Other or repeated errors: show the user code and message verbatim. No retry on another provider. A usage-limit failure: mark the model off with `models.py set <key> --off --until <reset time>` and re-dispatch on the next route entry.
+5. **Errors.** Network error: resume the same child once: `t3_thread_send` to its `childThreadId` ("continue where you stopped"), new `clientRequestId`; it keeps its context. Only if that send fails: a new `delegate_task` with a RESUME note naming its partial work. Usage limit: `models.py set <key> --off --until <reset time>`, `task_cancel` the child (T3 restarts it at the reset), re-dispatch on the route's next entry. A review refused by a safety filter: re-render the same brief with `--refused-by <key>`; name the ruling model to the user. Other errors: user, verbatim.
 6. **Done.** Check each child's work yourself (diff scope vs base, main checkout untouched, its verification command, the gate) before routing it to its checker.
 
 ## Workspace
@@ -17,7 +17,7 @@ Children have no cwd parameter: they start in the main checkout with full access
 
 ## Stalls
 
-DeepSeek can fall into a read loop: re-reading the same files with no edits. A child with no worktree edits after ~15–20 min, or no notification after ~45 min: check its probe output (it may be working in `/tmp`), then tell the user and route the task to a Sonnet `implementer` once they agree. A DeepSeek task gets at most 2 rounds; then the `implementer` takes it with all findings and failure output.
+DeepSeek can fall into a read loop: re-reading the same files with no edits. On `[stalled]` or no notification after ~45 min: check its probe output (`/tmp`?), tell the user, route the task to a Sonnet `implementer` once they agree. A DeepSeek task gets at most 2 rounds; then the `implementer` takes it with all findings and failure output.
 
 ## Briefing cheap models
 

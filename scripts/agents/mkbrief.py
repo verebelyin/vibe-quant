@@ -226,6 +226,17 @@ _INPUT_HEADER_RE = re.compile(r"\binput\s+class\b", re.IGNORECASE)
 _TABLE_CELL_SEP_RE = re.compile(r":?-+:?")
 _INPUT_CODE_SUFFIXES = (".py", ".ts", ".tsx")
 _INPUT_MIN_ROWS = 3
+# Code that places or cancels orders. Its reviews ran 6-8 rounds when the brief left the edge
+# cases to the reviewer, so the brief lists them first (user decision 2026-12-26).
+_ORDER_CODE = ("vibe_quant/paper/", "vibe_quant/ethereal/", "vibe_quant/risk/")
+_CASE_HEADER_RE = re.compile(r"\b(?:case|input|state|event|situation|when)\b", re.IGNORECASE)
+_CASE_MIN_ROWS = 5
+# One fix task holds at most this many findings: 12 in one took 122 minutes (same decision).
+_MAX_FINDINGS = 4
+# Roles whose brief may move on when a provider's safety filter refuses it (a false alarm on
+# trading-safety reviews, 5x by 2026-12): a second reviewer, never a second maker.
+_REVIEW_ROUTES = ("reviewer", "design-review", "money-verdict")
+_FINDING_ID_RE = re.compile(r"\b([A-Z]\d+[a-z]?)\b")
 _BD_TIMEOUT = 20
 _BD_TAIL = 400
 
@@ -462,8 +473,19 @@ def finding_bodies(text: str) -> list[str]:
     return bodies
 
 
-def prior_findings(paths: list[str]) -> tuple[str, list[str]]:
+def finding_id(bullet: str) -> str:
+    """The first finding id (``B3``) on a bullet's first line, or ""."""
+    match = _FINDING_ID_RE.search(bullet.splitlines()[0])
+    return match.group(1) if match else ""
+
+
+def prior_findings(
+    paths: list[str], only: Iterable[str] = (), many: str = ""
+) -> tuple[str, list[str]]:
     """``PRIOR_FINDINGS`` from reviewer handoffs: open bullets only, capped at 6000.
+
+    ``only`` keeps the bullets with these finding ids and says how many went elsewhere; more
+    than ``_MAX_FINDINGS`` findings is a problem unless ``many`` gives a reason.
 
     Bullets are dropped from the tail WHOLE (a half fence breaks the rest of the
     brief), and the surviving text ends with ``(+N findings cut: read <file>)``."""
@@ -475,6 +497,21 @@ def prior_findings(paths: list[str]) -> tuple[str, list[str]]:
             return "", problems
         entries.append((lines[0], str(path), False))
         entries.extend((bullet, str(path), True) for bullet in lines[1:])
+    wanted = set(only)
+    found = {finding_id(e[0]) or e[0] for e in entries if e[2]}
+    if missing := sorted(wanted - found):
+        return "", [f"prior-from: --findings {', '.join(missing)}: no such finding"]
+    if wanted:
+        entries = [e for e in entries if not e[2] or finding_id(e[0]) in wanted]
+        if others := len(found - wanted):
+            note = f"({others} other findings belong to other tasks: leave them alone)"
+            entries.append((note, "", False))
+        found = wanted
+    if len(found) > _MAX_FINDINGS and not many:
+        return "", [
+            f"prior-from: {len(found)} findings in one fix task (max {_MAX_FINDINGS}): render one"
+            " brief per group of files with --findings B1,B2, or pass --many-findings REASON"
+        ]
     first = next((entry for entry in entries if entry[2]), None)
     if first is not None and len(first[0]) > _PRIOR_CAP:
         return "", [
@@ -855,13 +892,15 @@ def _is_table_delimiter(cells: list[str] | None) -> bool:
     return cells is not None and all(_TABLE_CELL_SEP_RE.fullmatch(cell) for cell in cells)
 
 
-def has_input_table(text: str) -> bool:
+def has_table(
+    text: str, header_re: re.Pattern[str] = _INPUT_HEADER_RE, min_rows: int = _INPUT_MIN_ROWS
+) -> bool:
     """True when ``text`` holds a Markdown table (header, delimiter row, body rows; outer pipes
-    optional) with an ``input class`` header cell and at least three body rows."""
+    optional) with a header cell matching ``header_re`` and at least ``min_rows`` body rows."""
     lines = text.splitlines()
     for index in range(len(lines) - 1):
         header = _table_cells(lines[index])
-        if header is None or not any(_INPUT_HEADER_RE.search(cell) for cell in header):
+        if header is None or not any(header_re.search(cell) for cell in header):
             continue
         if not _is_table_delimiter(_table_cells(lines[index + 1])):
             continue
@@ -870,7 +909,7 @@ def has_input_table(text: str) -> bool:
         while row < len(lines) and _table_cells(lines[row]) is not None:
             body += 1
             row += 1
-        if body >= _INPUT_MIN_ROWS:
+        if body >= min_rows:
             return True
     return False
 
@@ -880,12 +919,29 @@ def input_table_problems(
 ) -> list[str]:
     """A parser/validator/loader/router brief must list its input classes in FACTS or STEPS."""
     text = values.get("FACTS", "") + "\n" + values.get("STEPS", "")
-    if has_input_table(text):
+    if has_table(text):
         return []
     return [
         f'SCOPE touches {path} (parser/validator/loader/router): add an "input class | expected"'
         f" table with >= 3 rows to FACTS or STEPS"
         for path in _input_table_scope_paths(rendered, files)
+    ]
+
+
+def edge_case_problems(rendered: Iterable[str], text: str, files: Iterable[str] = ()) -> list[str]:
+    """A brief that changes order-placing code lists its edge cases with each outcome."""
+    paths = [
+        rel
+        for glob in rendered
+        for rel in ([f for f in files if fnmatch.fnmatch(f, glob)] or [glob])
+        if rel.startswith(_ORDER_CODE) and rel.endswith(".py")
+    ]
+    if not paths or has_table(text, _CASE_HEADER_RE, _CASE_MIN_ROWS):
+        return []
+    return [
+        f'SCOPE touches order code ({paths[0]}): add a "case | expected" table with >= '
+        f"{_CASE_MIN_ROWS} edge cases (partial fill, cancel race, restart, outage, close-all, ...)"
+        " to FACTS, STEPS or the --design section, or pass --no-input-table REASON"
     ]
 
 
@@ -1342,6 +1398,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )  # fmt: skip
     parser.add_argument("--append", action="append", default=[], metavar="FILE")
     parser.add_argument(
+        "--findings", default="", metavar="ID[,ID]",
+        help="with --prior-from: only these finding ids; the rest go to other fix tasks",
+    )  # fmt: skip
+    parser.add_argument(
+        "--many-findings", default="", metavar="REASON",
+        help=f"with --prior-from: allow more than {_MAX_FINDINGS} findings in one task",
+    )  # fmt: skip
+    parser.add_argument(
         "--design", default="", metavar="FILE",
         help="architect design: append each --task section and its named contract rows verbatim",
     )  # fmt: skip
@@ -1355,6 +1419,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="models.py role: print the delegate_task JSON (T3) or the route line, write "
         "<id>.delegate.json for route_guard.py, and append a ledger row",
     )
+    parser.add_argument(
+        "--refused-by", default="", metavar="KEY",
+        help="with a review --route: the models.json key whose provider refused this brief; "
+        "the route's next model gets it unchanged",
+    )  # fmt: skip
     parser.add_argument("--bead", default="", help="bead id for the --route ledger row")
     return parser.parse_args(argv)
 
@@ -1466,7 +1535,10 @@ def dispatch(
         valid = ", ".join(routes) if isinstance(routes, dict) else ""
         print(f"route {args.route}: unknown role; valid roles: {valid}", file=sys.stderr)
         return 2
-    chosen, skipped = models.resolve(data, args.route)
+    if args.refused_by and args.route not in _REVIEW_ROUTES:
+        print(f"--refused-by is for {', '.join(_REVIEW_ROUTES)} only", file=sys.stderr)
+        return 2
+    chosen, skipped = models.resolve(data, args.route, args.refused_by)
     if chosen is None:
         why = "; ".join(f"{k}: {r}" for k, r in skipped)
         print(f"route {args.route}: none available ({why})", file=sys.stderr)
@@ -1576,7 +1648,9 @@ def _render_main(argv: list[str] | None = None) -> int:
             )
             return 2
         prior_text, prior_problems = prior_findings(
-            [part.strip() for item in args.prior_from for part in item.split(",") if part.strip()]
+            [part.strip() for item in args.prior_from for part in item.split(",") if part.strip()],
+            [part.strip() for part in args.findings.split(",") if part.strip()],
+            args.many_findings,
         )
         if prior_problems:
             for problem in prior_problems:
@@ -1776,6 +1850,12 @@ def _render_main(argv: list[str] | None = None) -> int:
         design_text, design_problems = design_block(Path(args.design).resolve(), args.task)
         problems += design_problems
     problems += input_problems
+    if not args.review and not args.no_input_table and template_keys & {"FACTS", "STEPS"}:
+        problems += edge_case_problems(
+            rendered_globs,
+            "\n".join([values.get("FACTS", ""), values.get("STEPS", ""), design_text]),
+            worktree_files(Path(args.worktree)) if args.worktree else (),
+        )
     if out_path.exists() and not args.force:
         problems.append(f"output file already exists: {out_path} (pass --force to overwrite)")
     if uses_thread and not _PROFILE_RE.fullmatch(args.id):

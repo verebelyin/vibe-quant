@@ -8,6 +8,7 @@ merge-base`/`git rev-parse`), so no real project checkout is ever touched.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -389,6 +390,70 @@ def test_prior_from_pastes_findings_written_outside_open(tmp_path: Path) -> None
     text = "\n".join(lines)
     assert "cache keeps a stale PASS.\n  repro: x" in text
     assert "fixture change is not selected." in text
+
+
+def test_a_fix_task_holds_at_most_four_findings(tmp_path: Path) -> None:
+    handoff = tmp_path / "rev-x-1.md"
+    handoff.write_text(
+        "## Handoff\nverdict: BLOCK\nopen:\n"
+        + "".join(f"  - B{n} blocking a{n}.py:3 wrong\n" for n in range(1, 6))
+    )
+    paths = [str(handoff)]
+    text, problems = mkbrief.prior_findings(paths)
+    assert text == "" and "5 findings in one fix task (max 4)" in problems[0]
+    text, problems = mkbrief.prior_findings(paths, ["B1", "B4"])
+    assert problems == [] and "a1.py" in text and "a4.py" in text and "a2.py" not in text
+    assert "(3 other findings belong to other tasks: leave them alone)" in text
+    assert mkbrief.prior_findings(paths, ["B9"])[1] == [
+        "prior-from: --findings B9: no such finding"
+    ]
+    assert "a5.py" in mkbrief.prior_findings(paths, many="one function")[0]
+
+
+def test_a_refused_review_goes_to_the_next_model_and_a_maker_never_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, models = _job(tmp_path), tmp_path / "models.json"
+    entry = {"runtime": "t3", "enabled": True, "until": None}
+    names = {k: {**entry, "target": {"model": f"m-{k}"}} for k in ("gpt", "opus")}
+    route = ["gpt", "opus"]
+    models.write_text(json.dumps({"models": names, "routes": {"reviewer": route, "maker": route}}))
+    monkeypatch.setenv("VQ_MODELS_JSON", str(models))
+    template = _template(tmp_path, "{ID}\n")
+
+    def render(ident: str, *extra: str) -> int:
+        return mkbrief.main(_argv(job, template, request_id=ident, extra=list(extra)))
+
+    assert render("rev-a-1", "--route", "reviewer") == 0
+    assert render("rev-b-1", "--route", "reviewer", "--refused-by", "gpt") == 0
+    assert render("cc-a-1", "--route", "maker", "--refused-by", "gpt") == 2
+    used = [
+        json.loads((job / "prompts" / f"{ident}.delegate.json").read_text())["target"]["model"]
+        for ident in ("rev-a-1", "rev-b-1")
+    ]
+    assert used == ["m-gpt", "m-opus"]
+
+
+def test_an_order_code_brief_must_list_its_edge_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, job = _repo(tmp_path), _job(tmp_path)
+    (repo / "vibe_quant" / "paper").mkdir(parents=True)
+    (repo / "vibe_quant" / "paper" / "node.py").write_text("N = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "node")
+    template = _template(tmp_path, _TEMPLATE + "FACTS: {FACTS}\n")
+    scope = "vibe_quant/paper/node.py"
+
+    def render(facts: str, *extra: str) -> int:
+        args = ["--set", f"FACTS={facts}", "--force", *extra]
+        return mkbrief.main(_argv(job, template, scope=scope, worktree=repo, extra=args))
+
+    rows = "".join(f"| case {n} | flat |\n" for n in range(5))
+    assert render("none") == 2
+    assert "SCOPE touches order code (vibe_quant/paper/node.py)" in capsys.readouterr().err
+    assert render("| Case | Expected |\n|---|---|\n" + rows) == 0
+    assert render("none", "--no-input-table", "log text only") == 0
 
 
 def test_a_reviewer_posts_findings_in_the_reviewed_task_thread(

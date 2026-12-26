@@ -95,9 +95,10 @@ def _routes(data: Mapping[str, object]) -> dict[str, list[str]]:
 
 
 def resolve(
-    data: Mapping[str, object], role: str
+    data: Mapping[str, object], role: str, refused_by: str = ""
 ) -> tuple[tuple[str, dict[str, object]] | None, list[tuple[str, str]]]:
-    """(first available (key, model) on the role's route or None, skipped (key, reason))."""
+    """(first available (key, model) on the role's route or None, skipped (key, reason)).
+    ``refused_by``: a model whose provider refused this one brief; it stays on for others."""
     models = _models(data)
     skipped: list[tuple[str, str]] = []
     for key in _routes(data).get(role, []):
@@ -106,6 +107,8 @@ def resolve(
             skipped.append((key, "unknown model"))
             continue
         available, reason = availability(model)
+        if key == refused_by:
+            available, reason = False, "refused this brief"
         if available:
             return (key, model), skipped
         skipped.append((key, reason))
