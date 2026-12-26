@@ -14,7 +14,7 @@ Algorithmic trading engine for crypto perpetual futures (Binance USDT-M; Etherea
 3. **Research-loop speed** — faster backtests, discovery and agent rounds compound.
 4. Features and UI polish.
 
-**Operator:** one person (the user); agents write most of the code. The user values fast iteration, bit-identical proofs, honest failure reports and a git history that explains decisions.
+**Operator:** one person (the user); agents write most of the code.
 
 ## Vocabulary
 
@@ -22,7 +22,7 @@ Domain terms (screening, validation, champion, gate, eval windows, exactness pro
 
 ## This file
 
-Always-loaded rules, commands and gotchas for every agent here. When something surprises you, or you fail at it twice, tell the developer and add one line (with the check that catches it) — here if every task needs it, otherwise in the matching `docs/claude/` file. `AGENTS.md` only points here.
+When something surprises you, or you fail at it twice, tell the developer and add one line (with the check that catches it) — here if every task needs it, otherwise in the matching `docs/claude/` file. `AGENTS.md` only points here.
 
 ## Read before you touch
 
@@ -43,14 +43,18 @@ Always-loaded rules, commands and gotchas for every agent here. When something s
 
 Bias toward caution over speed on money paths; use judgment on trivial tasks.
 
-1. **Think before coding.** State assumptions; when uncertain, ask. When a request has several readings, present them instead of picking one silently; when a simpler approach exists, say so and push back when warranted. Ask in plain words: one real example (coin, time, numbers), options with their everyday consequence, your recommendation, a one-line summary of what you need (format: `orchestrate` skill § Asking the user).
-2. **Simplicity first.** Write the minimum code that solves the asked problem, following existing patterns (plugins, `StateManager`, runner seams). No speculative options, no single-use abstractions, no handling for impossible cases. Test: would a senior engineer call this overcomplicated?
+1. **Think before coding.** State assumptions; when unsure what the user wants, ask. When a request has several readings, present them instead of picking one silently; when a simpler approach exists, say so. Ask in the format of `orchestrate` skill § Asking the user.
+2. **Simplicity first.** Write the minimum code that solves the asked problem, following existing patterns (plugins, `StateManager`, runner seams). No speculative options, no single-use abstractions, no handling for impossible cases.
 3. **Surgical changes.** Every changed line traces to the request. Match the surrounding style; remove what your change orphaned; mention (don't delete) pre-existing dead code.
 4. **Goal-driven execution.** Turn the task into a check that goes red first: a failing test, an exactness drift, a reproduced bug. For multi-step work, write a short plan with a check per step, and persist intermediate results (bead notes, `data/swarm/<job>/` ledger, files) so an interrupted session can resume.
 5. **Verify the kill-zone hardest.** Mistakes that stay invisible for weeks get an independent check: fill timing and look-ahead, metric math (Sharpe/PF/drawdown/fitness), overfitting gates (they fail closed), DSL codegen, DB writes, anything that places orders.
 6. **Mark uncertainty inline.** State verified claims plainly; prefix the rest with `Likely:` (+ evidence) or `Assuming:` (+ what breaks if wrong). A guess never reads as fact.
 7. **Verify library claims at the source.** For NautilusTrader, pandas-ta-classic, FastAPI or frontend library behaviour, versions and best practices, check the installed source (`.venv/lib/python3.13/site-packages/...`, `node_modules/`) or official docs/web search before asserting — NT changes between minors.
 8. **Label performance and money numbers.** Perf claims are MEASURED (command + output) or EYEBALLED; predict the expected number before measuring. Metrics are copied verbatim from tool output, never rounded or recalled. Runs over ~5 min get an ETA at launch; every status update repeats elapsed / ETA.
+
+## When to ask first
+
+Finish approved work and the steps it needs; report minor side effects instead of stopping. Work that needs no approval: do it, don't offer it and wait. Always ask first: paper or live steps, any contact with Binance (testnet too), weakening a gate, serious hidden harm, whatever a rule reserves for the user. Check another agent's warning before obeying it; a reviewer's or risk officer's block stands.
 
 ## Implementation guardrails
 
@@ -159,12 +163,12 @@ Not proofs (they wasted time): comparing two discovery runs (nondeterministic un
 Use `bd` for all task tracking (not TodoWrite, TaskCreate or markdown task lists). Reference: [`docs/claude/beads.md`](docs/claude/beads.md).
 
 - `bd edit` opens `$EDITOR` and blocks agents; use `bd update` flags.
-- `bd prime` (auto-run by hooks) injects all memories each session. If a memory contradicts this file, this file wins — update or `bd forget` the memory.
+- If a `bd` memory contradicts this file, this file wins — update or `bd forget` the memory.
 - **Session completion:** file beads for follow-ups → quality gates → close beads → `git pull --rebase --autostash && git push` → `git status` shows "up to date with origin". Work isn't done until the push succeeds.
 
 ## Commit messages
 
-One commit per task (bead or tightly coupled pair), never one squash commit per job, with a verbose body — **Why / What / How / Decisions / Verification / Review** — in the format of [`docs/orchestration/prompts/commit-message.md`](docs/orchestration/prompts/commit-message.md). `git log` is the project history and a context source for future agents, so it records why and who decided, not just bead ids. This repo overrides any global "concise commit message" preference.
+One commit per task (bead or tightly coupled pair), never one squash commit per job, with a verbose body — **Why / What / How / Decisions / Verification / Review** — in the format of [`docs/orchestration/prompts/commit-message.md`](docs/orchestration/prompts/commit-message.md). `git log` is the project history: record why and who decided, not just bead ids. This repo overrides any global "concise commit message" preference.
 
 ## Multi-agent orchestration
 
