@@ -20,6 +20,8 @@ from nautilus_trader.model.instruments import CryptoPerpetual
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
+from vibe_quant.data.instrument_read import read_instruments
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -552,36 +554,57 @@ class CatalogManager:
         write"), so a changed spec would never reach disk. An identical existing
         definition is left untouched (validation calls this on every run).
 
+        The new file is written and read back in a staging folder, then renamed over
+        the live one, so the catalog holds a readable definition at every moment: a
+        failed read (say, too many open files), a failed write, a crash or a second
+        writer (validation takes no catalog lock) never costs it an instrument.
+
         Args:
             instrument: Instrument to write.
         """
-        import shutil
+        import tempfile
 
         inst_dir = self._catalog_path / "data" / "crypto_perpetual" / str(instrument.id)
-        if inst_dir.exists():
-            import pyarrow.lib
-
-            try:
-                catalog_instruments = self.catalog.instruments()
-            except (pyarrow.lib.ArrowInvalid, OSError) as e:
-                # Only a genuinely unreadable/corrupt parquet means "rewrite me";
-                # any other error (bug, permission, missing file) must surface.
-                logger.warning(
-                    "Unreadable instrument parquet for %s (%s); rewriting",
-                    instrument.id,
-                    e,
-                )
-                existing = None
-            else:
-                existing = {i.id: i for i in catalog_instruments}.get(instrument.id)
-            if existing is not None and type(existing).to_dict(existing) == type(
-                instrument
-            ).to_dict(instrument):
-                return  # unchanged: no churn (validation runner calls this per run)
-            shutil.rmtree(inst_dir)
+        wanted = type(instrument).to_dict(instrument)
+        stored = inst_dir.exists()
+        existing = self._existing_instrument(instrument) if stored else None
+        if existing is not None and type(existing).to_dict(existing) == wanted:
+            return  # unchanged: no churn (validation runner calls this per run)
+        root = Path(self.catalog.path)  # first use creates the catalog folder
+        with tempfile.TemporaryDirectory(
+            prefix=".staged-", dir=root, ignore_cleanup_errors=True
+        ) as stage:  # outside data/: never read as catalog content
+            ParquetDataCatalog(stage).write_data([instrument])
+            staged = read_instruments(stage, str(instrument.id))
+            if [type(i).to_dict(i) for i in staged] != [wanted]:
+                raise OSError(f"{instrument.id}: the written definition does not read back")
+            (new_file,) = Path(stage).glob("data/crypto_perpetual/*/*.parquet")
+            inst_dir.mkdir(parents=True, exist_ok=True)
+            # Listed BEFORE publishing: two writers can never delete each other's new file.
+            replaced = [f for f in inst_dir.glob("*.parquet") if f.name != new_file.name]
+            new_file.replace(inst_dir / new_file.name)
+        for old in replaced:
+            old.unlink(missing_ok=True)
+        if stored:
             with self._catalog_lock:
                 self._catalog = None  # re-read from disk
-        self.catalog.write_data([instrument])
+
+    def _existing_instrument(self, instrument: CryptoPerpetual) -> CryptoPerpetual | None:
+        """The stored definition of ``instrument.id``; None when its parquet is corrupt."""
+        import pyarrow.lib
+
+        try:
+            found = read_instruments(self.catalog.path, str(instrument.id))
+        except (pyarrow.lib.ArrowInvalid, OSError) as e:
+            # Only unreadable CONTENT means "rewrite me": pyarrow raises it without an errno.
+            # A missing file or a system error (EMFILE, permission) says nothing about the
+            # content (pyarrow's FileNotFoundError has no errno either).
+            system = isinstance(e, FileNotFoundError | PermissionError)
+            if system or getattr(e, "errno", None) is not None:
+                raise
+            logger.warning("Unreadable instrument parquet for %s (%s); rewriting", instrument.id, e)
+            return None
+        return {i.id: i for i in found}.get(instrument.id)
 
     def clear_bar_data(
         self, symbol: str, interval: str, price_type: PriceType = PriceType.LAST
@@ -627,12 +650,12 @@ class CatalogManager:
         self.catalog.write_data(valid_bars)
 
     def get_instruments(self) -> list[CryptoPerpetual]:
-        """Get all instruments from catalog.
+        """Get all perpetuals from catalog (the only class it stores); a failed read raises.
 
         Returns:
             List of instruments.
         """
-        return self.catalog.instruments()
+        return read_instruments(self.catalog.path)
 
     def get_bar_count(self, symbol: str, interval: str) -> int:
         """Get count of bars for a symbol and interval.

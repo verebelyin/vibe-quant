@@ -3,7 +3,8 @@
 - ``ingest_all`` / ``update_all`` record a ``partial`` download session (with the
   failed months/ranges) instead of silently reporting ``completed``.
 - ``write_instrument`` only treats genuinely unreadable/corrupt parquet as
-  "replace me"; any other error propagates and nothing is deleted.
+  "replace me"; any other error propagates and nothing is deleted, and the
+  old definition stays readable until the new one is complete.
 - ``RestDownloadError`` survives a pickle round-trip.
 - Mutant-killing tests for the retry tuple, the CLI exit codes and the REST
   failed-range recording.
@@ -13,18 +14,19 @@ regression: vibe-quant-yul7u.26
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import pickle
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
+from nautilus_trader.model.instruments import CryptoPerpetual
 
 from vibe_quant.data import downloader, ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import CatalogManager, create_instrument
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class _NoopCatalog:
@@ -137,25 +139,111 @@ class TestPartialSessionStatus:
 
 
 class TestWriteInstrumentHardening:
-    def test_non_corruption_error_propagates_and_dir_survives(self, tmp_path: Path) -> None:
+    @staticmethod
+    def _stored(root: Path) -> dict[str, bytes]:
+        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    @pytest.mark.parametrize("code", [errno.EMFILE, errno.EACCES])
+    def test_failed_read_raises_and_deletes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        """Too many open files (or no permission) is not a corrupt file: the healthy
+        definition stays byte-identical, for a write and for a plain read."""
         mgr = CatalogManager(tmp_path)
-        inst = create_instrument("BTCUSDT")
-        inst_dir = tmp_path / "data" / "crypto_perpetual" / str(inst.id)
-        inst_dir.mkdir(parents=True)
-        keep = inst_dir / "keepme.txt"
-        keep.write_text("x")
+        inst = create_instrument("ETHUSDT")
+        mgr.write_instrument(inst)
+        before = self._stored(tmp_path)
+        _ = mgr.catalog  # open: the failure hits the instrument read, as in the incident
 
-        class Boom:
-            def instruments(self) -> list[Any]:
-                raise RuntimeError("catalog exploded")
+        def refuse(path: object) -> list[str]:
+            raise OSError(code, os.strerror(code), str(path))
 
-        mgr._catalog = Boom()  # type: ignore[assignment]
+        with monkeypatch.context() as broken:
+            broken.setattr("time.sleep", lambda *_: None)
+            broken.setattr(os, "listdir", refuse)
+            broken.setattr("fsspec.implementations.local.os.scandir", refuse)
+            for call in (lambda: mgr.write_instrument(inst), mgr.get_instruments):
+                with pytest.raises(OSError) as err:
+                    call()
+                assert err.value.errno == code
 
-        with pytest.raises(RuntimeError, match="catalog exploded"):
-            mgr.write_instrument(inst)
+        assert self._stored(tmp_path) == before
 
-        assert inst_dir.exists()
-        assert keep.exists()
+    @staticmethod
+    def _with_fee(fee: str, ts: int = 0) -> CryptoPerpetual:
+        base = CryptoPerpetual.to_dict(create_instrument("ETHUSDT"))
+        return CryptoPerpetual.from_dict({**base, "taker_fee": fee, "ts_init": ts})
+
+    def _fees(self, root: Path) -> list[str]:
+        return [str(i.taker_fee) for i in CatalogManager(root).get_instruments()]
+
+    def test_old_definition_stays_readable_until_the_new_one_is_complete(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The state a crash would leave: at the parquet write the live definition is still
+        there; when the write fails, the catalog is byte-identical."""
+        mgr = CatalogManager(tmp_path)
+        mgr.write_instrument(self._with_fee("0.009"))
+        before = self._stored(tmp_path)
+        seen: list[list[str]] = []
+
+        def no_space(*_: object, **__: object) -> None:
+            seen.append(self._fees(tmp_path))
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with monkeypatch.context() as broken:
+            broken.setattr("pyarrow.parquet.write_table", no_space)
+            with pytest.raises(OSError, match="No space left"):
+                mgr.write_instrument(self._with_fee("0.007"))
+        assert seen == [["0.009"]]
+        assert self._stored(tmp_path) == before
+
+        mgr.write_instrument(self._with_fee("0.007"))
+        assert self._fees(tmp_path) == ["0.007"]
+        assert [p.name for p in tmp_path.iterdir()] == ["data"]  # no staging folder left
+
+    @pytest.mark.parametrize(("peer_ts", "stored"), [(0, ["0.007"]), (5, ["0.003", "0.007"])])
+    def test_a_second_writer_never_costs_the_definition_or_fakes_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peer_ts: int, stored: list[str]
+    ) -> None:
+        """A peer publishes while this writer's file is staged. NT would skip an existing file
+        name and report success; here the requested definition is stored, and a peer's file of
+        another name survives."""
+        mgr = CatalogManager(tmp_path)
+        mgr.write_instrument(self._with_fee("0.009", ts=1))
+        real, peer = Path.replace, CatalogManager(tmp_path)
+
+        def peer_first(source: Path, target: Path) -> Path:
+            monkeypatch.setattr(Path, "replace", real)
+            peer.write_instrument(self._with_fee("0.003", ts=peer_ts))
+            return real(source, target)
+
+        monkeypatch.setattr(Path, "replace", peer_first)
+        mgr.write_instrument(self._with_fee("0.007"))
+        assert sorted(self._fees(tmp_path)) == stored
+
+    def test_a_file_missing_for_a_moment_is_not_a_corrupt_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """pyarrow's FileNotFoundError carries no errno, like its error for corrupt content."""
+        import pyarrow.dataset
+
+        mgr = CatalogManager(tmp_path)
+        mgr.write_instrument(self._with_fee("0.009"))
+        before, real = self._stored(tmp_path), pyarrow.dataset.dataset
+
+        def vanish_once(files: list[str], *args: Any, **kwargs: Any) -> Any:
+            path = Path(files[0])
+            hidden = path.rename(path.with_suffix(".away"))
+            try:
+                return real(files, *args, **kwargs)
+            finally:
+                hidden.rename(path)
+
+        monkeypatch.setattr("pyarrow.dataset.dataset", vanish_once)
+        with pytest.raises(FileNotFoundError):
+            mgr.write_instrument(self._with_fee("0.007"))
+        assert self._stored(tmp_path) == before
 
     def test_corrupt_parquet_is_replaced_once(self, tmp_path: Path) -> None:
         mgr = CatalogManager(tmp_path)
