@@ -1053,7 +1053,35 @@ def _needs_user_section(msgs: list[dict[str, object]], max_items: int = 5) -> li
     return lines + [f"  [OPEN] {fmt(m)} ({_age_of(m)} old)" for m in msgs[:max_items]]
 
 
-def wait_asks(bus: Path, me: str, timeout: float | None) -> list[dict[str, object]] | None:
+STALL_POLL_S = 60.0
+
+
+def _new_stalls(bus: Path, me: str) -> list[str]:
+    """Lines for helpers t3_watch finds stalled, each run once (``<bus>/<me>.stalls.seen``).
+    No T3 database, or one it cannot read: none (the ask listener must keep working)."""
+    import sqlite3
+
+    import t3_watch
+
+    try:
+        found = t3_watch.stalled(_repo_root(), time.time())
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+        return []
+    path = bus / f"{me}.stalls.seen"
+    seen = path.read_text(encoding="utf-8").split() if path.exists() else []
+    new = {run: line for run, line in found.items() if run not in seen}
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join([*seen, *new]) + "\n", encoding="utf-8")
+    return list(new.values())
+
+
+def wait_asks(
+    bus: Path,
+    me: str,
+    timeout: float | None,
+    stalls: Callable[[], list[str]] = list,
+) -> list[dict[str, object]] | list[str] | None:
     """Board store: the questions/blockers for ``me`` (``pending_all``) not delivered before.
 
     Blocks, polling every POLL_S, until there is one; records what it returns in
@@ -1061,14 +1089,20 @@ def wait_asks(bus: Path, me: str, timeout: float | None) -> list[dict[str, objec
     arrived while nobody waited is returned by the next call. None after ``timeout`` seconds.
     An unreachable board (a restart) is retried every POLL_S, said once on stderr; still
     unreachable at the deadline exits non-zero naming board-up.sh (never "no ask"). Any other
-    board error exits at once.
+    board error exits at once. ``stalls`` is polled every STALL_POLL_S; its lines end the wait
+    the same way.
     """
     import board_store
 
     seen_path = bus / f"{me}.asks.seen"
     deadline = None if timeout is None else time.monotonic() + timeout
     warned = False
+    next_stalls = 0.0
     while True:
+        if time.monotonic() >= next_stalls:
+            if lines := stalls():
+                return lines
+            next_stalls = time.monotonic() + STALL_POLL_S
         seen = set(seen_path.read_text(encoding="utf-8").split()) if seen_path.exists() else set()
         try:
             asks = pending_all(me)
@@ -1559,11 +1593,16 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "wait-asks":
         import board_store
 
-        asks = wait_asks(bus, _me(args, "chief"), args.timeout)
+        me = _me(args, "chief")
+        asks = wait_asks(bus, me, args.timeout, lambda: _new_stalls(bus, me))
         if asks is None:
             print(f"(no new question or blocker after {args.timeout:g}s)")
             return 3
-        for m in asks:
+        for ask in asks:
+            if isinstance(ask, str):  # a stalled helper
+                print(ask)
+                continue
+            m = ask
             job = f" @{m['job']}" if m.get("job") else ""
             print(f"{fmt(m)}{job}  thread {board_store.thread_of(str(m['id']))}")
     elif args.cmd == "reply":

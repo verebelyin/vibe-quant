@@ -113,7 +113,7 @@ Timings, mutant caps, E2E and test-time rules: [`docs/claude/agent-speed.md`](do
 - `git stash pop` restores edits but not the index (only new files stay staged): re-run `git add` and check `git diff --cached --stat` before committing.
 - Keep exit codes visible: `cmd >/tmp/log 2>&1; echo "EXIT=$?"` (zsh uses lowercase `$pipestatus`). Trust the `ruff`/`mypy`/`pytest` exit code over editor diagnostics mid-refactor.
 - zsh: `status` is read-only (use `st`/`run_status`); unquoted variables don't word-split (`$CMD args` fails — use `bash -c` or a function for loops over `set -- $row`).
-- Wait on conditions (Monitor, `run_in_background`, `until` loops), not fixed `sleep`; wait on a pid (`while kill -0 <pid>`). Foreground calls are cut at 600 s: run longer ones (full gate, suite) with `run_in_background` into a log, then `until rg -q '^GATE (PASS|FAIL)' <log>; do sleep 10; done`, repeated until it returns.
+- Wait on conditions (Monitor, `run_in_background`, `until` loops), not fixed `sleep`; wait on a pid (`while kill -0 <pid>`). Foreground calls are cut at 600 s: run longer ones with `run_in_background` into a log and end your turn (it wakes you); workers: `until rg -q '^GATE (PASS|FAIL)' <log>; do sleep 10; done`.
 - macOS tools are BSD: `sed -i ''`, no `timeout` builtin (`~/.local/bin/timeout` shim); prefer the Edit tool for multi-line edits. In zsh, single-quote `'$[0]'` (double quotes make it arithmetic).
 - zsh: a bare `echo =====` is an error (`=word` expansion) and kills the rest of a `&&` chain; print separators with `printf '%s\n' '--'`.
 - Board down (a `vb` or `bus.py` call says unreachable) → `scripts/agents/board-up.sh`; check: `scripts/agents/bin/vb whoami`.

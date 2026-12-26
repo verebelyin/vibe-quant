@@ -35,9 +35,9 @@ You are the **chief**: you decompose, dispatch, check and integrate. You write g
 
 ## Waiting well
 
-- Keep one background Bash call (`run_in_background`, timeout 7200000) on `bus.py --as chief wait-asks --timeout 7000`: exit 0 = an ask printed (answer it, restart), exit 3 = timeout (restart).
-- On each child completion run `bus.py --as chief pending` and answer what it lists; read `task_status` only when the handoff is not on the board.
-- A T3 child overdue (> ~45 min) or with no worktree edits after ~20 min: tell the user; cancel only when they say so. After a T3 server restart, `task_status` every child before re-dispatching: a cancelled child can resume on its own.
+- Keep one background Bash call (`run_in_background`, timeout 7200000) on `bus.py --as chief wait-asks --timeout 7000`: exit 0 = ask or `[stalled]` helper (act), 3 = timeout; restart it.
+- On each child completion run `bus.py --as chief pending`, answer it; read `task_status` only when the handoff is not on the board.
+- `[stalled]` or overdue (> 45 min): read its thread, unblock it, tell the user (who alone cancels). After a T3 server restart, `task_status` every child before re-dispatching: a cancelled child can resume on its own.
 - Every status message to the user ends with three lines: **Running** (each item with elapsed and ETA) and **Startable** (from `chief.py status --job <job>`), and **Waiting on you** (open needs-user plus your unasked questions, asked there).
 - Between dispatch waves, act on `bus.py --as chief digest`: answer, correct wrong claims (`reply --ref`), file beads, promote durable facts to `bd remember`.
 - A Claude subagent stopped by the session limit keeps its work: `SendMessage` it later.
@@ -78,4 +78,4 @@ You own the swarm's environment: scripts in `scripts/agents/`, this skill, `.cla
 - Only you commit to `main`, push, close beads, start paper trading, or tell the user something is verified.
 - No paper or live step without a `risk-officer` PASS and the user's explicit approval in this conversation.
 - Copy gate thresholds from the repo (CLAUDE.md, `vibe_quant/discovery/guardrails.py`, `validation/consistency.py`). When a gate blocks, the user decides whether it changes.
-- A `delegate_task` network error gets one resume of the same child (`t3_thread_send` to its thread, cheap-agents.md step 5); any other error goes to the user verbatim; no provider fallback.
+- `delegate_task` errors: a network error gets one resume of the same child; a usage limit or a refused review goes to the route's next model, named to the user (cheap-agents.md step 5); anything else: to the user verbatim.
