@@ -23,6 +23,7 @@
 - Name the mechanism a fix must call (found with `rg` at an existing call site) and the fixture builders that already exist (file:symbol, and whether they cover the case).
 - Input-domain changes (parser, validator, translator): a table of input classes (numbers, integral floats, numeric strings, bools, None, junk strings, inf/nan, huge ints) with each outcome, plus the frontend mirror.
 - Test the real thing with fixtures that can fail: real NT events (`TestEventStubs`), a real TelegramBot over mocked HTTP, the real engine for an engine row; every mode × case cell a row claims, the event inside the gap, more items than the cache holds.
+- Numbers will move: `pins.json` first.
 - Name existing tests that pin unchanged contract rows. DONE WHEN reuses the gate's commands (bare `.venv/bin/mypy`).
 - Diagnosis briefs list hypotheses per layer crossed.
 - When a fact depends on a sibling task landing, say so. Quote design rows and rulings verbatim; when design and FACTS disagree, say which wins.
@@ -38,7 +39,7 @@
 - Operator alerts/status: venue facts (stop resting, size) only from venue-confirmed data, else "unconfirmed"; status from the current process.
 
 ## Fix rounds
-- Quote each finding's bullet and the reviewer's FIX text verbatim; reference code by symbol.
+- Quote each finding and its FIX text verbatim.
 - The gate scope is the whole task scope (round 1 plus this round). Stacked task: `--base <parent branch>`; two or more parents: merge them in the new worktree and use `--base <merge sha>`.
 - Re-review briefs carry prior findings plus the fix delta, not a fresh hunt.
 - After 2 failed rounds: design pass (fold rulings and findings into contract rows; missing row, duplicated logic or unreachable edge?), re-scope. After 3, also change the model or ask the user.

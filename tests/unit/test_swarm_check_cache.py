@@ -217,7 +217,8 @@ def _gate(tmp_path: Path, repo: Path, run: _Pytest, *, full: bool = False) -> tu
 
 
 def _ran(run: _Pytest) -> set[str]:
-    return {f for files in run.runs for f in files}
+    """The files of the selection runs (a failed test's re-run alone names one test id)."""
+    return {f for files in run.runs for f in files if "::" not in f}
 
 
 class TestFileCache:

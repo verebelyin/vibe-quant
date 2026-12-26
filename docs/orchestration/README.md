@@ -89,7 +89,7 @@ The local Vercel Board (`scripts/agents/bin/vb`; `scripts/agents/board-up.sh` st
 
 - **Channels:** `job/<job>`, one thread per task (mkbrief opens it; a new round is a `[round N]` reply); `kb/<topic>` (`RULE / WHEN / EVIDENCE`, label `state=live`); `needs-user`, `chat`, `lobby`. Landing commits `board_io.py export` ([`board/export.jsonl`](board/)). Verdicts: threads or handoffs.
 - **Workers** get the board block: `[progress]`, `[question]` + `vb wait`, `[done]` in their thread; bus-inbox gates it.
-- **Chief:** `pending`, `reply --ref <id>`, `status`, `digest`, `board search|post|retire`; one background `wait-asks --timeout 7000` (exit 0 = ask printed, 3 = timeout; restart).
+- **Chief:** `pending`, `reply --ref <id>`, `status`, `digest`, `board search|post|retire`; one background `wait-asks --timeout 7000` (exit 0 = ask or stall, 3 = timeout; restart).
 - **User decisions:** `bus.py ask-user`; only the user closes them (`needs-user answer --user`).
 
 ## Swarm tools
@@ -103,7 +103,7 @@ The local Vercel Board (`scripts/agents/bin/vb`; `scripts/agents/board-up.sh` st
 | `land.py --job J --verified B <task>=<msg> ...` | one commit per task from its fork point; tree == verified |
 | `ledger.py --job J --id A --status S` | append a ledger row; `session_stats.py [--since DAYS]` gives retro numbers |
 | `handoff_lint.py [--role reviewer] <file>` \| `--template maker\|reviewer` | checks the handoff block \| prints one to fill in |
-| `data/swarm/<job>/pins.json` | a declared comparability break's new exactness pins (`exactness_239.py --expect` format); mkbrief then adds `--expect-pins` to every gate, which PASSes only on exactly those numbers |
+| `data/swarm/<job>/pins.json` | a declared comparability break's new exactness pins (`exactness_239.py --expect` format), or `{"pending": "<why>"}` until measured (maker gates WARN, `--full` FAILs); mkbrief adds `--expect-pins` |
 | `models.py route <role> \| set \| show` | model routing from `models.json` |
 | `telemetry.py ingest-runs --job J \| review \| report` | cross-job task ledger `docs/orchestration/telemetry/tasks.jsonl` |
 

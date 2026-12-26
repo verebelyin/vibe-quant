@@ -235,6 +235,7 @@ import threading
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -437,12 +438,17 @@ SLOW_RERUN_TIMEOUT = 60
 # re-run once, alone and serially (SLOW_ALONE_ARGS); all pass -> the row PASSes, stating so. A
 # fail-fast (policy) call never retries. Each line: `<node id>  # <bead id> <reason>`; a line
 # without them is a config error in either copy (fail closed). A stale id is no error.
-# Round 2 (review rev-flakeretry-1, chief F7-F12): EVERY red call must exit exactly 1, not be a
-# `-m timing` call, and hold >= 1 failed junit case, all listed, as many as pytest's own
-# failed+errors count; "passed alone" = rc 0 AND a passed junit row for that id, within
+# Any other failed test gets the same single re-run (user decision 2026-12-26), unless its own
+# file is in the diff: a test the diff adds or edits must pass in the gate itself. The row is
+# then WARN, not PASS, and each such retry is appended to RETRIED_TESTS_LOG, so a test that
+# keeps doing it is counted in the row instead of forgotten.
+# Round 2 (review rev-flakeretry-1, chief F7-F12): EVERY red call must exit exactly 1 and hold
+# >= 1 failed junit case, all retryable, as many as pytest's own failed+errors count; "passed alone" = rc 0 AND a passed junit row for that id, within
 # SLOW_RERUN_TIMEOUT. Anything else keeps today's FAIL.
 LOAD_FLAKES_FILE = "scripts/agents/load_flakes.txt"
 LOAD_FLAKE_CAP = 3
+RETRIED_TESTS_LOG = "data/swarm/_retried-tests.jsonl"
+RETRIED_WINDOW_DAYS = 30
 PYTEST_FAILED_RC = 1
 FAILED_COUNT_RE = re.compile(r"\b(\d+) (?:failed|errors?)\b")
 BEAD_ID_RE = re.compile(r"vibe-quant-[0-9a-z]+(?:\.[0-9]+)*")
@@ -910,6 +916,28 @@ def scope_offenders(paths: Sequence[str], globs: Sequence[str]) -> list[str]:
     """Paths matching no glob. NB fnmatch: '*' also crosses '/', so 'vibe_quant/*' covers
     vibe_quant/a/b.py."""
     return [p for p in paths if not any(fnmatch.fnmatch(p, g) for g in globs)]
+
+
+def related_test_offenders(
+    worktree: Path, paths: Sequence[str], offenders: Sequence[str]
+) -> list[str]:
+    """The out-of-scope paths a brief merely forgot: an existing test file one hop from an
+    in-scope change, or a tests/fixtures file that such a test (or an in-scope one) reads.
+    [] when the selection is unknown or the whole suite (fail closed: they stay offenders)."""
+    in_scope = [p for p in paths if p not in offenders]
+    try:
+        near = _selected_consumers(worktree, in_scope) | set(changed_test_files(in_scope))
+        return [
+            p
+            for p in offenders
+            if (worktree / p).is_file()
+            and (
+                (is_changed_test(p) and p in near)
+                or (is_fixture_resource(p) and near & set(fixture_reader_files([p], worktree)))
+            )
+        ]
+    except (FullSuite, GraphError, OSError):
+        return []
 
 
 def is_changed_test(path: str) -> bool:
@@ -3949,32 +3977,68 @@ def _failed_cases(junit: Path) -> list[ET.Element]:
     return [c for c in cases if any(c.find(tag) is not None for tag in ("failure", "error"))]
 
 
-def _flake_retry_ids(entries: Sequence[str], red: Sequence[RedCall]) -> list[str]:
-    """The failed node ids to re-run alone, or [] (no retry). Every red call must have exited
-    exactly 1, not be a `-m timing` call, and its junit must hold >= 1 failed or errored case,
-    all listed, as many as pytest's summary counts (failed + errors: a session-level crash
-    adds to rc 1 without a junit case); 1..LOAD_FLAKE_CAP node ids in all."""
+def _case_node(worktree: Path, classname: str, name: str) -> str | None:
+    """The node id of a junit case: the longest dotted prefix of `classname` that is a test
+    file in the worktree, then its classes; None when no prefix is one."""
+    parts = classname.split(".")
+    for cut in range(len(parts), 0, -1):
+        file = "/".join(parts[:cut]) + ".py"
+        if is_changed_test(file) and (worktree / file).is_file():
+            return "::".join([file, *parts[cut:], name])
+    return None
+
+
+def _flake_retry_ids(
+    entries: Sequence[str], red: Sequence[RedCall], worktree: Path, in_diff: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """(failed node ids to re-run alone, those of them not listed), or ([], []): no retry.
+    Every red call must have exited exactly 1, and its junit must hold >= 1 failed or errored
+    case, as many as pytest's summary counts (failed + errors: a session-level crash adds to
+    rc 1 without a junit case), each listed or in a test file the diff does not touch
+    (`in_diff`); 1..LOAD_FLAKE_CAP node ids in all."""
     nodes: list[str] = []
+    unlisted: list[str] = []
     for call in red:
-        timing = any(
-            a == "-m" and b == TIMING_MARK for a, b in zip(call.args, call.args[1:], strict=False)
-        )
-        if call.rc != PYTEST_FAILED_RC or timing:
-            return []
+        if call.rc != PYTEST_FAILED_RC:
+            return [], []
         try:
             cases = _failed_cases(call.junit)
         except (ET.ParseError, OSError):
-            return []
+            return [], []
         counted = sum(int(n) for n in FAILED_COUNT_RE.findall(call.summary))
         if not cases or counted != len(cases):
-            return []
+            return [], []
         for case in cases:
-            node = _listed_flake(entries, case.get("classname") or "", case.get("name") or "")
+            classname, name = case.get("classname") or "", case.get("name") or ""
+            node = _listed_flake(entries, classname, name)
             if node is None:
-                return []
+                node = _case_node(worktree, classname, name)
+                if node is None or node.split("::", 1)[0] in in_diff:
+                    return [], []
+                if node not in unlisted:
+                    unlisted.append(node)
             if node not in nodes:
                 nodes.append(node)
-    return nodes if len(nodes) <= LOAD_FLAKE_CAP else []
+    return (nodes, unlisted) if len(nodes) <= LOAD_FLAKE_CAP else ([], [])
+
+
+def _record_retried(main_root: Path, worktree: Path, nodes: Sequence[str]) -> list[str]:
+    """Append each unlisted retry to RETRIED_TESTS_LOG; "<node> (Nx in 30 days)" per node. An
+    unwritable log says so: a retry nobody can count is not silent."""
+    path = main_root / RETRIED_TESTS_LOG
+    now = time.time()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            for node in nodes:
+                row = {"ts": now, "node": node, "worktree": worktree.name}
+                fh.write(json.dumps(row) + "\n")
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        since = now - RETRIED_WINDOW_DAYS * 86400
+        seen = Counter(r["node"] for r in rows if r["ts"] >= since)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [f"{node} (count unknown: {type(exc).__name__})" for node in nodes]
+    return [f"{node} ({seen[node]}x in {RETRIED_WINDOW_DAYS} days)" for node in nodes]
 
 
 def _passed_in(junit: Path, node: str) -> bool:
@@ -4112,7 +4176,12 @@ def _run_tests(
             else:
                 passed += 1
         slot.close()  # the slow-test re-runs are serial (-n0): they hold no share of the cores
-        if failed and not stopped and (nodes := _flake_retry_ids(flakes, red)):
+        nodes, unlisted = (
+            _flake_retry_ids(flakes, red, cfg.worktree, changed_test_files(state.changed))
+            if failed and not stopped
+            else ([], [])
+        )
+        if nodes:
             again = _retry_alone(cfg, tools, run, test_env, nodes, Path(tmp))
             if not again:
                 retried, failed = nodes, False
@@ -4139,16 +4208,21 @@ def _run_tests(
     if again:
         summaries.append(f"retry alone also failed: {', '.join(again)}")
     if retried:
-        summaries.insert(
-            0,
-            f"RETRIED-ALONE: {', '.join(retried)} failed in the gate, passed alone (load_flakes.txt)",
-        )
+        listed = [n for n in retried if n not in unlisted]
+        flaky = _record_retried(cfg.main_root, cfg.worktree, unlisted) if unlisted else []
+        notes = [f"{', '.join(listed)} failed in the gate, passed alone (load_flakes.txt)"]
+        summaries[:0] = [f"RETRIED-ALONE: {note}" for note in notes if listed]
+        summaries[:0] = [
+            f"RETRIED-ALONE: {note} failed in the gate, passed alone: flaky, not from this diff"
+            for note in flaky
+        ]
     if failed:
         check = Check("tests", "FAIL", " | ".join(summaries))
     elif passed == 0:
         check = Check("tests", "SKIP", " | ".join(summaries))
     else:
-        check = Check("tests", "PASS", " | ".join(summaries))
+        status = "WARN" if retried and unlisted else "PASS"
+        check = Check("tests", status, " | ".join(summaries))
     return TestRun(check, plan.explicit, plan.full, slow, stopped)
 
 
@@ -4234,10 +4308,13 @@ def _run_exactness(cfg: Config, tools: dict[str, list[str]], run: RunFn) -> Chec
     if wt_script.is_file() and wt_script.read_bytes() != main_script.read_bytes():
         return Check("exactness", "FAIL", "exactness script modified in worktree")
     expect: list[str] = []
+    pending = ""
     if cfg.expect_pins:
         if not Path(cfg.expect_pins).is_file():
             return Check("exactness", "FAIL", f"declared pins file missing: {cfg.expect_pins}")
-        expect = ["--expect", cfg.expect_pins]
+        pending = pending_break(Path(cfg.expect_pins))
+        if not pending:
+            expect = ["--expect", cfg.expect_pins]
     rc, out = run(
         tools["python"] + [str(main_script), *expect],
         cfg.worktree,
@@ -4250,7 +4327,24 @@ def _run_exactness(cfg: Config, tools: dict[str, list[str]], run: RunFn) -> Chec
             "PASS",
             f"IDENTICAL to declared pins {cfg.expect_pins}" if expect else "IDENTICAL",
         )
+    if pending and "-> DRIFT" in out:
+        # The maker cannot know the new numbers and may not set them: its rounds go on, and
+        # the integration gate stays red until the chief has pinned the measured ones.
+        moved = "; ".join(line.strip() for line in out.splitlines() if "-> DRIFT" in line)
+        detail = f"declared break ({pending}), new numbers not pinned yet: {moved}"
+        return Check("exactness", "FAIL" if cfg.full else "WARN", detail)
     return Check("exactness", "FAIL", f"drift (rc={rc}): " + tail_line(out))
+
+
+def pending_break(path: Path) -> str:
+    """The reason in a pins file that declares a break before its numbers are known
+    (`{"pending": "<what changes and why>"}`), else "" (real pins, or an unreadable file)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    reason = data.get("pending") if isinstance(data, dict) and set(data) == {"pending"} else None
+    return reason.strip() if isinstance(reason, str) else ""
 
 
 def _run_exactness_carry(cfg: Config, tools: dict[str, list[str]], run: RunFn) -> Check:
@@ -4558,7 +4652,12 @@ def run_checks(cfg: Config, run: RunFn = real_run, facts: GitFacts | None = None
         checks.append(Check("scope", "FAIL", detail))
     elif cfg.scope:
         offenders = scope_offenders(reviewable, cfg.scope)
-        if offenders:
+        related = related_test_offenders(cfg.worktree, reviewable, offenders) if offenders else []
+        offenders = [p for p in offenders if p not in related]
+        if related and not offenders:
+            detail = f"{len(related)} related tests beyond --scope: {', '.join(related)}"
+            checks.append(Check("scope", "WARN", detail + " (reviewer: was any weakened?)"))
+        elif offenders:
             # EVERY offender: the maker fixes the scope from this line, and the tools are all
             # skipped on a scope FAIL, so a first-five cut left the rest to a second command.
             shown = ", ".join(offenders)
@@ -4819,7 +4918,8 @@ def bus_inbox_check(cfg: Config) -> Check:
     yet the peek cursor still showed it unread and the gate FAILed a round. A message older than
     the last commit cannot undo what that commit already ships, so it is a WARN (a reminder).
     Any message newer than OR EQUAL TO the last commit may still be unread work, and a bad
-    timestamp or a git error is not evidence of anything: those stay FAIL (fail closed).
+    timestamp or a git error is not evidence of anything: those stay FAIL (fail closed). Unread
+    plain approvals (`_plain_approval`) are a WARN too: they ask for nothing.
 
     The board store reads `_board_inbox`; the file store has no worker inbox (R27): FAIL. A done
     message by the agent without a linted handoff FAILs in both (handoff_lint.done_without_handoff
@@ -4867,6 +4967,25 @@ def bus_inbox_check(cfg: Config) -> Check:
     if inbox.status != "PASS":
         details.append(inbox.detail)
     return Check("bus-inbox", "FAIL", "; ".join(details))
+
+
+APPROVAL_RE = re.compile(r"\s*(?:\[?approved\]?|scope \+=)(?:[\s:.,!]|$)", re.IGNORECASE)
+APPROVAL_CONDITION_RE = re.compile(
+    r"\b(?:but|except|instead|unless|until|only|not|no|also|however|after|before|first|then|"
+    r"change|fix|add|remove|stop)\b",
+    re.IGNORECASE,
+)
+
+
+def _plain_approval(text: str) -> bool:
+    """A chief message that only grants what the worker asked: one line that opens with
+    `approved` or `SCOPE +=` and carries no condition. It asks for no work, so handing back
+    without reading it loses nothing."""
+    return (
+        "\n" not in text.strip()
+        and APPROVAL_RE.match(text) is not None
+        and APPROVAL_CONDITION_RE.search(text) is None
+    )
 
 
 def _created_epoch(msg: Mapping[str, object]) -> float | None:
@@ -4937,8 +5056,9 @@ def _board_inbox(cfg: Config) -> Check:
             "WARN",
             f"{len(unread)} unread from chief in thread {tid}, all older than last commit {last[1]}: {listed}{tail}",
         )
+    status = "WARN" if all(_plain_approval(str(m.get("text"))) for m in unread) else "FAIL"
     return Check(
-        "bus-inbox", "FAIL", f"{len(unread)} unread from chief in thread {tid}: {listed}{tail}"
+        "bus-inbox", status, f"{len(unread)} unread from chief in thread {tid}: {listed}{tail}"
     )
 
 

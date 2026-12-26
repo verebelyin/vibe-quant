@@ -629,6 +629,33 @@ class TestRunChecks:
         assert scope.status == "FAIL"
         assert "docs/x.md" in scope.detail
 
+    @pytest.mark.parametrize(
+        ("path", "status"),
+        [
+            ("tests/unit/test_foo.py", "WARN"),  # imports the in-scope vibe_quant/foo.py
+            ("tests/unit/test_other.py", "FAIL"),
+        ],
+    )
+    def test_a_related_test_beyond_the_scope_is_a_warning(
+        self, tmp_path: Path, path: str, status: str
+    ) -> None:
+        repo = _init_repo(tmp_path)
+        (repo / "vibe_quant" / "foo.py").write_text("def foo() -> int:\n    return 2\n")
+        with (repo / path).open("a") as fh:
+            fh.write("\n\ndef test_more() -> None:\n    assert True\n")
+        cfg = _cfg(tmp_path, repo, base="HEAD", scope=("vibe_quant/*",), exactness="never",
+                   frontend="never")  # fmt: skip
+        runner = DeclaredGit(repo)
+        scope = {c.name: c for c in swarm_check.run_checks(cfg, runner)}["scope"]
+        assert scope.status == status and path in scope.detail
+
+    def test_a_related_test_that_was_deleted_stays_out_of_scope(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path)
+        gone = "tests/unit/test_foo.py"
+        (repo / gone).unlink()
+        paths = ["vibe_quant/foo.py", gone]
+        assert swarm_check.related_test_offenders(repo, paths, [gone]) == []
+
     def test_approved_scope_add_admits_only_its_globs(self, tmp_path: Path) -> None:
         """A chief-approved SCOPE += reaches the gate without editing the brief's command."""
         repo = _init_repo(tmp_path)
@@ -730,6 +757,31 @@ class TestRunChecks:
         ex = {c.name: c for c in swarm_check.run_checks(cfg, runner)}["exactness"]
         assert ex.status == "FAIL" and "declared pins file missing" in ex.detail
         assert not _called_with(runner, "exactness_239.py")
+
+    @pytest.mark.parametrize(
+        ("pins", "out", "full", "status"),
+        [
+            ({"pending": "exits move one bar"}, "BTC: sharpe=1.4 -> DRIFT", False, "WARN"),
+            ({"pending": "exits move one bar"}, "BTC: sharpe=1.4 -> DRIFT", True, "FAIL"),
+            ({"pending": "exits move one bar"}, "Traceback: boom", False, "FAIL"),
+            ({"pending": " "}, "BTC: sharpe=1.4 -> DRIFT", False, "FAIL"),
+            ({"screening": {}}, "BTC: sharpe=1.4 -> DRIFT", False, "FAIL"),
+        ],
+    )
+    def test_a_declared_break_without_numbers_blocks_only_the_integration_gate(
+        self, tmp_path: Path, pins: dict[str, object], out: str, full: bool, status: str
+    ) -> None:
+        repo = _init_repo(tmp_path)
+        _main_exactness(tmp_path, repo)
+        path = tmp_path / "pins.json"
+        path.write_text(json.dumps(pins))
+        runner = DeclaredGit(repo)
+        runner.responses = {"exactness_239": (1, out)}
+        cfg = _cfg(tmp_path, repo, exactness="always", frontend="never", base="HEAD", full=full,
+                   expect_pins=str(path))  # fmt: skip
+        tools = {"python": ["python"]}
+        ex = swarm_check._run_exactness(cfg, tools, runner)
+        assert ex.status == status and (status == "FAIL" or "sharpe=1.4" in ex.detail)
 
     def test_exactness_identical_but_nonzero_rc_fails(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
@@ -2241,6 +2293,22 @@ class TestBusInboxBoard:
         )
 
 
+@pytest.mark.parametrize(
+    ("text", "plain"),
+    [
+        ("SCOPE += tests/unit/test_a.py", True),
+        ("APPROVED: go on as you proposed", True),
+        ("approved, but keep the old name", False),
+        ("Approved. Fix B2 too", False),
+        ("approved\nstop: rebase", False),
+        ("stop: rebase", False),
+    ],
+)
+@pytest.mark.simple_target(reason="gate fail-closed: a regex decides what may go unread")
+def test_only_an_unconditional_approval_may_stay_unread(text: str, plain: bool) -> None:
+    assert swarm_check._plain_approval(text) is plain
+
+
 _NO_FILE_INBOX = "the file store has no worker inbox: unset SWARM_STORE"
 
 
@@ -2426,7 +2494,9 @@ class TestLoadFlakeRetry:
     """User decision 2026-11-23 (q2=A): the gate re-runs a test known to be load-flaky once,
     alone, before calling it a FAIL; the first failure stays in the LOG; a second failure stays
     a FAIL. The list is scripts/agents/load_flakes.txt in the MAIN checkout (chief R-flr-1: a
-    diff never whitelists its own failing test); both copies are format-checked."""
+    diff never whitelists its own failing test); both copies are format-checked. Since the user
+    decision of 2026-12-26 an unlisted failure is re-run too, as a WARN that is counted, unless
+    its test file is in the diff."""
 
     @staticmethod
     def _gate(tmp_path: Path, runner: Any) -> dict[str, Any]:
@@ -2459,25 +2529,33 @@ class TestLoadFlakeRetry:
     def test_a_second_failure_stays_a_fail(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         node = f"{_FOO}::test_flaky"
-        today = self._gate(tmp_path, FlakeRunner(repo, [node]))["tests"]  # no list yet
         _write_flakes(tmp_path, f"{node}  # vibe-quant-ca3v8 xdist catalog leak")
         tests = self._gate(tmp_path, FlakeRunner(repo, [node], alone={node: 1}))["tests"]
-        assert tests.status == "FAIL"
-        assert tests.detail == f"{today.detail} | retry alone also failed: {node}"
+        assert tests.status == "FAIL" and f"FAILED {node}" in tests.detail
+        assert tests.detail.endswith(f" | retry alone also failed: {node}")
 
-    @pytest.mark.parametrize("listed", [0, 1])
-    def test_an_unlisted_failure_never_retries_and_fails_as_today(
-        self, tmp_path: Path, listed: int
+    def test_an_unlisted_failure_that_passes_alone_is_a_counted_warning(
+        self, tmp_path: Path
     ) -> None:
         repo = _init_repo(tmp_path)
-        flaky, real = f"{_FOO}::test_flaky", f"{_FOO}::TestReal::test_real"
-        red = [flaky, real][1 - listed :]
-        today = self._gate(tmp_path, FlakeRunner(repo, red))["tests"]
-        _write_flakes(tmp_path, f"{flaky}  # vibe-quant-ca3v8 xdist catalog leak")
-        runner = FlakeRunner(repo, red)
+        listed, other = f"{_FOO}::test_flaky", f"{_FOO}::TestReal::test_real"
+        _write_flakes(tmp_path, f"{listed}  # vibe-quant-ca3v8 xdist catalog leak")
+        for seen in (1, 2):
+            runner = FlakeRunner(repo, [listed, other])
+            tests = self._gate(tmp_path, runner)["tests"]
+            assert runner.alone_runs == [listed, other]
+            assert tests.status == "WARN"
+            assert f"{other} ({seen}x in 30 days) failed in the gate, passed alone" in tests.detail
+            assert f"{listed} failed in the gate, passed alone (load_flakes.txt)" in tests.detail
+
+    def test_an_unlisted_failure_that_fails_alone_stays_a_fail(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path)
+        node = f"{_FOO}::test_real"
+        runner = FlakeRunner(repo, [node], alone={node: 1})
         tests = self._gate(tmp_path, runner)["tests"]
-        assert (tests.status, tests.detail) == ("FAIL", today.detail)
-        assert runner.alone_runs == []
+        assert tests.status == "FAIL"
+        assert tests.detail.endswith(f"retry alone also failed: {node}")
+        assert not (tmp_path / swarm_check.RETRIED_TESTS_LOG).exists()
 
     @pytest.mark.parametrize(("count", "retried"), [(3, True), (4, False)])
     def test_at_most_three_failed_cases_retry(
@@ -2491,17 +2569,6 @@ class TestLoadFlakeRetry:
         assert tests.status == ("PASS" if retried else "FAIL")
         assert runner.alone_runs == (red if retried else [])
 
-    def test_the_text_cap_does_not_hide_an_unlisted_failure(self, tmp_path: Path) -> None:
-        """failed_tests() names 3 ids; the 4th, unlisted, is only in the junit."""
-        repo = _init_repo(tmp_path)
-        listed = [f"{_FOO}::test_flaky_{i}" for i in range(3)]
-        _write_flakes(
-            tmp_path, *(f"{n}  # vibe-quant-ca3v8 xdist catalog leak" for n in listed[:2])
-        )
-        runner = FlakeRunner(repo, listed)
-        assert self._gate(tmp_path, runner)["tests"].status == "FAIL"
-        assert runner.alone_runs == []
-
     def test_a_policy_fail_fast_call_never_retries(self, tmp_path: Path) -> None:
         repo = _policy_repo(tmp_path)
         node = "tests/unit/test_discovery_liquidation.py::test_policy"
@@ -2513,11 +2580,13 @@ class TestLoadFlakeRetry:
         assert runner.alone_runs == []
 
     def test_a_diff_cannot_whitelist_its_own_failing_test(self, tmp_path: Path) -> None:
-        """Chief R-flr-1: the worktree copy is format-checked, never trusted for entries."""
+        """Chief R-flr-1: the worktree copy is format-checked, never trusted for entries, and a
+        test file in the diff must pass in the gate itself."""
         repo = _init_repo(tmp_path)
         node = f"{_FOO}::test_flaky"
         _write_flakes(repo, f"{node}  # vibe-quant-ca3v8 xdist catalog leak")
         runner = FlakeRunner(repo, [node])
+        runner.porcelain = [" M vibe_quant/foo.py", f" M {_FOO}"]
         tests = self._gate(tmp_path, runner)["tests"]
         assert tests.status == "FAIL" and f"FAILED {node}" in tests.detail
         assert runner.alone_runs == []
@@ -2550,14 +2619,14 @@ class TestLoadFlakeRetry:
         assert tests.status == "PASS" and "RETRIED" not in tests.detail
 
     @pytest.mark.parametrize(
-        ("entry", "retried"),
+        ("entry", "listed"),
         [
             ("TestX::test_p", ["TestX::test_p[a]", "TestX::test_p[b]"]),
-            ("TestX::test_p[a]", None),
-            ("test_p", None),
+            ("TestX::test_p[a]", ["TestX::test_p[a]"]),
+            ("test_p", []),
         ],
     )
-    def test_parametrized_ids(self, tmp_path: Path, entry: str, retried: list[str] | None) -> None:
+    def test_parametrized_ids(self, tmp_path: Path, entry: str, listed: list[str]) -> None:
         """A parametrized id matches exactly; a bare file::name matches all its parameter ids
         (and only within its own class path)."""
         repo = _init_repo(tmp_path)
@@ -2565,8 +2634,10 @@ class TestLoadFlakeRetry:
         _write_flakes(tmp_path, f"{_FOO}::{entry}  # vibe-quant-ca3v8 xdist catalog leak")
         runner = FlakeRunner(repo, red)
         tests = self._gate(tmp_path, runner)["tests"]
-        assert tests.status == ("PASS" if retried else "FAIL")
-        assert runner.alone_runs == [f"{_FOO}::{r}" for r in retried or []]
+        assert tests.status == ("PASS" if len(listed) == len(red) else "WARN")
+        assert [n for n in red if f"{n} (1x in" not in tests.detail] == [
+            f"{_FOO}::{node}" for node in listed
+        ]
 
     def test_a_retried_run_stores_no_file_passes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2615,11 +2686,10 @@ class TestLoadFlakeRetryFailsClosed:
         alone in the other: FAIL exactly as without the list, no retry."""
         repo = _init_repo(tmp_path)
         self._plan(monkeypatch, ["tests/unit/test_new.py"], [_FOO])
-        today = self._gate(tmp_path, TwoCallRunner(repo, [self._NODE], first_rc))["tests"]
         _write_flakes(tmp_path, self._LINE)
         runner = TwoCallRunner(repo, [self._NODE], first_rc)
         tests = self._gate(tmp_path, runner)["tests"]
-        assert (tests.status, tests.detail) == ("FAIL", today.detail)
+        assert tests.status == "FAIL" and "RETRIED" not in tests.detail
         assert runner.alone_runs == []
 
     def test_two_red_calls_of_listed_flakes_retry(
@@ -2723,18 +2793,14 @@ class TestLoadFlakeRetryFailsClosed:
         )
         assert runner.alone_timeouts == [swarm_check.SLOW_RERUN_TIMEOUT]
 
-    @pytest.mark.parametrize(("mark", "retried"), [("timing", False), ("not timing", True)])
-    def test_a_timing_call_is_never_retry_eligible(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str, retried: bool
+    def test_a_timing_failure_is_retried_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """F12 (chief ruling): a red `-m timing` call never retries."""
         repo = _init_repo(tmp_path)
-        self._plan(monkeypatch, [_FOO, "-m", mark])
-        _write_flakes(tmp_path, self._LINE)
+        self._plan(monkeypatch, [_FOO, "-m", "timing"])
         runner = FlakeRunner(repo, [self._NODE])
-        tests = self._gate(tmp_path, runner)["tests"]
-        assert tests.status == ("PASS" if retried else "FAIL")
-        assert runner.alone_runs == ([self._NODE] if retried else [])
+        assert self._gate(tmp_path, runner)["tests"].status == "WARN"
+        assert runner.alone_runs == [self._NODE]
 
 
 @pytest.mark.simple_target(
