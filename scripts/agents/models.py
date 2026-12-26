@@ -20,7 +20,8 @@ switch-off re-enables itself.
 ``set`` rewrites the file (atomic: temp file + ``os.replace``) and stamps a
 top-level ``"changed"`` timestamp. ``--until`` must be a valid ISO 8601
 timestamp; anything else exits 2 without writing (a stored typo would otherwise
-read as "off forever"). Unknown role or key exits 2 listing the valid ones.
+read as "off forever"). It then warns about every role left without a model and every
+``.claude/agents/*.md`` that still names a switched-off one. Unknown role or key exits 2 listing the valid ones.
 Stdlib only.
 """
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime
@@ -164,6 +166,25 @@ def cmd_set(
     return 0
 
 
+def gaps(data: Mapping[str, object], agents: Path) -> list[str]:
+    """What a switch-off leaves behind: roles with no model, agent files naming an off model.
+
+    Sonnet and Haiku were switched off and for a month two roles had no model at all, while
+    three agent files still started on Sonnet."""
+    out = [f"role {r}: no model available" for r in _routes(data) if resolve(data, r)[0] is None]
+    off = set()
+    for model in _models(data).values():
+        target = model.get("target")
+        claude = model.get("runtime") == "claude" and isinstance(target, dict)
+        if claude and not availability(model)[0]:
+            off.add(cast("dict[str, object]", target).get("model"))
+    for path in sorted(agents.glob("*.md")):
+        named = re.search(r"^model:[ \t]*(\S+)", path.read_text(), re.M)
+        if named and named.group(1) in off:
+            out.append(f"{path.name}: model {named.group(1)} is off")
+    return out
+
+
 def cmd_show(data: Mapping[str, object]) -> int:
     for key, model in _models(data).items():
         if model.get("enabled"):
@@ -209,6 +230,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         rc = cmd_set(data, args.key, off=args.off, until=args.until, note=args.note)
         if rc == 0:
             save(path, data)
+            root = path.resolve().parent.parent.parent  # .parent stops at /, parents[2] raises
+            for gap in gaps(data, root / ".claude" / "agents"):
+                print(f"WARN {gap}")
         return rc
     return cmd_show(data)
 

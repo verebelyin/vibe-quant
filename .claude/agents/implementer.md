@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Sonnet fixer and escalation builder, test-first, in its own git worktree. Use when the reviewer returns fix-route sonnet, when a DeepSeek task stalls or fails twice, or for a task the chief judges too risky for DeepSeek.
+description: Fixer and escalation builder, test-first, in its own git worktree. Use when the reviewer returns fix-route sonnet, when a DeepSeek task stalls or fails twice, or for a task the chief judges too risky for DeepSeek.
 tools: Read, Edit, Write, Bash
 model: opus
 effort: high

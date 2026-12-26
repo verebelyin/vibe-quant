@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -144,6 +145,30 @@ def test_propose_then_apply_changes_the_board_once(
         cm.apply(jdir / "memory-ops.json", "chief") == 0
     )  # a re-run (e.g. after a crash) adds nothing
     assert (gdir / "messages.jsonl").read_bytes() == lines
+
+
+def test_a_t3_model_gets_a_brief_and_its_reply_is_checked_against_what_it_saw(
+    board: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gdir, jdir = board
+    target = {"providerInstanceId": "commandcode_command", "model": "deepseek/x"}
+    monkeypatch.setattr(cm, "route", lambda: ("t3", target))
+    out = jdir / "mine.json"
+    assert cm.main(["propose", "--job", JOB, "--out", str(out)]) == 0
+    first, then = capsys.readouterr().out.splitlines()
+    call = json.loads(first.removeprefix("DELEGATE_TASK "))
+    follow_up = shlex.split(then.partition("consolidate_memory.py ")[2])
+    reply = Path(follow_up[-1])
+    assert call["target"] == target and str(reply) in Path(call["task"].split()[4]).read_text()
+
+    shown = _ids(gdir)["unrelated sizing note"]
+    cm.bus.post(gdir, "late", "board", "info", "posted after the brief", topic="findings")
+    late = _ids(gdir)["posted after the brief"]
+    assert cm.main(["propose", "--job", JOB]) == 0  # a second attempt changes nothing for the first
+    for ident, code in ((late, 1), (shown, 0)):  # an id the helper never saw is refused
+        reply.write_text(json.dumps({"ops": [{"op": "retire", "id": ident, "reason": "dup"}]}))
+        assert cm.main(follow_up) == code
+    assert json.loads(out.read_text())["ops"][0]["id"] == shown
 
 
 def test_apply_revalidates_a_hand_edited_ops_file(board: tuple[Path, Path]) -> None:

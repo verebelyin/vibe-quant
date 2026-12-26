@@ -2,12 +2,14 @@
 """Per-job memory consolidation: a cheap model proposes add / supersede / retire ops on the board.
 
     consolidate_memory.py propose --job <job> [--top 40] [--out <job dir>/memory-ops.json]
+    consolidate_memory.py propose --job <job> --reply <file propose named>
     consolidate_memory.py apply   --ops <job dir>/memory-ops.json [--as chief]
 
 Run at the orchestrate Land step. ``propose`` shows the model (route ``memory`` in
 docs/orchestration/models.json) the job's bus messages and handoffs plus the SHOWN set: the
 job's own posts on the persistent board and the ``--top`` posts ranked for the files the job
-names. The model returns JSON ops; every op is validated and the file is written only when
+names. A Claude model answers at once; for a T3 model ``propose`` writes the brief and prints
+the DELEGATE_TASK call, and ``--reply`` reads the file that helper wrote. The model returns JSON ops; every op is validated and the file is written only when
 all pass. The chief reads it, edits or deletes ops, then ``apply`` re-validates and writes
 through bus.py. An op may only supersede or retire an id in the shown set: the model never
 removes a fact it was not shown. ``apply`` is idempotent (client ids per op; retiring a
@@ -23,6 +25,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -171,29 +174,22 @@ def parse_ops(text: str) -> object:
     return data["ops"]
 
 
-def route() -> tuple[str, str | None]:
-    """(model, effort) of the first available claude-runtime model on route ``memory``."""
+def route() -> tuple[str, dict[str, object]]:
+    """(runtime, target) of the first available model on route ``memory``."""
     models = _load("models")
-    data = models.load(models._DEFAULT_FILE)
-    for key in models._routes(data).get("memory", []):
-        spec = models._models(data).get(key)
-        if spec is None or spec.get("runtime") != "claude" or not models.availability(spec)[0]:
-            continue
-        target = spec.get("target")
-        if isinstance(target, dict) and target.get("model"):
-            effort = target.get("effort")
-            return str(target["model"]), str(effort) if effort else None
-    raise SystemExit(
-        "consolidate_memory: no available claude model on route 'memory' (models.py route memory)"
-    )
+    chosen, _ = models.resolve(models.load(models._DEFAULT_FILE), "memory")
+    if chosen is None:
+        raise SystemExit(
+            "consolidate_memory: no available model on route 'memory' (models.py route memory)"
+        )
+    return str(chosen[1]["runtime"]), chosen[1]["target"]
 
 
-def call_claude(prompt: str) -> str:
+def call_claude(prompt: str, target: dict[str, object]) -> str:
     """``claude -p`` on the routed model, from a neutral cwd (no CLAUDE.md in its context)."""
-    model, effort = route()
-    cmd = ["claude", "-p", "--model", model, "--output-format", "text"]
-    if effort:
-        cmd += ["--effort", effort]
+    cmd = ["claude", "-p", "--model", str(target["model"]), "--output-format", "text"]
+    if target.get("effort"):
+        cmd += ["--effort", str(target["effort"])]
     proc = subprocess.run(
         cmd,
         input=prompt,
@@ -210,18 +206,80 @@ def call_claude(prompt: str) -> str:
     return proc.stdout
 
 
-def propose(job: str, top: int, out: Path | None, ask: Callable[[str], str] = call_claude) -> int:
+def shown_file(reply: Path) -> Path:
+    """The ids the helper of this one attempt saw, next to its reply."""
+    return reply.with_name(reply.name.replace(".reply.json", ".shown.json"))
+
+
+def delegate(
+    job: str, jdir: Path, out: Path | None, prompt: str, ids: list[str], target: dict[str, object]
+) -> int:
+    """A T3 model cannot be called from a script: write its brief, print the call for the chief.
+    Every attempt has its own id and files, so a late reply is never checked against a newer one."""
+    ident = f"mem-{jdir.name}-{time.time_ns() // 1_000_000}"
+    brief, reply = (jdir / "prompts" / f"{ident}{end}" for end in (".md", ".reply.json"))
+    brief.parent.mkdir(exist_ok=True)
+    shown_file(reply).write_text(json.dumps(ids) + "\n", encoding="utf-8")
+    brief.write_text(
+        f"{prompt}\n\nWrite that JSON object, nothing else, to {reply}. Read and change no other "
+        "file, run no other command, then answer with one line: done.\n",
+        encoding="utf-8",
+    )
+    call = {
+        "task": f"Read your brief at {brief} and follow it exactly.",
+        "target": target,
+        "mode": "async",
+        "clientRequestId": ident,
+    }
+    (jdir / "prompts" / f"{ident}.delegate.json").write_text(json.dumps(call) + "\n")
+    print("DELEGATE_TASK " + json.dumps(call))
+    more = f" --out {shlex.quote(str(out))}" if out else ""
+    print(
+        f"when it is done: consolidate_memory.py propose --job {shlex.quote(job)}{more}"
+        f" --reply {shlex.quote(str(reply))}"
+    )
+    return 0
+
+
+def propose(
+    job: str,
+    top: int,
+    out: Path | None,
+    ask: Callable[[str], str] | None = None,
+    reply_file: Path | None = None,
+) -> int:
     jdir = job_dir(job)
+    if reply_file is not None:
+        try:
+            ids = [str(i) for i in json.loads(shown_file(reply_file).read_text(encoding="utf-8"))]
+            answer = reply_file.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"consolidate_memory: cannot read the reply: {exc}", file=sys.stderr)
+            return 1
+        return record(job, out or jdir / "memory-ops.json", ids, answer)
     if not bus._all(jdir / "bus"):  # either store: the board keeps no messages.jsonl
         print(f"consolidate_memory: no job bus at {jdir / 'bus'}", file=sys.stderr)
         return 2
     material = job_material(jdir)
     shown = shown_posts(job, material, top, time.time())
-    reply = ask(
+    ids = [str(m["id"]) for m in shown]
+    prompt = (
         PROMPT.replace("{shown}", render_shown(shown))
         .replace("{job}", job)
         .replace("{material}", material)
     )
+    if ask is None:
+        runtime, target = route()
+        if runtime == "t3":
+            return delegate(job, jdir, out, prompt, ids, target)
+        reply = call_claude(prompt, target)
+    else:
+        reply = ask(prompt)
+    return record(job, out or jdir / "memory-ops.json", ids, reply)
+
+
+def record(job: str, target: Path, shown: list[str], reply: str) -> int:
+    """Validate the model's reply; write the ops file only when every op passes."""
     try:
         ops = parse_ops(reply)
     except ValueError as exc:  # json.JSONDecodeError is a ValueError
@@ -230,7 +288,7 @@ def propose(job: str, top: int, out: Path | None, ask: Callable[[str], str] = ca
             file=sys.stderr,
         )
         return 1
-    errors = validate(ops, {str(m["id"]) for m in shown})
+    errors = validate(ops, set(shown))
     if errors:
         print(
             "consolidate_memory: rejected, nothing written:\n  " + "\n  ".join(errors),
@@ -238,8 +296,7 @@ def propose(job: str, top: int, out: Path | None, ask: Callable[[str], str] = ca
         )
         return 1
     assert isinstance(ops, list)
-    target = out or jdir / "memory-ops.json"
-    doc = {"job": job, "shown": [str(m["id"]) for m in shown], "ops": ops}
+    doc = {"job": job, "shown": shown, "ops": ops}
     target.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     for op in ops:
         print(
@@ -294,12 +351,13 @@ def main(argv: list[str] | None = None) -> int:
         "--top", type=int, default=40, help="ranked global posts shown besides the job's own"
     )
     p.add_argument("--out", type=Path, help="default <job dir>/memory-ops.json")
+    p.add_argument("--reply", type=Path, help="the file a T3 helper wrote (see propose's output)")
     a = sub.add_parser("apply")
     a.add_argument("--ops", type=Path, required=True)
     a.add_argument("--as", dest="as_", default="chief")
     args = ap.parse_args(argv)
     if args.cmd == "propose":
-        return propose(args.job, args.top, args.out)
+        return propose(args.job, args.top, args.out, reply_file=args.reply)
     return apply(args.ops, args.as_)
 
 

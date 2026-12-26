@@ -17,7 +17,7 @@ Children have no cwd parameter: they start in the main checkout with full access
 
 ## Stalls
 
-DeepSeek can fall into a read loop: re-reading the same files with no edits. On `[stalled]` or no notification after ~45 min: check its probe output (`/tmp`?), tell the user, route the task to a Sonnet `implementer` once they agree. A DeepSeek task gets at most 2 rounds; then the `implementer` takes it with all findings and failure output.
+DeepSeek can fall into a read loop: re-reading the same files with no edits. On `[stalled]` or no notification after ~45 min: check its probe output (`/tmp`?), tell the user, route the task to an `implementer` once they agree. A DeepSeek task gets at most 2 rounds; then the `implementer` takes it with all findings and failure output.
 
 ## Briefing cheap models
 

@@ -80,3 +80,27 @@ def test_route_picks_fallback_when_first_is_off(
     }
     assert lines[1].startswith("  skipped off-one: ")
     assert "2999-01-01" in lines[1]
+
+
+def test_switching_a_model_off_names_what_still_needs_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two roles had no model for a month and three agent files kept a switched-off one."""
+    folder = tmp_path / "docs" / "orchestration"
+    agents = tmp_path / ".claude" / "agents"
+    folder.mkdir(parents=True)
+    agents.mkdir(parents=True)
+    (agents / "risk.md").write_text("---\nname: risk\nmodel: sonnet\n---\n")
+    (agents / "maker.md").write_text("---\nname: maker\nmodel: opus\n---\n")
+    path = _write(
+        folder / "models.json",
+        {"sonnet": _model(), "opus": _model(target={"model": "opus"})},
+        {"memory": ["sonnet"], "maker": ["sonnet", "opus"]},
+    )
+    assert models.main(["--file", str(path), "set", "sonnet", "--off"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "WARN role memory: no model available",
+        "WARN risk.md: model sonnet is off",
+    ]
+    assert models.main(["--file", str(path), "set", "sonnet", "--on"]) == 0
+    assert capsys.readouterr().out == ""

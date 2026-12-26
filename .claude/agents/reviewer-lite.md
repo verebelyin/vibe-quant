@@ -2,7 +2,7 @@
 name: reviewer-lite
 description: Fast, cheap read-only first-pass reviewer for small mechanical diffs (test-only nits, config/docs, renames, dependency pins, small UI tweaks, fix deltas applying an exact spec). Escalates to `reviewer` when a diff touches semantics.
 tools: Read, Bash
-model: haiku
+model: opus
 effort: high
 ---
 
