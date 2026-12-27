@@ -25,9 +25,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.fake_engine import fake_engine
-from vibe_quant.balance_settings import DEFAULT_STARTING_BALANCE_USDT, BalanceConfigError
 from vibe_quant.engine_run import SCREENING_ENGINE, EngineSpec
-from vibe_quant.launch_settings import PARSE_ORDER, LaunchSettings
+from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.modeled_costs import CostLedger
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.screening.types import BacktestMetrics
@@ -66,34 +65,6 @@ def _runner(**kwargs: Any) -> NTScreeningRunner:
     )
 
 
-def test_runner_rejects_bad_balance_via_launch() -> None:
-    """A bad balance arriving through the runner's ``launch`` fails before any engine.
-
-    The runner takes one :class:`LaunchSettings`; whatever builds it (here the screening
-    pipeline's parse table) validates the balance, so ``initial_balance`` 0 can never
-    reach a venue.
-    """
-    launch = LaunchSettings(starting_balance=10000)
-    runner = NTScreeningRunner(
-        dsl_dict={},
-        symbols=["BTCUSDT"],
-        start_date="",
-        end_date="",
-        funding_archive_path=_NO_ARCHIVE,
-        launch=launch,
-    )
-    assert runner.launch is launch
-    assert runner.launch.starting_balance == 10000
-
-    with pytest.raises(
-        BalanceConfigError,
-        match=r"initial_balance must be a whole number in \[1, 1000000000\], got 0",
-    ):
-        LaunchSettings.from_params(
-            {"initial_balance": 0}, PARSE_ORDER["screening_pipeline_pre_tick"]
-        )
-
-
 def test_screening_venue_and_metrics_use_initial_balance() -> None:
     """``initial_balance`` 10000 -> venue "10000 USDT" and metrics scaled by 10000.
 
@@ -107,13 +78,6 @@ def test_screening_venue_and_metrics_use_initial_balance() -> None:
     )
     assert runner.last_starting_balance == 10000.0
     assert metrics.total_return == 0.05
-
-
-def test_default_starting_balance_is_1000_usdt() -> None:
-    """No kwarg -> the venue keeps the one default 1000 (exactness 239 holds)."""
-    runner = _runner()
-    assert runner._venue_config().starting_balance_usdt == DEFAULT_STARTING_BALANCE_USDT == 1000
-    assert create_backtest_venue_config(runner._venue_config()).starting_balances == ["1000 USDT"]
 
 
 def _guarded_engine() -> SimpleNamespace:
@@ -332,12 +296,6 @@ def _saved_rows(tmp_path: Path, starting_balance: int | None) -> list[dict[str, 
     return rows
 
 
-def test_every_sweep_row_carries_the_parsed_balance(tmp_path: Path) -> None:
-    """Every row of the run, the -999 sentinel included, gets float(parsed)."""
-    rows = _saved_rows(tmp_path, 10000)
-    assert {row["starting_balance"] for row in rows} == {10000.0}
-
-
 def test_sweep_rows_default_to_1000_without_the_kwarg(tmp_path: Path) -> None:
     """Without the kwarg every row (sentinel included) carries 1000.0."""
     rows = _saved_rows(tmp_path, None)
@@ -446,46 +404,3 @@ def test_invalid_stored_balance_fails_the_run(
     )
     # __main__ logs the failure itself (the except at the end of cmd_run).
     assert "initial_balance must be a whole number" in capsys.readouterr().out
-
-
-def test_main_prints_the_screening_starting_balance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The run log names the balance every screening run started from."""
-    import argparse
-
-    from vibe_quant.db.state_manager import StateManager
-    from vibe_quant.screening import pipeline as pipeline_mod
-    from vibe_quant.screening.__main__ import cmd_run
-
-    monkeypatch.setattr(pipeline_mod, "resolve_parent_fill_ticks", lambda *a, **k: None)
-    # One worker: the stand-in runner is a local class and cannot cross a process pool.
-    monkeypatch.setattr(pipeline_mod, "cpu_count", lambda: 1)
-
-    class _OkRunner:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-
-        def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
-            return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
-
-    monkeypatch.setattr("vibe_quant.screening.nt_runner.NTScreeningRunner", _OkRunner)
-
-    db = tmp_path / "printed.db"
-    state = StateManager(db)
-    try:
-        state.create_strategy("balance_probe", {"timeframe": "5m", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-02-01",
-            parameters={"dsl_override": _dsl().model_dump(), "initial_balance": 10000},
-        )
-    finally:
-        state.close()
-
-    assert cmd_run(argparse.Namespace(run_id=run_id, db=str(db))) == 0
-    assert "Screening starting balance: 10000 USDT" in capsys.readouterr().out

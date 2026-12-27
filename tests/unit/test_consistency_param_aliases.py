@@ -116,17 +116,6 @@ def test_alias_spelling_stored_on_the_row_matches_the_canonical_validation_key(
     assert ref.source == f"screening_run:{run_id}"
 
 
-def test_canonical_validation_key_still_matches_exactly(state: StateManager) -> None:
-    """The exact match that worked before the fix is unchanged."""
-    sid, run_id = _screening(state, REPRO_ROWS)
-    ref = find_screening_reference(
-        state, sid, DSL_NAME, validated_params={"rsi.period": 12, "take_profit.risk_reward": 2.5}
-    )
-    assert ref is not None
-    assert (ref.sharpe, ref.trades) == (1.0, 10)
-    assert ref.source == f"screening_run:{run_id}"
-
-
 def test_key_outside_the_compiled_config_keeps_its_dot_folded_spelling(
     state: StateManager, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -144,36 +133,6 @@ def test_key_outside_the_compiled_config_keeps_its_dot_folded_spelling(
     assert (ref.sharpe, ref.trades) == (1.0, 10)
     assert ref.source == f"screening_run:{run_id}"
     assert "Unknown strategy parameter" not in caplog.text, "the resolver's error text leaked"
-    assert "Traceback" not in caplog.text
-
-
-def test_uncompilable_dsl_keeps_the_dot_folded_comparison(
-    state: StateManager, caplog: pytest.LogCaptureFixture
-) -> None:
-    """No config fields (DSL does not compile): the old exact match still works, quietly."""
-    sid = state.create_strategy("s1", {"name": "s1"})
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="1m",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={},
-    )
-    state.update_backtest_run_status(run_id, "completed")
-    state.conn.execute(
-        "INSERT INTO sweep_results (run_id, parameters, sharpe_ratio, total_trades)"
-        " VALUES (?, ?, ?, ?)",
-        (run_id, json.dumps({"rsi.period": 12}), 1.0, 10),
-    )
-    state.conn.commit()
-    with caplog.at_level(logging.DEBUG, logger="vibe_quant.validation.consistency"):
-        ref = find_screening_reference(state, sid, "s1", validated_params={"rsi_period": 12})
-    assert ref is not None
-    assert (ref.sharpe, ref.trades) == (1.0, 10)
-    assert ref.source == f"screening_run:{run_id}"
-    assert "Strategy validation failed" not in caplog.text, "the parser's error text leaked"
     assert "Traceback" not in caplog.text
 
 

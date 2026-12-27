@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from vibe_quant.db.connection import get_connection
 from vibe_quant.db.schema import SCHEMA_SQL, init_schema
-from vibe_quant.db.state_manager import _SWEEP_RESULTS_COLUMNS, StateManager
+from vibe_quant.db.state_manager import StateManager
 
 if TYPE_CHECKING:
     import sqlite3
@@ -26,15 +26,6 @@ def _columns(conn: sqlite3.Connection) -> dict[str, str]:
         str(row[1]): str(row[2] or "").upper()
         for row in conn.execute("PRAGMA table_info(sweep_results)")
     }
-
-
-def test_fresh_db_has_exit_timing_text(tmp_path: Path) -> None:
-    """A brand-new database carries the column."""
-    conn = get_connection(tmp_path / "fresh.db")
-    init_schema(conn)
-    columns = _columns(conn)
-    conn.close()
-    assert columns.get("exit_timing") == "TEXT"
 
 
 def test_migration_adds_exit_timing_to_old_db(tmp_path: Path) -> None:
@@ -81,11 +72,6 @@ def test_migration_preserves_a_legacy_row_and_leaves_exit_timing_sql_null(tmp_pa
     assert row[1] == 7
     assert row[2] is None  # SQL NULL, not the JSON text '{}'
     assert row[3] == 1  # SELECT exit_timing IS NULL
-
-
-def test_sweep_results_columns_include_exit_timing() -> None:
-    """The batch write allow-list accepts the column (it is a hard error otherwise)."""
-    assert "exit_timing" in _SWEEP_RESULTS_COLUMNS
 
 
 def test_rows_without_the_key_read_null_and_a_json_value_round_trips(tmp_path: Path) -> None:

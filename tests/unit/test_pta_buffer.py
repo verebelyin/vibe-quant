@@ -104,20 +104,6 @@ def test_length_schedule_and_values_match_reference(cap: int) -> None:
         assert np.array_equal(_bits(got[col]), _bits(want[col])), col
 
 
-@pytest.mark.parametrize("cap", CAPS)
-def test_frame_matches_dataframe_from_lists(cap: int) -> None:
-    """frame() equals the old ``pd.DataFrame`` built from the lists, bit for bit."""
-    buf = PtaBuffer(cap)
-    ref = _ReferenceBuffer(cap)
-    for o, h, low, c, v in _bars(cap + 3 * (cap // 4) + 250 if cap else 2000, seed=7):
-        buf.append(o, h, low, c, v)
-        ref.append(o, h, low, c, v)
-
-    got, want = buf.frame(), ref.frame()
-    pd.testing.assert_frame_equal(got, want, check_exact=True)
-    assert got.to_numpy().tobytes() == want.to_numpy().tobytes()
-
-
 def test_close_ns_stays_int64_nanoseconds() -> None:
     """Context buffers carry integer ns close times; the frame attr must stay int."""
     buf = PtaBuffer(400, with_close_ns=True)

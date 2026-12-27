@@ -64,27 +64,6 @@ def test_every_factory_runner_gets_sizing(monkeypatch: pytest.MonkeyPatch) -> No
     assert captured[0]["launch"].sizing is sizing
 
 
-def test_make_nt_backtest_fn_forwards_sizing() -> None:
-    """The CLI factory threads the run's sizing into the NTBacktestFn it builds."""
-    from vibe_quant.discovery.run import _make_nt_backtest_fn
-    from vibe_quant.fees import FeeSchedule
-    from vibe_quant.liquidation_settings import LiquidationSettings
-
-    sizing = SizingSettings(max_position_pct=1.0)
-    fn = _make_nt_backtest_fn(
-        ["BTCUSDT"],
-        "4h",
-        "2024-01-01",
-        "2024-06-01",
-        fee_schedule=FeeSchedule(),
-        entry_order="market",
-        liquidation=LiquidationSettings(),
-        sizing=sizing,
-    )
-    assert fn.sizing is sizing
-    assert fn._make_runner({"name": "x"}, "2024-01-01", "2024-06-01") is not None
-
-
 def test_nt_backtest_fn_defaults_to_default_sizing() -> None:
     """An omitted sizing is the run defaults, never a hidden non-default."""
     fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-06-01")

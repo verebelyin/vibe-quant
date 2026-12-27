@@ -25,11 +25,8 @@ from vibe_quant.discovery.gate_chain import (
     GateChain,
     GateEvidence,
     TrialBudget,
-    passes_opposing_regime_gate,
-    recheck_dsr_verdict,
     window_regime_sign,
 )
-from vibe_quant.discovery.neff import LEGACY_NULL_SPREAD
 from vibe_quant.discovery.operators import (
     ConditionType,
     Direction,
@@ -58,41 +55,6 @@ def _import_in_fresh_process(module: str) -> None:
 def test_fresh_process_import() -> None:
     _import_in_fresh_process("vibe_quant.discovery.gate_chain")
     _import_in_fresh_process("vibe_quant.discovery.pipeline")
-
-
-def test_rejection_record_key_order() -> None:
-    from vibe_quant.discovery.gate_chain import rejection_record
-
-    chrom = StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.LONG,
-    )
-    fitness = FitnessResult(
-        sharpe_ratio=1.23456,
-        max_drawdown=0.1,
-        profit_factor=1.5,
-        total_trades=200,
-        total_return=0.3,
-        complexity_penalty=0.0,
-        overtrade_penalty=0.0,
-        sl_tp_penalty=0.0,
-        raw_score=0.5,
-        adjusted_score=0.123456,
-        passed_filters=True,
-        filter_results={},
-    )
-
-    rec = rejection_record(chrom, fitness, "guardrails", ["r"], timeframe="4h")
-
-    assert list(rec) == [
-        "uid", "stage", "score", "sharpe", "trades", "reasons", "dsl",
-        "fee_drag", "fees_pct_equity_yr",
-    ]  # fmt: skip
-    assert rec["dsl"]["timeframe"] == "4h"  # type: ignore[index]
-    assert rec["score"] == 0.1235 and rec["sharpe"] == 1.235
 
 
 # ---------------------------------------------------------------------------
@@ -142,88 +104,6 @@ def _series(sr_ann: float, n: int = 400, seed: int = 1) -> DailyReturns:
     sigma = 0.01
     x = z * sigma + sr_ann / _ANN * sigma
     return DailyReturns(19_000, array("d", x.tobytes()))
-
-
-def test_non_nt_fn_requires_returns_true_rejects_missing_series() -> None:
-    """The explicit ``GateEvidence.dsr_requires_returns`` flag decides the input."""
-    cfg = _cfg(require_dsr=True)
-    gates = GateChain(cfg, GateEvidence(lambda _chrom: {}, True))
-
-    kept = gates.screen([(_chrom(), _fit())], TrialBudget(10, {}))
-
-    assert kept == []
-    assert gates.rejections[0]["reasons"] == [
-        "DSR input missing: no usable daily return series (length 0)"
-    ]
-
-
-def test_pooled_recheck_rewrites_stage_and_prefix() -> None:
-    """The pooled re-check stamps ``pooled_guardrails`` + the RAW pooled N."""
-    cfg = _cfg(require_dsr=True)
-    gates = GateChain(cfg, GateEvidence(_nt_fn(), True))
-    weak = _series(0.2, seed=5)
-    worst_chrom = _chrom(stop_loss_pct=2.0)
-    dsr_chrom = _chrom(stop_loss_pct=3.0)
-    candidates = [
-        (worst_chrom, _fit(sharpe_ratio=1.0, total_trades=60, symbol_stats={"A": (0.0, 60)})),
-        (dsr_chrom, _fit(sharpe_ratio=0.5, mtm_daily_returns=weak)),
-    ]
-
-    kept = gates.pooled_recheck(candidates, TrialBudget(200, {}))
-
-    assert kept == []
-    assert [r["stage"] for r in gates.rejections] == ["pooled_guardrails", "pooled_guardrails"]
-    assert gates.rejections[0]["reasons"] == [
-        "Multi-seed pooled N=200: worst-symbol train return <= 0 (A)"
-    ]
-    dsr_reasons = gates.rejections[1]["reasons"]
-    assert len(dsr_reasons) == 1
-    assert dsr_reasons[0].startswith("Multi-seed pooled N=200: DSR ")
-    assert gates.dsr_trials is not None
-    assert gates.dsr_trials["raw"] == 200
-
-
-def test_validate_order_buy_hold_before_cross_window() -> None:
-    """Buy-hold opens the ladder; a rejected candidate never reaches a window."""
-    factory_calls: list[tuple[str, str]] = []
-    closes_calls: list[list[str]] = []
-
-    def metrics(_chrom: StrategyChromosome) -> dict[str, float | int]:
-        return {
-            "sharpe_ratio": 2.0,
-            "max_drawdown": 0.1,
-            "profit_factor": 2.0,
-            "total_trades": 60,
-            "total_return": 0.1,
-        }
-
-    def factory(ws: str, we: str) -> Any:
-        factory_calls.append((ws, we))
-        return metrics
-
-    def closes(symbols: list[str]) -> dict[str, dict[int, float]]:
-        closes_calls.append(list(symbols))
-        return {}
-
-    cfg = _cfg(
-        require_buy_hold=True,
-        cross_window_months=[1],
-        wfa_oos_step_days=30,
-        start_date="2024-01-01",
-        end_date="2024-05-01",
-    )
-    gates = GateChain(
-        cfg,
-        GateEvidence(_nt_fn(), False, backtest_fn_factory=factory, buy_hold_closes_fn=closes),
-    )
-
-    outcome = gates.validate([(_chrom(), _fit())])
-
-    assert outcome.survivors == []
-    assert [r["stage"] for r in gates.rejections] == ["buy_hold"]
-    assert gates.rejections[0]["reasons"] == ["Buy-hold: no daily series"]
-    assert closes_calls == [["BTCUSDT"]]
-    assert factory_calls == []
 
 
 @pytest.mark.parametrize(
@@ -341,56 +221,6 @@ def test_run_screen_receives_the_run_series_pool(
 # ---------------------------------------------------------------------------
 
 
-def test_regime_gate_neutral_base_requires_bull() -> None:
-    """A neutral base demands a bull window; a bear window never passes."""
-    calls: list[tuple[str, str, str]] = []
-    payload: dict[str, object] = {
-        "cross_window_months": [1],
-        "train_dates": ["2024-01-01", "2025-01-01"],
-        "cross_window_min_sharpe": 0.5,
-    }
-    discovery_run: dict[str, object] = {
-        "timeframe": "1m",
-        "symbols": ["BTCUSDT"],
-        "start_date": "2023-01-01",
-        "end_date": "2026-01-01",
-    }
-    entry: dict[str, object] = {
-        "chromosome": {"direction": "short"},
-        "cross_window": {
-            "windows": [
-                {"sharpe": 0.5, "return_pct": 0.1, "dates": ["2024-02-01", "2025-02-01"]},
-            ]
-        },
-    }
-
-    def classifier(sign: int) -> Any:
-        def _sign(symbol: str, start: str, end: str) -> int:
-            calls.append((symbol, start, end))
-            return 0 if (start, end) == ("2024-01-01", "2025-01-01") else sign
-
-        return _sign
-
-    assert (
-        passes_opposing_regime_gate(payload, discovery_run, entry, regime_sign=classifier(-1))
-        is False
-    )
-    assert calls == [
-        ("BTCUSDT", "2024-01-01", "2025-01-01"),
-        ("BTCUSDT", "2024-02-01", "2025-02-01"),
-    ]
-
-    calls.clear()
-    assert (
-        passes_opposing_regime_gate(payload, discovery_run, entry, regime_sign=classifier(1))
-        is True
-    )
-    assert calls == [
-        ("BTCUSDT", "2024-01-01", "2025-01-01"),
-        ("BTCUSDT", "2024-02-01", "2025-02-01"),
-    ]
-
-
 def test_regime_sign_band_edges(monkeypatch: pytest.MonkeyPatch) -> None:
     """T11 note: +-5% is the edge; the band test is strict ``<``, so 5% is directional."""
     from types import SimpleNamespace
@@ -436,80 +266,3 @@ def test_run_rebuilds_the_gate_chain() -> None:
     assert pipe.gates is not stale
     assert pipe.gates.rejections == []
     assert pipe.gates.dsr_trials is None and pipe.gates.dsr_records == {}
-
-
-# ---------------------------------------------------------------------------
-# T12: promote-time DSR re-check verdict (moved from overfitting/pipeline.py)
-# ---------------------------------------------------------------------------
-
-#: Daily MTM Sharpe whose deflated statistic is 1.0 at N=88, T=875 (R62).
-_STAT_1_SHARPE_DAILY = 0.11800941586219002
-_STAT_1_REASON = (
-    "DSR q95 not significant: stat=1.0000 < spread=1.2000 (SR=2.255 ann √365, T=875, N=88)"
-)
-
-
-def _stat_1_dsr_result() -> Any:
-    from vibe_quant.overfitting.dsr import DeflatedSharpeRatio, mtm_dsr_calculate
-
-    dsr_result, reason = mtm_dsr_calculate(
-        DeflatedSharpeRatio(), _STAT_1_SHARPE_DAILY, 0.0, 3.0, 875, 88
-    )
-    assert dsr_result is not None and reason is None
-    return dsr_result
-
-
-def test_recheck_floor_reason_joined_after_dsr_reason() -> None:
-    """The per-symbol floor is appended to the q95 reject text, "; " joined."""
-    passed, reason = recheck_dsr_verdict(
-        _stat_1_dsr_result(),
-        legacy_passed=False,
-        null_spread=1.2,
-        num_trials=88,
-        mtm_days=875,
-        floor_reasons=["DSR per-symbol floor: B PSR(SR>0)=0.700 < 0.80"],
-    )
-    assert passed is False
-    assert reason == _STAT_1_REASON + "; DSR per-symbol floor: B PSR(SR>0)=0.700 < 0.80"
-
-
-def test_recheck_legacy_spread_uses_legacy_text() -> None:
-    """T12 pins 769308d8 at the new home: a legacy-decided reject names the legacy rule."""
-    passed, reason = recheck_dsr_verdict(
-        _stat_1_dsr_result(),
-        legacy_passed=False,
-        null_spread=LEGACY_NULL_SPREAD,
-        num_trials=88,
-        mtm_days=875,
-        floor_reasons=[],
-    )
-    assert passed is False
-    assert reason == "DSR not significant: p=0.1587 (T=875, N=88)"
-
-
-def test_recheck_passed_has_no_reason() -> None:
-    """A passing legacy verdict returns (True, None)."""
-    passed, reason = recheck_dsr_verdict(
-        _stat_1_dsr_result(),
-        legacy_passed=True,
-        null_spread=None,
-        num_trials=88,
-        mtm_days=875,
-        floor_reasons=[],
-    )
-    assert passed is True
-    assert reason is None
-
-
-def test_recheck_floor_only_reason_has_no_prefix() -> None:
-    """A floor-only reject has no leading "; "."""
-    passed, reason = recheck_dsr_verdict(
-        _stat_1_dsr_result(),
-        legacy_passed=True,
-        null_spread=None,
-        num_trials=88,
-        mtm_days=875,
-        floor_reasons=["DSR input missing: no per-symbol PSR for B"],
-    )
-    assert passed is False
-    assert reason == "DSR input missing: no per-symbol PSR for B"

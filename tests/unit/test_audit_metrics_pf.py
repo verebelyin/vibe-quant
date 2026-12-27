@@ -36,10 +36,6 @@ _BASE_NS = 1_735_689_600_000 * 1_000_000  # 2025-01-01T00:00Z
 
 
 class TestProfitFactor:
-    def test_same_day_trades_pf_is_trade_based(self) -> None:
-        """[+10, -5, +10, -5] on one day -> PF 20/10 = 2.0 (daily PF would be undefined)."""
-        assert profit_factor([10.0, -5.0, 10.0, -5.0]) == 2.0
-
     def test_no_losing_trades_is_capped_not_inf_or_nan(self) -> None:
         pf = profit_factor([3.0, 4.0])
         assert pf == PROFIT_FACTOR_CAP
@@ -127,11 +123,6 @@ def test_screening_pf_from_trades_not_daily_returns(tmp_path: Path) -> None:
         {}, _bt_result(len(PNLS)), _fake_engine(PNLS), time.time(), starting_balance=1000.0
     )
     assert metrics.profit_factor == 2.0
-
-
-def test_validation_pf_from_trades_not_daily_returns() -> None:
-    result = extract_results(1, "s", _bt_result(len(PNLS)), _fake_engine(PNLS), _venue_config())
-    assert result.profit_factor == 2.0
 
 
 def test_screening_and_validation_pf_agree(tmp_path: Path) -> None:

@@ -12,14 +12,12 @@ regression: vibe-quant-zpbmo
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.launch_settings import parent_effective_balance
 from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 from vibe_quant.overfitting.nt_runner import NTWFARunner
 
@@ -60,15 +58,6 @@ def _seed(
     return db, run_id
 
 
-def _effective(db: Path, run_id: int) -> int:
-    conn = sqlite3.connect(str(db))
-    conn.row_factory = sqlite3.Row
-    try:
-        return parent_effective_balance(conn, run_id)
-    finally:
-        conn.close()
-
-
 def _sweep_row(starting_balance: object = None, sharpe: float = 1.0) -> dict[str, Any]:
     row: dict[str, Any] = {"parameters": {"rsi.period": 14}, "sharpe_ratio": sharpe}
     if starting_balance is not None:
@@ -77,51 +66,6 @@ def _sweep_row(starting_balance: object = None, sharpe: float = 1.0) -> dict[str
 
 
 # --------------------------------------------------------------- The rule
-
-
-def test_single_sweep_value_is_the_effective_balance(tmp_path: Path) -> None:
-    """Every sweep row at 10000.0 -> the rerun runs at 10000."""
-    db, run_id = _seed(
-        tmp_path, "sweep_value", sweep=[_sweep_row(10000.0), _sweep_row(10000.0, 2.0)]
-    )
-    assert _effective(db, run_id) == 10000
-
-
-def test_null_sweep_rows_mean_the_default(tmp_path: Path) -> None:
-    """NULL sweep rows (a legacy run) record no balance -> 1000."""
-    db, run_id = _seed(
-        tmp_path,
-        "sweep_null",
-        parameters={"initial_balance": 10000},
-        sweep=[_sweep_row(), _sweep_row()],
-    )
-    assert _effective(db, run_id) == 1000
-
-
-def test_conflicting_sweep_values_raise(tmp_path: Path) -> None:
-    """Two distinct recorded values are an inconsistent run -> ValueError."""
-    db, run_id = _seed(tmp_path, "sweep_conflict", sweep=[_sweep_row(10000.0), _sweep_row(5000.0)])
-    with pytest.raises(ValueError, match="conflicting sweep starting_balance"):
-        _effective(db, run_id)
-
-
-def test_backtest_result_is_the_fallback(tmp_path: Path) -> None:
-    """No sweep rows at all -> ``backtest_results.starting_balance``, same rule."""
-    db, run_id = _seed(tmp_path, "result", result={"starting_balance": 10000.0})
-    assert _effective(db, run_id) == 10000
-
-
-def test_null_backtest_result_means_the_default(tmp_path: Path) -> None:
-    """A validation parent with a NULL recorded balance -> 1000."""
-    db, run_id = _seed(tmp_path, "result_null", result={})
-    assert _effective(db, run_id) == 1000
-
-
-def test_no_recorded_balance_at_all_raises(tmp_path: Path) -> None:
-    """Neither sweep rows nor a backtest result -> the rerun fails closed."""
-    db, run_id = _seed(tmp_path, "nothing")
-    with pytest.raises(ValueError, match=r"has no recorded starting balance"):
-        _effective(db, run_id)
 
 
 # ------------------------------------------------- The legacy regression

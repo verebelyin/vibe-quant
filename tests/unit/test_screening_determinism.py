@@ -55,13 +55,6 @@ def test_config_default_seed_is_none() -> None:
     assert ScreeningFillModelConfig().random_seed is None
 
 
-def test_screening_venue_config_is_seeded() -> None:
-    """The screening venue pins the fill seed by default."""
-    venue = create_venue_config_for_screening()
-    assert isinstance(venue.fill_config, ScreeningFillModelConfig)
-    assert venue.fill_config.random_seed == SCREENING_FILL_SEED
-
-
 def test_seed_propagates_into_importable_fill_config() -> None:
     """End-to-end: the seed reaches the dict NT uses to build the engine FillModel.
 

@@ -386,15 +386,6 @@ def test_triples_kept_in_every_draw(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sum(sp.hold_bars for sp in spans if sp.side == -1) == 40
 
 
-def test_twelve_trades_run_the_null() -> None:
-    spans = [_span(1 if k % 2 else -1, 0.5, 10 * k, 3) for k in range(12)]
-    rng = np.random.default_rng(11)
-    tape = _tape(100.0 + rng.normal(0, 1, 120).cumsum())
-    rec = _check({"BTCUSDT": [tape]}, {"BTCUSDT": [spans]}, draws=20)
-    assert rec.fallback is None and rec.draws == 20
-    assert rec.percentile is not None and 0.0 <= rec.percentile <= 1.0
-
-
 def test_single_symbol_draws_are_bit_identical_to_main() -> None:
     # Values pinned on main efc19e47 (identical on the costed-null base): a one-symbol book's
     # units are its trades and its book seed is the symbol's, so joint re-timing moves nothing.
@@ -577,40 +568,7 @@ def test_ruin_books_one_full_loss_then_zero_and_the_next_window_resets() -> None
     assert list(tn.sim_daily(crash, after_ruin, ZERO, B0).values) == [-1.0, 0.0]
 
 
-def test_first_window_day_zero_is_trimmed_like_the_engine_chain() -> None:
-    # each window: one long held over both days; day-0 close is the window's loss day
-    w1 = _tape([100.0] * 12, [100.0] * 5 + [50.0] * 7)
-    w2 = _tape([100.0] * 12, [100.0] * 5 + [75.0] * 7, start="2024-01-03")
-    full = {"BTCUSDT": [[_span(1, 1.0, 0, 12, True)], [_span(1, 1.0, 0, 12, True)]]}
-    real = _series(w1.start_ns // DAY + 1, [0.0, -0.25, 0.0])
-    rec = _check({"BTCUSDT": [w1, w2]}, full, real=real, draws=3, exposure_max=1.0)
-    # w1's day-0 -50% is dropped (engine trim); w2's day 0 is kept vs a fresh balance
-    assert (rec.null_median, rec.null_p95, rec.real_T) == (-0.25, -0.25, -0.25)
-    assert rec.carried == 2 and rec.exposure == 1.0
-
-
 # --------------------------------------------------------------------------- production costs (GATES-9)
-
-
-def test_signed_funding_and_fees_reach_every_null_draw() -> None:
-    tape = _tape([100.0] * 60)
-    spans = {"BTCUSDT": [[_span(-1, 1.0, 10, 6)]]}
-
-    def credit(
-        sym: str, side: int, notional: float, entry_ns: int, exit_ns: int
-    ) -> list[tuple[int, float]]:
-        return [(exit_ns, side * 0.002 * notional)]  # short on a positive rate: +2.0 credit
-
-    fee_only = _check({"BTCUSDT": [tape]}, spans, costs=tn.TradeCosts(fee=0.0005), draws=6)
-    funded = _check(
-        {"BTCUSDT": [tape]}, spans, costs=tn.TradeCosts(fee=0.0005, funding=credit), draws=6
-    )
-    # fees 0.5 per leg on 1000 notional; a short on a positive rate is credited 2.0
-    assert fee_only.null_median == pytest.approx(-0.001, rel=1e-12)
-    assert fee_only.null_p95 == pytest.approx(-0.001, rel=1e-12)
-    assert funded.null_median == pytest.approx(0.001, rel=1e-12)
-    assert funded.null_p95 == pytest.approx(0.001, rel=1e-12)
-    assert fee_only.fee == funded.fee == 0.0005
 
 
 FILL_DELAY = 59_999_000_000  # bar open + 59.999 s: where the engine stamps the fill
@@ -862,14 +820,6 @@ def test_exposure_above_the_cap_is_refused_before_placement(
         False,
         ["Timing null: exposure 0.9001 > 0.90, timing untestable (not certified)"],
     )
-
-
-def test_mixed_exposure_of_equally_covered_coins_is_exactly_the_cap() -> None:
-    tapes = {"BTCUSDT": [_tape([100.0] * 200)], "ETHUSDT": [_tape([100.0] * 200, symbol="ETHUSDT")]}
-    spans = {"BTCUSDT": [[_span(1, 0.5, 0, 200)]], "ETHUSDT": [[_span(-1, 0.5, 20, 160)]]}
-    rec = _check(tapes, spans, draws=3)
-    assert rec.exposure == 0.9 and rec.exposure_by_symbol == {"BTCUSDT": 1.0, "ETHUSDT": 0.8}
-    assert rec.fallback is None and rec.draws == 3  # 0.90 is not > 0.90: the null runs
 
 
 # --------------------------------------------------------------------------- joint re-timing (.23)

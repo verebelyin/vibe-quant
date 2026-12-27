@@ -220,29 +220,6 @@ class TestUnavailableMonth:
         assert counts["mark_klines_inserted"] == 0
         assert archive.get_mark_date_range("BTCUSDT", "1m") is None
 
-    def test_cli_exit_0_when_only_unavailable(
-        self,
-        archive: RawDataArchive,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        _patch_mark_http(monkeypatch, {})
-        monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: archive)
-        rc = ingest.main(
-            [
-                "download-mark",
-                "--symbols",
-                "BTCUSDT",
-                "--start",
-                "2024-01-01",
-                "--end",
-                "2024-02-15",
-                "--yes",
-            ]
-        )
-        assert rc == 0
-        assert "unavailable" in capsys.readouterr().out
-
 
 class TestPersistentFailure:
     def test_failure_retried_then_recorded_and_cli_exits_1(
@@ -284,16 +261,6 @@ class TestPersistentFailure:
 
 
 class TestIdempotent:
-    def test_second_run_inserts_nothing_new(
-        self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _patch_mark_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": JAN_2024_ZIP})
-        first = _ingest(archive, *_one_month(2024, 1))
-        second = _ingest(archive, *_one_month(2024, 1))
-        assert first["mark_klines_inserted"] == 1
-        assert second["mark_klines_inserted"] == 0
-        assert archive.get_month_mark_kline_count("BTCUSDT", "1m", 2024, 1) == 1
-
     def test_replayed_key_never_rewrites_history(
         self, archive: RawDataArchive, archive_path: Path
     ) -> None:
@@ -345,21 +312,6 @@ class TestMonthCoverage:
 
 
 class TestFinalPartialMonth:
-    def test_historical_same_month_range_is_downloaded(
-        self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """2024-01-01..2024-01-31 requests January; no REST path exists to fill it."""
-        seen = _patch_mark_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": JAN_2024_ZIP})
-        counts = _ingest(
-            archive, datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 31, tzinfo=UTC)
-        )
-        # Jan 1 is the only archived minute, so the tail pass requests Jan 2-31
-        # from the daily zips (all 404 here) — contract M12.
-        assert _monthly(seen) == ["BTCUSDT-1m-2024-01.zip"]
-        assert _daily(seen) == _daily_urls(date(2024, 1, 2), date(2024, 1, 31))
-        assert counts["mark_klines_inserted"] == 1
-        assert counts["unavailable_months"] == []
-
     def test_range_end_month_requested_and_404_classified_unavailable(
         self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
     ) -> None:

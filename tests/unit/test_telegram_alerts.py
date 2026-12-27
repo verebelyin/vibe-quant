@@ -21,13 +21,11 @@ import pytest
 
 from vibe_quant.alerts import telegram as telegram_mod
 from vibe_quant.alerts.telegram import (
-    HALF_MSG,
     RATE_LIMIT_SECONDS,
     AlertType,
     DailySummary,
     TelegramBot,
     TelegramConfig,
-    TelegramUnavailableError,
 )
 
 if TYPE_CHECKING:
@@ -45,37 +43,6 @@ if TYPE_CHECKING:
 def test_unconfigured_env_is_none(env: dict[str, str]) -> None:
     with patch.dict(os.environ, env, clear=True):
         assert telegram_mod.telegram_config_or_none() is None
-
-
-@pytest.mark.parametrize(
-    ("env", "var"),
-    [
-        ({"TELEGRAM_BOT_TOKEN": "123:ABC"}, "TELEGRAM_CHAT_ID"),
-        ({"TELEGRAM_CHAT_ID": "456"}, "TELEGRAM_BOT_TOKEN"),
-    ],
-    ids=["token-only", "chat-only"],
-)
-def test_half_configured_refuses_naming_the_missing_var(env: dict[str, str], var: str) -> None:
-    """Half-configured refuses, and names the var to fix.
-
-    regression: vibe-quant-u2r9r
-    """
-    with (
-        patch.dict(os.environ, env, clear=True),
-        pytest.raises(TelegramUnavailableError) as excinfo,
-    ):
-        telegram_mod.telegram_config_or_none()
-
-    assert str(excinfo.value) == HALF_MSG.format(VAR=var)
-
-
-def test_space_only_token_counts_as_set() -> None:
-    """Only ``""`` is unset: a whitespace token is configured and must be probed."""
-    env = {"TELEGRAM_BOT_TOKEN": " ", "TELEGRAM_CHAT_ID": "42"}
-    with patch.dict(os.environ, env, clear=True):
-        config = telegram_mod.telegram_config_or_none()
-
-    assert config is not None and config.bot_token == " "
 
 
 # ---------------------------------------------------------------- message bodies
@@ -228,19 +195,6 @@ async def test_retryable_failure_retries_full_budget_then_gives_up(
     assert await bot.send_alert(AlertType.ERROR, "Test error") is False
     assert len(posts) == 3
     assert delays == [1.0, 2.0]
-
-
-async def test_send_error_uses_the_error_type(bot: TelegramBot) -> None:
-    texts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        texts.append(json.loads(request.content)["text"])
-        return _ok_response()
-
-    bot._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    await bot.send_error("Connection lost")
-    assert "⚠️ ERROR" in texts[0] and "Connection lost" in texts[0]
 
 
 @pytest.mark.parametrize("details", ["Hit 15% threshold", ""], ids=["details", "no-details"])

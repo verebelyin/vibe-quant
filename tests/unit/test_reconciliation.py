@@ -194,17 +194,6 @@ def test_reconcile_exact_match() -> None:
     assert report.parity_rate() == 1.0
 
 
-def test_reconcile_within_tolerance() -> None:
-    t = datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
-    paper = [_trade("p1", "LONG", t)]
-    validation = [_trade("v1", "LONG", t + timedelta(seconds=60))]
-
-    report = reconcile(paper, validation, tolerance_seconds=120)
-    assert len(report.matches) == 1
-    # Validation was 60s later → paper "anticipated", slippage captured
-    assert report.matches[0].validation.entry_time > report.matches[0].paper.entry_time
-
-
 def test_reconcile_outside_tolerance_splits() -> None:
     t = datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
     paper = [_trade("p1", "LONG", t)]

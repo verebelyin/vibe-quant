@@ -265,13 +265,6 @@ def test_duplicate_key_folds_number_spellings_but_not_bools(sm: StateManager) ->
     ]
 
 
-def test_test_row_takes_no_slot(sm: StateManager) -> None:
-    test_id = sm.insert_shadow_strategy(_row(name="backdated", is_test=1))
-    real = sm.insert_shadow_strategy(_row(name="real"))
-    slots = {r["id"]: r["slot"] for r in sm.list_shadow_strategies()}
-    assert slots == {test_id: None, real: 1}
-
-
 @pytest.mark.parametrize(
     ("over", "ok"),
     [

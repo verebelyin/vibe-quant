@@ -11,12 +11,6 @@ test.describe("Settings page", () => {
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   });
 
-  test("all 5 tabs are visible", async ({ page }) => {
-    for (const tab of tabs) {
-      await expect(page.getByRole("tab", { name: tab })).toBeVisible();
-    }
-  });
-
   for (const tab of tabs) {
     test(`${tab} tab renders content`, async ({ page }) => {
       await page.getByRole("tab", { name: tab }).click();

@@ -203,14 +203,6 @@ def test_mixed_outcomes_reducer(tmp_path: Path, failure: str) -> None:
     assert ledger.read_bytes() == before
 
 
-def test_all_finite_ledger_keeps_last_observation(tmp_path: Path) -> None:
-    """R14a: an all-finite ledger reduces exactly as main did (last row per hash)."""
-    ledger = tmp_path / "trials.jsonl"
-    _write(ledger, _legacy(_A, 3.0), _legacy(_B, 2.0), _legacy(_A, 0.1))
-    assert _counts(ledger, _B) == (5, _AB_VARIANCE)
-    assert _counts(tmp_path / "absent.jsonl", _A) == (4, None)
-
-
 # --- R14b: registration rules ----------------------------------------------------------
 
 

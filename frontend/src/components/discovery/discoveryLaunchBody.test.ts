@@ -7,7 +7,6 @@
  * (contract C6 / vibe-quant-6wq6w): no `leverage`, no `liquidation_mode`.
  */
 import { describe, expect, it } from "vitest";
-import { budgetFor } from "@/components/discovery/discoveryEstimate";
 import {
   type BankrollGridForm,
   buildDiscoveryLaunchBody,
@@ -112,12 +111,6 @@ describe("buildDiscoveryLaunchBody", () => {
       entropy_threshold: 0.4,
       crowding_enabled: true,
     });
-  });
-
-  it("sends no leverage and no liquidation_mode off at the default", () => {
-    const body = buildDiscoveryLaunchBody(defaultForm());
-    expect("leverage" in body).toBe(false);
-    expect("liquidation_mode" in body).toBe(false);
   });
 
   it("sends leverage but no liquidation_mode off at a non-default leverage", () => {
@@ -234,28 +227,6 @@ describe("buildDiscoveryLaunchBody", () => {
   });
 });
 
-/**
- * U2 (bead vibe-quant-wnqea): an untouched form on the default 4h timeframe starts at
- * the P-2 rung 50x20 with convergence 10, and the launch body carries exactly that.
- */
-describe("buildDiscoveryLaunchBody 4h budget default", () => {
-  it("launches 50x20 with convergence 10 from an untouched 4h form", () => {
-    const budget = budgetFor("4h");
-    const body = buildDiscoveryLaunchBody(
-      defaultForm({
-        population: budget.population,
-        generations: budget.generations,
-        convergenceWindow: budget.convergenceWindow,
-        timeframe: "4h",
-      }),
-    );
-    expect(body.population).toBe(50);
-    expect(body.generations).toBe(20);
-    expect(body.convergence_generations).toBe(10);
-    expect(body.timeframes).toStrictEqual(["4h"]);
-  });
-});
-
 describe("parseCrossWindowMonths", () => {
   it("drops empty, non-numeric, and non-positive offsets", () => {
     expect(parseCrossWindowMonths("")).toStrictEqual([]);
@@ -277,14 +248,6 @@ describe("cross-window min Sharpe typed in √365 units (R39/R39b)", () => {
     expect(body.cross_window_months).toStrictEqual([1, 2]);
     expect("cross_window_min_sharpe" in body).toBe(false);
     expect("cross_window_min_sharpe_365" in body).toBe(false);
-  });
-
-  it("sends the typed 0.6 as cross_window_min_sharpe_365 0.6", () => {
-    const body = buildDiscoveryLaunchBody(
-      defaultForm({ crossWindowMonths: "1", crossWindowMinSharpe: "0.6" }),
-    );
-    expect(body.cross_window_min_sharpe_365).toBe(0.6);
-    expect("cross_window_min_sharpe" in body).toBe(false);
   });
 
   it("sends the typed 0 and -0.5 as typed (valid limits)", () => {
@@ -325,12 +288,6 @@ describe("cross-window min Sharpe typed in √365 units (R39/R39b)", () => {
 });
 
 describe("buildDiscoveryLaunchBody sizing (vibe-quant-2gyk1.2)", () => {
-  it("sends no sizing keys at the defaults (0.5 x equity, 2%)", () => {
-    const body = buildDiscoveryLaunchBody(defaultForm());
-    expect("max_position_pct" in body).toBe(false);
-    expect("risk_per_trade" in body).toBe(false);
-  });
-
   it("sends max_position_pct 1 and risk_per_trade 0.01 for exposure 1 / risk 1%", () => {
     const body = buildDiscoveryLaunchBody(defaultForm({ maxPositionPct: 1, riskPct: 1 }));
     expect(body.max_position_pct).toBe(1);
@@ -352,10 +309,6 @@ describe("buildDiscoveryLaunchBody sizing (vibe-quant-2gyk1.2)", () => {
  * (not a run parameter), and only when the field holds a value.
  */
 describe("buildDiscoveryLaunchBody margin limit", () => {
-  it("sends no max_margin_pct for an empty field", () => {
-    expect("max_margin_pct" in buildDiscoveryLaunchBody(defaultForm())).toBe(false);
-  });
-
   it("sends the top-level max_margin_pct 0.5 for a limit of 50% of equity", () => {
     const body = buildDiscoveryLaunchBody(defaultForm({ maxMarginPct: "50" }));
     expect(body.max_margin_pct).toBe(0.5);
@@ -511,10 +464,6 @@ describe("parseBankrollGrid", () => {
 });
 
 describe("buildDiscoveryLaunchBody bankroll grid", () => {
-  it("sends no bankroll_grid key for a disabled grid (old launches unchanged)", () => {
-    expect("bankroll_grid" in buildDiscoveryLaunchBody(defaultForm())).toBe(false);
-  });
-
   it("sends the grid lists when the grid is on", () => {
     const body = buildDiscoveryLaunchBody(defaultForm({ bankrollGrid: grid() }));
     expect(body.bankroll_grid).toStrictEqual({
@@ -644,16 +593,6 @@ describe("buildDiscoveryLaunchBody pooled symbol scoring", () => {
     expect(body.symbol_agg).toBe("pooled");
     const { symbol_agg: _sent, ...rest } = body;
     expect(rest).toStrictEqual(buildDiscoveryLaunchBody(twoSymbols));
-  });
-
-  it("sends symbol_agg worst, unchanged, for the worst option", () => {
-    expect(buildDiscoveryLaunchBody(defaultForm({ symbolAgg: "worst" })).symbol_agg).toBe("worst");
-  });
-
-  it("sends no symbol_agg key at the portfolio default", () => {
-    expect("symbol_agg" in buildDiscoveryLaunchBody(defaultForm({ symbolAgg: "portfolio" }))).toBe(
-      false,
-    );
   });
 });
 

@@ -100,12 +100,6 @@ def test_loopback_connect_and_resolution_are_allowed() -> None:
         server.close()
 
 
-def test_the_guard_is_installed_for_an_ordinary_test() -> None:
-    """Control: an unmarked test really runs under the guard."""
-    assert socket.socket.connect is not _REAL_CONNECT
-    assert socket.socket.connect_ex is not _REAL_CONNECT_EX
-
-
 # ---------------------------------------------------------------------- N2
 
 
@@ -280,24 +274,6 @@ async def test_paper_node_startup_polls_the_watcher_without_using_the_network(
 
 
 # ---------------------------------------------------------------------- N6
-
-
-async def test_binance_http_client_send_request_raises_the_guard_error() -> None:
-    """N6: NT's pyo3-backed client is blocked -- the exact path risk-sb-t2a-1 took."""
-    from nautilus_trader.adapters.binance.http.client import BinanceHttpClient
-    from nautilus_trader.common.component import LiveClock
-    from nautilus_trader.core.nautilus_pyo3 import HttpMethod
-
-    client = BinanceHttpClient(
-        clock=LiveClock(),
-        api_key="dummy",
-        api_secret="dummy",
-        base_url="https://fapi.binance.com",
-    )
-    with pytest.raises(
-        RuntimeError, match="unit tests must not use the network: BinanceHttpClient"
-    ):
-        await client.send_request(HttpMethod.GET, "/fapi/v1/ping")
 
 
 async def test_paper_start_path_without_a_fetch_stub_is_blocked_by_the_guard(

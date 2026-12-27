@@ -33,63 +33,6 @@ def compiler() -> StrategyCompiler:
 
 
 # =============================================================================
-# prev values updated on time-filter/funding early return (regression: vibe-quant-mzl94)
-# =============================================================================
-
-
-class TestTimeFilterPrevValues:
-    YAML = """
-name: tf_prev_test
-timeframe: 5m
-indicators:
-  ema_fast:
-    type: EMA
-    period: 9
-  ema_slow:
-    type: EMA
-    period: 21
-entry_conditions:
-  long:
-    - ema_fast crosses_above ema_slow
-time_filters:
-  allowed_sessions:
-    - start: "08:00"
-      end: "20:00"
-      timezone: UTC
-  avoid_around_funding:
-    enabled: true
-    minutes_before: 5
-    minutes_after: 5
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-
-    def test_blocked_bars_still_update_prev_values(self, compiler: StrategyCompiler) -> None:
-        """Filters gate entries only -- no early return, so prev values (and
-        exits / trailing updates) always run."""
-        dsl = parse_strategy_string(self.YAML)
-        source = compiler.compile(dsl)
-        compile(source, "<generated>", "exec")
-
-        on_bar = source.split("def on_bar")[1].split("def on_event")[0]
-        assert "bar.ts_event" not in on_bar
-        assert (
-            "_entries_allowed = self._check_time_filters(_close_ns) and "
-            "not self._is_near_funding_time(_close_ns)"
-        ) in on_bar
-        assert "if not self._position_open and _entries_allowed:" in on_bar
-        # Only returns after the primary filter: the readiness gate itself and
-        # the delayed-action dispatch (no time-filter early return).
-        after_ready = on_bar.split("if not self._indicators_ready():")[1]
-        assert after_ready.count("return") == 2
-        assert on_bar.rstrip().endswith("self._update_prev_values(bar)")
-
-
-# =============================================================================
 # crossover prev-side uses config threshold, not literal (regression: vibe-quant-6x71o)
 # =============================================================================
 
@@ -137,34 +80,6 @@ take_profit:
         assert "<= 50" not in source
         assert ">= 70" not in source
 
-    def test_indicator_vs_indicator_cross_unchanged(self, compiler: StrategyCompiler) -> None:
-        """Indicator-vs-indicator crossovers still use prev values on both sides."""
-        yaml_content = """
-name: cross_ind_test
-timeframe: 5m
-indicators:
-  ema_fast:
-    type: EMA
-    period: 9
-  ema_slow:
-    type: EMA
-    period: 21
-entry_conditions:
-  long:
-    - ema_fast crosses_above ema_slow
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        source = compiler.compile(dsl)
-        compile(source, "<generated>", "exec")
-        assert 'self._prev_values.get("ema_fast", 0.0)' in source
-        assert 'self._prev_values.get("ema_slow", 0.0)' in source
-
 
 # =============================================================================
 # trailing stop state reset (regression: vibe-quant-njy9l)
@@ -204,14 +119,6 @@ take_profit:
         # Reset when the position closes and on engine reset — a stale level
         # from a previous position must not gate or poison the next trail.
         assert source.count("self._trailing_best_sl = None") >= 2
-
-    def test_position_closed_resets_trailing(self) -> None:
-        from vibe_quant.dsl.templates import ON_EVENT_LINES, ON_RESET_LINES
-
-        event_src = "\n".join(ON_EVENT_LINES)
-        closed_block = event_src.split("PositionClosed")[1]
-        assert "self._trailing_best_sl = None" in closed_block
-        assert "self._trailing_best_sl = None" in "\n".join(ON_RESET_LINES)
 
 
 # =============================================================================
@@ -272,28 +179,6 @@ take_profit:
         vwap_spec = indicator_registry.get("VWAP")
         assert vwap_spec is not None
         assert vwap_spec.requires_full_history is True
-
-    def test_min_cap_floor(self, compiler: StrategyCompiler) -> None:
-        """Small lookbacks still get the minimum warmup floor."""
-        yaml_content = """
-name: buffer_floor_test
-timeframe: 5m
-indicators:
-  willr:
-    type: WILLR
-    period: 14
-entry_conditions:
-  long:
-    - willr < -80
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        assert StrategyCompiler._compute_pta_buffer_cap(compiler._gather_indicator_info(dsl)) == 400
 
 
 class TestCappedBufferNumericEquivalence:

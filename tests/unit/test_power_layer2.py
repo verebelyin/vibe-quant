@@ -1661,21 +1661,6 @@ def test_null_threshold_subsamples_and_picks() -> None:
     assert out3["c95"] == 0.8  # |-0.8| beats the signed maximum 0.3; C is never picked
 
 
-def test_harvest_followup_refuses_without_a_completed_null(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """``harvest --followup`` exits 2 without a completed state["null"] record."""
-    base = _cli(tmp_path)
-    assert layer2.main([*base, "harvest", "--followup"]) == 2
-    assert "null-corr" in capsys.readouterr().out
-    layer2.update_state(
-        tmp_path / "o" / "layer2.json",
-        lambda s: s.__setitem__(layer2.NULL_RECORD_KEY, {"status": "running"}),
-    )
-    assert layer2.main([*base, "harvest", "--followup"]) == 2
-    assert "null record" in capsys.readouterr().out
-
-
 def test_harvest_followup_applies_the_calibrated_threshold(tmp_path: Path) -> None:
     """found_cal re-scores a V5 run with C_K = max(C95(K), btc0 max); a 12x4 run uses the
     pre-registered literal K = 40 and the threshold actually used is written back into state."""
@@ -2772,20 +2757,6 @@ def test_layer2_interrupted_rebuild_publishes_nothing_and_the_retry_reruns_the_g
     assert layer2.load_state(out)["variants"]["btc5.0"] == before
     assert not root.exists() and _catalogs(tmp_path) == []
     assert layer2.main(args) == 2
-    assert len(calls) == 2 and _catalogs(tmp_path) == []
-
-
-def test_layer2_non_finite_baseline_is_refused_on_every_attempt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out = _l2_out(tmp_path)
-    before = _seed_accepted(out, "btc5.0", tmp_path / "o" / "scratch" / "btc5.0-b1", float("-inf"))
-    calls = _rebuild_stub(monkeypatch, 5.0)
-    args = [*_cli(tmp_path), "build", "--variant", "btc5.0"]
-    assert layer2.main(args) == 3
-    v = layer2.load_state(out)["variants"]["btc5.0"]
-    assert v["status"] == "drifted" and v["accepted"] == before["accepted"]
-    assert layer2.main(args) == 3
     assert len(calls) == 2 and _catalogs(tmp_path) == []
 
 

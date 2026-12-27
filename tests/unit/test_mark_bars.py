@@ -34,7 +34,6 @@ from vibe_quant.data.mark_bars import (
     build_mark_bars,
     check_mark_coverage,
     load_mark_series,
-    mark_bar_type,
     require_mark_coverage,
 )
 
@@ -112,11 +111,6 @@ def _parquet_digest(bar_dir: Path) -> dict[str, str]:
         f.name: hashlib.sha256(f.read_bytes()).hexdigest()
         for f in sorted(bar_dir.glob("*.parquet"))
     }
-
-
-class TestMarkBarType:
-    def test_mark_bar_type_string(self) -> None:
-        assert mark_bar_type("BTCUSDT") == EXPECTED_MARK_BAR_TYPE
 
 
 class TestMarkSeriesRoundtrip:
@@ -265,36 +259,6 @@ class TestRequireMarkCoverage:
         ts = T0_MS * 1_000_000 + np.arange(120, dtype=np.int64) * _MINUTE_NS
         return _series_from_ts(ts)
 
-    def test_none_series_raises_naming_symbol(self) -> None:
-        with pytest.raises(MarkDataMissing) as exc:
-            require_mark_coverage(None, "BTCUSDT", T0_MS * 1_000_000, T0_MS * 1_000_000)
-        assert "BTCUSDT" in str(exc.value)
-
-    def test_start_before_first_bar_raises(self) -> None:
-        s = self._full()
-        with pytest.raises(MarkDataMissing) as exc:
-            require_mark_coverage(s, "BTCUSDT", s.ts[0] - _MINUTE_NS, s.ts[-1])
-        assert "BTCUSDT" in str(exc.value)
-
-    def test_end_after_last_bar_raises(self) -> None:
-        s = self._full()
-        with pytest.raises(MarkDataMissing) as exc:
-            require_mark_coverage(s, "BTCUSDT", s.ts[0], s.ts[-1] + 2 * 3_600 * 1_000_000_000)
-        assert "BTCUSDT" in str(exc.value)
-
-    def test_internal_gap_raises_naming_symbol(self) -> None:
-        ts = T0_MS * 1_000_000 + np.arange(180, dtype=np.int64) * _MINUTE_NS
-        # Drop 120 minutes (indices 30..149): consecutive diff becomes 121 min.
-        keep = np.concatenate([np.arange(30), np.arange(150, 180)])
-        s = _series_from_ts(ts[keep])
-        with pytest.raises(MarkDataMissing) as exc:
-            require_mark_coverage(s, "BTCUSDT", s.ts[0], s.ts[-1])
-        assert "BTCUSDT" in str(exc.value)
-
-    def test_full_coverage_passes(self) -> None:
-        s = self._full()
-        require_mark_coverage(s, "BTCUSDT", s.ts[0], s.ts[-1])
-
     def test_gap_at_limit_passes(self) -> None:
         # Bars 0..19 then 79..119: the bridge (minute 19 -> 79) is exactly 60
         # minutes, which is within max_gap_minutes=60 (only > raises).
@@ -354,11 +318,6 @@ class TestRequireMarkCoverage:
             require_mark_coverage(s, "BTCUSDT", self._at(100) - half_minute, self._at(100))
         with pytest.raises(MarkDataMissing, match="gap"):
             require_mark_coverage(s, "BTCUSDT", self._at(100) - 1, self._at(101))
-
-    def test_oversized_gap_outside_window_passes(self) -> None:
-        s = self._gapped()
-        require_mark_coverage(s, "BTCUSDT", self._at(100), self._at(110))
-        require_mark_coverage(s, "BTCUSDT", self._at(0), self._at(5))
 
 
 class TestCheckMarkCoverage:

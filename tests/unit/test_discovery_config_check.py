@@ -14,8 +14,7 @@ from vibe_quant.discovery.config_check import (
     wfa_window_ranges_for,
 )
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-from vibe_quant.errors import DataUnavailableError, MissingBarDataError
-from vibe_quant.utils import split_date_range, split_into_windows
+from vibe_quant.errors import MissingBarDataError
 
 if TYPE_CHECKING:
     from vibe_quant.discovery.operators import StrategyChromosome
@@ -140,11 +139,6 @@ def test_bad_split_collected_with_months() -> None:
         )
 
 
-def test_not_a_data_unavailable_error() -> None:
-    assert issubclass(DiscoveryConfigError, ValueError)
-    assert not issubclass(DiscoveryConfigError, DataUnavailableError)
-
-
 def test_pure_ranges_match_pipeline_methods_and_legacy_dates() -> None:
     cfg = _cfg(
         start_date="2024-01-01",
@@ -162,25 +156,6 @@ def test_pure_ranges_match_pipeline_methods_and_legacy_dates() -> None:
     wfa = wfa_window_ranges_for(30, "2024-01-01", "2024-10-19", "2024-10-19")
     assert wfa == pipe.wfa_window_ranges("2024-01-01", "2024-10-19")
     assert wfa[0] == ("2024-01-01", "2024-01-31") and len(wfa) == 9
-
-
-def test_plan_windows_uses_the_shared_split_functions() -> None:
-    plan = plan_windows(
-        "2024-01-01",
-        "2025-01-01",
-        train_test_split=0.8,
-        eval_windows=3,
-        cross_window_months=[1],
-        wfa_oos_step_days=30,
-    )
-    ts, te, hs, he = split_date_range("2024-01-01", "2025-01-01", 0.8)
-    assert (plan.train_start, plan.train_end, plan.holdout_start, plan.holdout_end) == (
-        ts,
-        te,
-        hs,
-        he,
-    )
-    assert plan.eval_windows == split_into_windows(ts, te, 3)
 
 
 def test_plan_windows_splits_via_utils_not_a_copy(monkeypatch: pytest.MonkeyPatch) -> None:

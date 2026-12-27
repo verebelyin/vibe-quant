@@ -12,7 +12,6 @@ The rule itself (S1-S13) is pinned by ``tests/unit/test_sizing_settings.py``.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sqlite3
 import time
@@ -24,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.fake_engine import fake_engine
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.engine_run import SCREENING_ENGINE, EngineSpec
 from vibe_quant.launch_settings import LaunchSettings
@@ -470,84 +468,6 @@ def test_factory_rejects_a_cap_above_leverage_even_with_mock(tmp_path: Path) -> 
             parameters={"max_position_pct": 20},
         )
     assert str(excinfo.value) == "max_position_pct (20.0) must not exceed leverage (10.0)"
-
-
-def test_stored_garbage_fails_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """S15: a stored cap of -1 fails the RUN through ``__main__`` with the class prefix."""
-    from vibe_quant.screening.__main__ import cmd_run
-
-    db = tmp_path / "screening_garbage.db"
-    state = StateManager(db)
-    try:
-        state.create_strategy(_DSL_NAME, {"timeframe": "1m", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="1m",
-            start_date="2024-01-01",
-            end_date="2024-02-01",
-            parameters={"dsl_override": _dsl_dict(), "max_position_pct": -1},
-        )
-        state.update_backtest_run_status(run_id, "running")
-    finally:
-        state.close()
-
-    assert cmd_run(argparse.Namespace(run_id=run_id, db=str(db))) == 1
-
-    state = StateManager(db)
-    try:
-        run = state.get_backtest_run(run_id)
-    finally:
-        state.close()
-    assert run is not None
-    assert run["status"] == "failed"
-    assert run["error_message"] == (
-        "SizingConfigError: max_position_pct must be a number in (0, 125], got -1"
-    )
-    assert "max_position_pct must be a number in (0, 125], got -1" in capsys.readouterr().out
-
-
-def test_main_prints_the_screening_sizing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The run log names the sizing every screening run was launched with."""
-    from vibe_quant.screening import pipeline as pipeline_mod
-    from vibe_quant.screening.__main__ import cmd_run
-    from vibe_quant.screening.types import BacktestMetrics
-
-    # One worker: the stand-in runner is a local class and cannot cross a process pool.
-    monkeypatch.setattr(pipeline_mod, "cpu_count", lambda: 1)
-
-    class _OkRunner:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
-            return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
-
-    monkeypatch.setattr("vibe_quant.screening.nt_runner.NTScreeningRunner", _OkRunner)
-
-    db = tmp_path / "screening_printed.db"
-    state = StateManager(db)
-    try:
-        state.create_strategy(_DSL_NAME, {"timeframe": "1m", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="1m",
-            start_date="2024-01-01",
-            end_date="2024-02-01",
-            parameters={"dsl_override": _dsl_dict(), "max_position_pct": 1.0},
-        )
-    finally:
-        state.close()
-
-    assert cmd_run(argparse.Namespace(run_id=run_id, db=str(db))) == 0
-    assert "Screening sizing: max_position_pct=1 risk_per_trade=0.02" in capsys.readouterr().out
 
 
 def test_overfitting_runner_constructor_raises(

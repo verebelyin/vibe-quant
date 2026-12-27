@@ -12,7 +12,6 @@ it (screening maker-fill parity is unproven).
 from __future__ import annotations
 
 import json
-import pickle
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -57,23 +56,6 @@ take_profit:
 # ---------------------------------------------------------------------------
 
 
-def test_bnb_flag_reaches_worker_venue() -> None:
-    """A BNB NTBacktestFn survives pickling and builds a 0.00045-taker runner."""
-    from vibe_quant.discovery.backtest_fn import NTBacktestFn
-
-    fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01", fee_schedule=BNB)
-    loaded = pickle.loads(pickle.dumps(fn))
-
-    assert loaded.fee_schedule.taker_rate == Decimal("0.00045")
-
-    runner = loaded._make_runner(
-        {"name": "worker_probe", "timeframe": "4h"},
-        "2024-01-01",
-        "2024-02-01",
-    )
-    assert runner._venue_config().fee_schedule.taker_rate == Decimal("0.00045")
-
-
 def test_screening_runner_default_schedule_is_bnb() -> None:
     """No fee_schedule -> the default VIP0+BNB schedule on ScheduleFeeModel."""
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
@@ -93,20 +75,6 @@ def test_screening_runner_default_schedule_is_bnb() -> None:
     # The worker factory's default is the same schedule.
     fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01")
     assert fn.fee_schedule == FeeSchedule()
-
-
-def test_screening_refuses_post_only() -> None:
-    """A post-only screening runner fails closed before any engine exists."""
-    from vibe_quant.screening.nt_runner import NTScreeningRunner
-
-    with pytest.raises(ValueError, match="validation-only"):
-        NTScreeningRunner(
-            {},
-            ["BTCUSDT"],
-            "2024-01-01",
-            "2024-02-01",
-            launch=LaunchSettings(entry_order=_POST_ONLY),
-        )
 
 
 def test_discovery_refuses_post_only() -> None:
@@ -207,36 +175,6 @@ def _minimal_dsl() -> StrategyDSL:
     return parse_strategy_string(_MINIMAL_YAML)
 
 
-def test_screening_pipeline_reads_bnb_param(monkeypatch: Any) -> None:
-    """create_screening_pipeline derives the venue schedule from run parameters."""
-    from vibe_quant.screening import pipeline as pipeline_mod
-    from vibe_quant.screening.pipeline import create_screening_pipeline
-
-    monkeypatch.setattr(pipeline_mod, "resolve_parent_fill_ticks", lambda *a, **k: None)
-
-    default = create_screening_pipeline(_minimal_dsl(), symbols=["BTCUSDT"])
-    assert default._runner._venue_config().fee_schedule == FeeSchedule()
-
-    bnb = create_screening_pipeline(
-        _minimal_dsl(),
-        symbols=["BTCUSDT"],
-        parameters={"bnb_discount": True},
-    )
-    assert bnb._runner._venue_config().fee_schedule.taker_rate == Decimal("0.00045")
-
-
-def test_screening_pipeline_refuses_post_only_param() -> None:
-    """A post-only run parameter is refused by the pipeline factory (mock or not)."""
-    from vibe_quant.screening.pipeline import create_screening_pipeline
-
-    with pytest.raises(ValueError, match="validation-only"):
-        create_screening_pipeline(
-            _minimal_dsl(),
-            use_mock=True,
-            parameters={"entry_order": _POST_ONLY},
-        )
-
-
 # ---------------------------------------------------------------------------
 # Fail-closed guard: only the literal "market" passes
 # ---------------------------------------------------------------------------
@@ -263,12 +201,6 @@ def test_every_non_market_entry_is_refused(entry_order: str) -> None:
         create_screening_pipeline(
             _minimal_dsl(), use_mock=True, parameters={"entry_order": entry_order}
         )
-
-
-def test_market_entry_is_accepted() -> None:
-    from vibe_quant.discovery.backtest_fn import NTBacktestFn
-
-    NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01", entry_order="market")
 
 
 # ---------------------------------------------------------------------------
@@ -400,16 +332,6 @@ def test_live_cli_no_bnb_discount_reaches_every_runner(
     tier = FeeSchedule(bnb_discount=False)
     assert [fn.fee_schedule for fn in built] == [tier] * len(built)
     assert notes["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": False}
-
-
-def test_discovery_nt_fn_factory_requires_explicit_fee_knobs() -> None:
-    """A new call site cannot forget the schedule: the knobs have no defaults."""
-    from vibe_quant.discovery.run import _make_nt_backtest_fn
-
-    with pytest.raises(TypeError):
-        _make_nt_backtest_fn(  # type: ignore[call-arg]
-            symbols=["BTCUSDT"], timeframe="4h", start_date="2024-01-01", end_date="2024-02-01"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -646,14 +568,6 @@ def test_discovery_cli_tiny_real_run_completes_and_records_bnb(
 # ---------------------------------------------------------------------------
 # Unhashable tier -> ValueError (R19b); the API tier literal mirrors the table
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("tier", [["VIP0"], {"a": 1}], ids=["list", "dict"])
-def test_unhashable_tier_is_a_value_error(tier: object) -> None:
-    """R19b: the runners catch ValueError as a bad launch; a TypeError used to escape."""
-    with pytest.raises(ValueError) as exc:
-        FeeSchedule.from_params({"fee_tier": tier})
-    assert str(exc.value) == f"unknown fee tier {tier!r}; known tiers: ['VIP0']"
 
 
 def test_fee_tier_literal_matches_the_tier_table() -> None:

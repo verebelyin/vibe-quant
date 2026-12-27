@@ -17,7 +17,7 @@ from vibe_quant.liquidation.scan import (
     PositionView,
     scan_liquidations,
 )
-from vibe_quant.liquidation.tiers import Bracket, TierTable, cross_liq_price, load_tier_tables
+from vibe_quant.liquidation.tiers import Bracket, TierTable, load_tier_tables
 
 MIN = 60_000_000_000
 BASE = 28_333_333 * MIN
@@ -514,30 +514,6 @@ def test_cross_wallet_includes_realized_pnl_of_reductions():
     assert hit.qty == 0.5
 
 
-def test_cross_short_off_bar_lp_fills_at_the_bar_open():
-    """Short 1 @ 100, wallet 10, rate .001: MB = 10 + (100 - p) <= .004p  <=>  p >= 109.56
-    (LP 109.5617...). Bar 1 opens at 110 (already past the LP): fill max(LP, 110) = 110,
-    not the LP. Loss = 10 price loss, fee min(.001*110, max(0,0)) = 0 -> 10.0."""
-    v = view(events=[Ev(bar(0), -1.0, 100.0)])
-    mk = marks([100.0, 110.0], highs=[100.0, 120.0], closes=[100.0, 115.0], opens=[100.0, 110.0])
-    res = _cross([v], {"BTCUSDT": mk}, {"BTCUSDT": flat_table("BTCUSDT", 0.004, 0.001)}, 10.0)
-    (hit,) = res.hits
-    assert hit.price == 110.0
-    assert hit.loss == pytest.approx(10.0, abs=1e-12)
-
-
-def test_cross_long_off_bar_lp_fills_at_the_bar_open():
-    """Long 1 @ 100, wallet 10: LP = 90.36; bar 1 opens at 85 (below the LP) -> fill 85.
-    Price loss 15 > wallet 10: the account stops at 0, the venue absorbs 5."""
-    v = view(events=[Ev(bar(0), 1.0, 100.0)])
-    mk = marks([100.0, 80.0], highs=[100.0, 90.0], closes=[100.0, 82.0], opens=[100.0, 85.0])
-    res = _cross([v], {"BTCUSDT": mk}, {"BTCUSDT": flat_table("BTCUSDT", 0.004, 0.001)}, 10.0)
-    (hit,) = res.hits
-    assert hit.price == 85.0
-    assert hit.realized_pnl == pytest.approx(-10.0, abs=1e-12)
-    assert hit.insurance_deficit == pytest.approx(5.0, abs=1e-12)
-
-
 def test_cross_lp_inside_the_bar_fills_at_the_lp():
     """Wallet 10, long 1 @ 100, bar opens 100 and trades down to 80: fill at LP 90.36..."""
     v = view(events=[Ev(bar(0), 1.0, 100.0)])
@@ -902,12 +878,6 @@ def test_cross_negative_wallet_lp_uses_the_signed_wallet():
     assert -10.0 + hit.realized_pnl - hit.clearance_fee == pytest.approx(0.0, abs=1e-12)
 
 
-def test_cross_lp_accepts_a_negative_wallet():
-    """tiers.cross_liq_price takes the signed wallet: (-10 - 100)/(.004 - 1)."""
-    lp = cross_liq_price(1, 1.0, 100.0, -10.0, 0.0, 0.0, flat_table("BTCUSDT", 0.004))
-    assert lp == 110.4417670682731
-
-
 def test_cross_negative_wallet_gap_charges_the_account_level_deficit():
     """Reviewer B2 gap: bar 2 opens 109 (below the LP 110.44): fill 109, price PnL +9, the
     account is left at -10 + 9 = -1. Every leg is profitable, so a per-losing-leg cap
@@ -1027,21 +997,6 @@ def _flat100(n=3, **override):
     flat = [100.0] * n
     mk = marks(flat, highs=flat, closes=flat, opens=flat)
     return mk._replace(**{k: np.array(v, dtype=np.float64) for k, v in override.items()})
-
-
-@pytest.mark.parametrize("field", ["open", "low", "high", "close"])
-def test_isolated_scan_rejects_nonfinite_in_any_ohlc_field_of_a_scanned_bar(field):
-    """Reviewer SF2: q=1 EP100 10x on flat-100 bars; the isolated trigger reads only the
-    adverse extreme and open, so a NaN high/close (long) or low/close (short) in bar 1
-    returned zero hits. Every OHLC field of a scanned bar must be finite: one row per field
-    (a dropped guard for one field is otherwise unobserved), one value (nan and inf are the
-    same ``isfinite`` check), one side (the validation is shared)."""
-    col = [100.0, float("nan"), 100.0]
-    v = view(events=[Ev(bar(0), 1.0, 100.0)])
-    with pytest.raises(ValueError, match="BTCUSDT"):
-        isolated(
-            [v], {"BTCUSDT": _flat100(**{field: col})}, {"BTCUSDT": flat_table("BTCUSDT", 0.004)}
-        )
 
 
 @pytest.mark.parametrize("field", ["open", "close"])

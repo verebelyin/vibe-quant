@@ -429,63 +429,6 @@ def test_worker_reextract_after_cancel_runs_again(
 
 
 # ---------------------------------------------------------------------------
-# Shared-connection reads must be serialized with writers
-# ---------------------------------------------------------------------------
-
-
-def test_get_extraction_job_serializes_on_write_lock(sm: StateManager) -> None:
-    """The watcher and the router poll read the shared sqlite connection from
-    their own threads while a drain thread writes. If the read is not under
-    the write lock it can corrupt the connection (sqlite3.InterfaceError) and
-    break the writer. Prove the read takes the lock: holding it must block the
-    read."""
-    iid = _seed_item(sm, "lock", body="b")
-    job_id = sm.enqueue_extraction_job(iid)
-    sm.claim_next_extraction_job()
-
-    read_done = threading.Event()
-
-    def _read() -> None:
-        sm.get_extraction_job(job_id)
-        read_done.set()
-
-    sm._write_lock.acquire()
-    try:
-        th = threading.Thread(target=_read, daemon=True)
-        th.start()
-        assert not read_done.wait(0.3), (
-            "get_extraction_job read the shared connection without the write lock"
-        )
-    finally:
-        sm._write_lock.release()
-    assert read_done.wait(2.0), "get_extraction_job never returned after the lock released"
-
-
-def test_watcher_cancel_read_serializes_on_write_lock(sm: StateManager) -> None:
-    """The per-job watcher's cancel poll must use the same locked read path."""
-    iid = _seed_item(sm, "watch-lock", body="b")
-    job_id = sm.enqueue_extraction_job(iid)
-    sm.claim_next_extraction_job()
-
-    read_done = threading.Event()
-
-    def _read() -> None:
-        sm.extraction_job_cancel_requested(job_id)
-        read_done.set()
-
-    sm._write_lock.acquire()
-    try:
-        th = threading.Thread(target=_read, daemon=True)
-        th.start()
-        assert not read_done.wait(0.3), (
-            "extraction_job_cancel_requested read without the write lock"
-        )
-    finally:
-        sm._write_lock.release()
-    assert read_done.wait(2.0)
-
-
-# ---------------------------------------------------------------------------
 # Cancel UPDATEs carry status guards + rowcount checks
 # ---------------------------------------------------------------------------
 

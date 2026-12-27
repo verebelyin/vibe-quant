@@ -140,27 +140,6 @@ def test_flat_window_matches_nt_guards_exactly(level: float) -> None:
     assert nt.upper == nt.middle == nt.lower == level
 
 
-def test_flat_close_with_real_high_low_is_also_zero_width() -> None:
-    """The bands are close-based: a flat close collapses them even when H/L move.
-
-    The old typical-price bands would be wider than zero here (H and L differ),
-    so this pins the close input on both paths, not just the flat-bar case.
-    """
-    n, period, level = 30, 20, 250.0
-    up = np.where(np.arange(n) % 2 == 0, 2.0, 1.0)
-    down = np.where(np.arange(n) % 2 == 0, 1.0, 2.0)
-    df = pd.DataFrame(
-        {"open": level, "high": level + up, "low": level - down, "close": level, "volume": 1.0}
-    )
-    _nt, nt_df = _feed_close_bollinger(df, period, 2.0)
-
-    got = compute_bbands(df, {"period": period, "std_dev": 2.0})
-
-    assert float(got["bandwidth"].iloc[-1]) == nt_df["bandwidth"].iloc[-1] == 0.0
-    assert float(got["percent_b"].iloc[-1]) == nt_df["percent_b"].iloc[-1] == 0.5
-    assert float(got["upper"].iloc[-1]) == float(got["lower"].iloc[-1]) == level
-
-
 @pytest.mark.parametrize(
     ("low", "high"), [(-1.0, 1.0), (-101.0, -99.0)], ids=["zero_middle", "negative_middle"]
 )

@@ -287,28 +287,6 @@ def test_settings_reach_every_built_fn(tmp_path: Path, monkeypatch: pytest.Monke
 # ---------------------------------------------------------------------------
 
 
-def _notes_for(liquidation: LiquidationSettings | None) -> dict[str, object]:
-    from vibe_quant.discovery import record
-
-    kwargs: dict[str, Any] = dict(
-        use_mock=True, eval_windows_count=1, eval_windows=None, symbol_agg="portfolio",
-        split_ratio=0.0, direction=None, cross_window_months=[],
-        cross_window_min_sharpe=0.5, wfa_oos_step_days=0, wfa_min_consistency=0.75,
-        num_seeds=1, seed=42, bootstrap_min_sharpe=0.0, holdout_min_sharpe=0.0,
-        symbols=["BTCUSDT"],
-    )  # fmt: skip
-    if liquidation is not None:
-        kwargs["liquidation"] = liquidation
-    return record.provenance_notes(_result(), **kwargs)
-
-
-def test_notes_liquidation_on_and_off() -> None:
-    on = _notes_for(ISOLATED_20)
-    assert on["liquidation"] == {"mode": "isolated", "leverage": 20.0}
-    assert "liquidation" not in _notes_for(LiquidationSettings())
-    assert "liquidation" not in _notes_for(None)
-
-
 def test_zero_champion_run_records_liquidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

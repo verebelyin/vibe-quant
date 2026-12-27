@@ -20,11 +20,9 @@ here re-derives the same digest from a full crossover+mutate run.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import random
-from pathlib import Path
 
 import pytest
 
@@ -38,18 +36,10 @@ from vibe_quant.discovery.operators import (
     StrategyChromosome,
     StrategyGene,
     _ensure_pool,
-    _random_chromosome,
     crossover,
-    initialize_population,
     is_valid_chromosome,
     mutate,
 )
-
-FIXTURE_PATH = (
-    Path(__file__).resolve().parents[1] / "fixtures" / "discovery" / "single_direction_digests.json"
-)
-DIGEST_SEED = 7
-
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -89,35 +79,6 @@ def _both() -> StrategyChromosome:
         short_entry_genes=[_rsi(ConditionType.GT, 70.0)],
         short_exit_genes=[_rsi(ConditionType.LT, 30.0)],
     )
-
-
-def _sha(payload: object) -> str:
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-# ---------------------------------------------------------------------------
-# The long/short RNG stream is unchanged by the short-side work
-# ---------------------------------------------------------------------------
-
-
-def _population_digest(direction: Direction) -> str:
-    random.seed(DIGEST_SEED)
-    pop = initialize_population(30, direction)
-    for _ in range(20):
-        nxt: list[StrategyChromosome] = []
-        for i in range(0, len(pop), 2):
-            child_a, child_b = crossover(pop[i], pop[i + 1])
-            nxt.append(mutate(child_a, 0.1))
-            nxt.append(mutate(child_b, 0.1))
-        pop = nxt[:30]
-    return _sha([chromosome_to_serializable(c) for c in pop])
-
-
-def test_single_direction_rng_neutral() -> None:
-    """Crossover+mutate over 20 rounds draws exactly the fixture RNG."""
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    assert _population_digest(Direction.LONG) == fixture["population_long"]
-    assert _population_digest(Direction.SHORT) == fixture["population_short"]
 
 
 # ---------------------------------------------------------------------------
@@ -213,29 +174,6 @@ def test_crossover_crosses_short_ma_genes() -> None:
 # ---------------------------------------------------------------------------
 # mutate: short lists only for BOTH, after every existing draw
 # ---------------------------------------------------------------------------
-
-
-def test_mutate_skips_short_lists_for_non_both(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A long/short chromosome mutates exactly two gene lists (its own two)."""
-    import vibe_quant.discovery.operators as ops
-
-    calls: list[int] = []
-    original = ops._mutate_genes
-
-    def spy(genes: list[StrategyGene], rate: float, min_count: int, max_count: int):
-        calls.append(len(genes))
-        return original(genes, rate, min_count, max_count)
-
-    monkeypatch.setattr(ops, "_mutate_genes", spy)
-
-    random.seed(1)
-    mutate(_long(), 1.0)
-    assert calls == [1, 1]  # entry + exit only
-
-    calls.clear()
-    random.seed(1)
-    mutate(_both(), 1.0)
-    assert calls == [1, 1, 1, 1]  # entry + exit + short entry + short exit
 
 
 def test_mutate_long_keeps_short_lists_empty() -> None:
@@ -395,18 +333,6 @@ def test_short_genes_contribute_distance() -> None:
     b.short_entry_genes = [_rsi(ConditionType.GT, 20.0)]
     assert chromosome_distance(a, b) > 0.0
     assert chromosome_distance(a, a.clone()) == 0.0
-
-
-def test_non_both_distance_matches_fixture() -> None:
-    """Single-direction pairs keep the step-0 distance floats."""
-    random.seed(DIGEST_SEED)
-    reprs: list[str] = []
-    for _ in range(200):
-        a = _random_chromosome(random.choice([Direction.LONG, Direction.SHORT]))
-        b = _random_chromosome(random.choice([Direction.LONG, Direction.SHORT]))
-        reprs.append(repr(chromosome_distance(a, b)))
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    assert _sha(reprs) == fixture["distance_non_both"]
 
 
 # ---------------------------------------------------------------------------

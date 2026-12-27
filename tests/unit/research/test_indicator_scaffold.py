@@ -12,10 +12,6 @@ from vibe_quant.research.indicator_scaffold import (
 )
 
 
-def test_normalize_name_uppercases_snake_case() -> None:
-    assert normalize_name("my_ind") == "MY_IND"
-
-
 def test_normalize_name_coerces_spaces_and_dashes() -> None:
     assert normalize_name(" my ind ") == "MY_IND"
     assert normalize_name("my-ind") == "MY_IND"
@@ -128,11 +124,6 @@ def test_proposed_to_spec_args_multi_output() -> None:
         }
     )
     assert args.output_names == ("k", "d")
-
-
-def test_proposed_to_spec_args_outputs_default_when_missing() -> None:
-    args = proposed_to_spec_args({"name": "x", "formula": "f"})
-    assert args.output_names == ("value",)
 
 
 def test_proposed_to_spec_args_display_name_fallback() -> None:

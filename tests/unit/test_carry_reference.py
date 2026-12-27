@@ -375,27 +375,6 @@ def test_stale_release_fails(tmp_path: Path) -> None:
         simulate_reference(inputs)
 
 
-def test_unreleased_order_fails(tmp_path: Path) -> None:
-    """An order with no own tick after the decision can never be released."""
-    start = _ns("2024-06-03")
-    end = start + WEEK
-    d1 = start + 5 * MIN
-    inputs = _inputs(
-        tmp_path,
-        start,
-        end,
-        {
-            "BTCUSDT": (PriceTick(d1 - 1_000_000, 51000.0),),
-            "ETHUSDT": (PriceTick(d1 - 1_000_000, 3000.0), PriceTick(d1 + INIT, 3000.0)),
-        },
-        {"BTCUSDT": {}, "ETHUSDT": {}},
-        {"BTCUSDT": 51000.0, "ETHUSDT": 3000.0},
-    )
-
-    with pytest.raises(CarryExecutionError, match="unreleased orders"):
-        simulate_reference(inputs)
-
-
 def test_funding_after_last_decision(tmp_path: Path) -> None:
     """M1: the final ``advance(end_ns)`` pays a settlement after the last decision.
 

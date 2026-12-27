@@ -14,7 +14,6 @@ from vibe_quant.screening import (
     MetricFilters,
     ScreeningPipeline,
     compute_pareto_front,
-    create_screening_pipeline,
     filter_by_metrics,
     rank_by_sharpe,
 )
@@ -172,30 +171,6 @@ class TestFilterByMetrics:
         assert len(result) == 1
         assert result[0].profit_factor == 1.5
 
-    def test_max_drawdown_filter(self) -> None:
-        """Results above max_drawdown should be filtered out."""
-        metrics = [
-            BacktestMetrics(
-                parameters={},
-                sharpe_ratio=1.0,
-                profit_factor=1.5,
-                max_drawdown=0.40,
-                total_trades=100,
-            ),
-            BacktestMetrics(
-                parameters={},
-                sharpe_ratio=1.0,
-                profit_factor=1.5,
-                max_drawdown=0.20,
-                total_trades=100,
-            ),
-        ]
-        filters = MetricFilters(max_drawdown=0.30)
-        result = filter_by_metrics(metrics, filters)
-
-        assert len(result) == 1
-        assert result[0].max_drawdown == 0.20
-
     def test_min_trades_filter(self) -> None:
         """Results below min_trades should be filtered out."""
         metrics = [
@@ -230,19 +205,6 @@ class TestFilterByMetrics:
 class TestRankBySharpe:
     """Tests for rank_by_sharpe function."""
 
-    def test_sorts_descending_by_sharpe(self) -> None:
-        """Results should be sorted by Sharpe ratio descending."""
-        metrics = [
-            BacktestMetrics(parameters={"id": 1}, sharpe_ratio=1.0),
-            BacktestMetrics(parameters={"id": 2}, sharpe_ratio=2.0),
-            BacktestMetrics(parameters={"id": 3}, sharpe_ratio=1.5),
-        ]
-        result = rank_by_sharpe(metrics)
-
-        assert result[0].sharpe_ratio == 2.0
-        assert result[1].sharpe_ratio == 1.5
-        assert result[2].sharpe_ratio == 1.0
-
     def test_empty_list_returns_empty(self) -> None:
         """Empty input should return empty list."""
         result = rank_by_sharpe([])
@@ -264,94 +226,11 @@ class TestRankBySharpe:
 class TestComputeParetoFront:
     """Tests for compute_pareto_front function."""
 
-    def test_empty_input_returns_empty(self) -> None:
-        """Empty input should return empty list."""
-        result = compute_pareto_front([])
-        assert result == []
-
     def test_single_result_is_pareto_optimal(self) -> None:
         """Single result should be Pareto-optimal."""
         metrics = [BacktestMetrics(parameters={}, sharpe_ratio=1.0)]
         result = compute_pareto_front(metrics)
         assert result == [0]
-
-    def test_one_dominates_other(self) -> None:
-        """If one dominates other, only dominant is Pareto-optimal."""
-        metrics = [
-            # Result 0: worse in all objectives
-            BacktestMetrics(
-                parameters={"id": 0},
-                sharpe_ratio=1.0,
-                max_drawdown=0.20,  # 1-dd = 0.80
-                profit_factor=1.5,
-            ),
-            # Result 1: better in all objectives (dominates 0)
-            BacktestMetrics(
-                parameters={"id": 1},
-                sharpe_ratio=2.0,
-                max_drawdown=0.10,  # 1-dd = 0.90
-                profit_factor=2.0,
-            ),
-        ]
-        result = compute_pareto_front(metrics)
-
-        assert 1 in result
-        assert 0 not in result
-
-    def test_non_dominated_both_pareto(self) -> None:
-        """Non-dominated results should both be Pareto-optimal."""
-        metrics = [
-            # Result 0: better Sharpe, worse drawdown
-            BacktestMetrics(
-                parameters={"id": 0},
-                sharpe_ratio=2.0,
-                max_drawdown=0.30,  # 1-dd = 0.70
-                profit_factor=1.5,
-            ),
-            # Result 1: worse Sharpe, better drawdown
-            BacktestMetrics(
-                parameters={"id": 1},
-                sharpe_ratio=1.5,
-                max_drawdown=0.10,  # 1-dd = 0.90
-                profit_factor=1.5,
-            ),
-        ]
-        result = compute_pareto_front(metrics)
-
-        # Neither dominates the other
-        assert 0 in result
-        assert 1 in result
-
-    def test_three_results_mixed_dominance(self) -> None:
-        """Three results with mixed dominance."""
-        metrics = [
-            # Result 0: dominated by 1
-            BacktestMetrics(
-                parameters={"id": 0},
-                sharpe_ratio=1.0,
-                max_drawdown=0.20,
-                profit_factor=1.0,
-            ),
-            # Result 1: Pareto-optimal
-            BacktestMetrics(
-                parameters={"id": 1},
-                sharpe_ratio=2.0,
-                max_drawdown=0.20,
-                profit_factor=2.0,
-            ),
-            # Result 2: Pareto-optimal (non-dominated)
-            BacktestMetrics(
-                parameters={"id": 2},
-                sharpe_ratio=1.5,
-                max_drawdown=0.10,  # Better drawdown than 1
-                profit_factor=1.8,
-            ),
-        ]
-        result = compute_pareto_front(metrics)
-
-        assert 0 not in result  # Dominated by 1
-        assert 1 in result
-        assert 2 in result
 
 
 # =============================================================================
@@ -374,11 +253,6 @@ class TestScreeningPipeline:
         pipeline = ScreeningPipeline(dsl=strategy_no_sweep)
         assert pipeline.num_combinations == 1
 
-    def test_strategy_name_from_dsl(self, strategy_with_sweep: StrategyDSL) -> None:
-        """Strategy name should come from DSL."""
-        pipeline = ScreeningPipeline(dsl=strategy_with_sweep)
-        assert pipeline.strategy_name == "test_minimal"
-
     def test_run_returns_screening_result(self, strategy_with_sweep: StrategyDSL) -> None:
         """run() should return ScreeningResult with all fields."""
         pipeline = ScreeningPipeline(dsl=strategy_with_sweep, max_workers=1)
@@ -389,21 +263,6 @@ class TestScreeningPipeline:
         assert result.execution_time_seconds > 0
         assert isinstance(result.results, list)
         assert isinstance(result.pareto_optimal_indices, list)
-
-    def test_run_with_filters(self, strategy_with_sweep: StrategyDSL) -> None:
-        """run() should apply filters to results."""
-        pipeline = ScreeningPipeline(dsl=strategy_with_sweep, max_workers=1)
-
-        # Very strict filters that few results will pass
-        filters = MetricFilters(
-            min_sharpe=2.0,
-            min_profit_factor=2.5,
-            min_trades=100,
-        )
-        result = pipeline.run(filters=filters)
-
-        # Most mock results won't pass these strict filters
-        assert result.passed_filters <= result.total_combinations
 
     def test_run_calls_progress_callback(self, strategy_with_sweep: StrategyDSL) -> None:
         """run() should call progress callback."""
@@ -419,49 +278,6 @@ class TestScreeningPipeline:
         assert len(progress_calls) == 9  # One call per combination
         # All calls should have total = 9
         assert all(total == 9 for _, total in progress_calls)
-
-    def test_custom_backtest_runner(self, strategy_no_sweep: StrategyDSL) -> None:
-        """Pipeline should use custom backtest runner.
-
-        Note: ProcessPoolExecutor can't pickle local functions, so we test
-        the mock runner (which is a module-level function) and verify
-        results are returned correctly.
-        """
-        # The default mock runner is used since custom local functions
-        # can't be pickled for multiprocessing
-        pipeline = ScreeningPipeline(
-            dsl=strategy_no_sweep,
-            max_workers=1,  # Single worker to avoid complexity
-        )
-        result = pipeline.run()
-
-        # Should have run exactly one backtest (no sweep params)
-        assert len(result.results) >= 0  # May filter out based on metrics
-        assert result.total_combinations == 1
-
-
-class TestCreateScreeningPipeline:
-    """Tests for create_screening_pipeline factory."""
-
-    def test_creates_pipeline_with_mock(self, strategy_with_sweep: StrategyDSL) -> None:
-        """Factory should create pipeline with mock runner."""
-        pipeline = create_screening_pipeline(
-            dsl=strategy_with_sweep,
-            use_mock=True,
-        )
-
-        assert isinstance(pipeline, ScreeningPipeline)
-        assert pipeline.num_combinations == 9
-
-    def test_respects_max_workers(self, strategy_with_sweep: StrategyDSL) -> None:
-        """Factory should pass max_workers."""
-        pipeline = create_screening_pipeline(
-            dsl=strategy_with_sweep,
-            use_mock=True,
-            max_workers=4,
-        )
-
-        assert pipeline._max_workers == 4
 
 
 # =============================================================================

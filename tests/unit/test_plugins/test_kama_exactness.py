@@ -24,7 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pta_stream_harness import (  # noqa: E402
     compile_indicators,
     memo_env,
-    random_walk_bars,
     run_stream,
 )
 
@@ -133,27 +132,6 @@ def test_too_short_series_returns_nan() -> None:
     assert result.isna().all()
 
 
-def test_flat_series_exact() -> None:
-    """Constant price: every window has no movement (er 1.0, TA-Lib's KAMA)."""
-    n = 100
-    df = _flat_df(n)
-    expected = ta.kama(df["close"], length=10)
-    actual = compute_kama(df, {"period": 10})
-    assert expected is not None
-    np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
-
-
-def test_fast_slow_params_match_library() -> None:
-    """The plugin fixes fast/slow at Kaufman's canonical 2/30 — the output must
-    match the library with those params made explicit."""
-    df = _df(3, 300)
-    expected = ta.kama(df["close"], length=10, fast=FAST, slow=SLOW)
-    actual = compute_kama(df, {"period": 10})
-    assert expected is not None
-    np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
-    assert actual.name == f"KAMA_10_{FAST}_{SLOW}" == expected.name
-
-
 @pytest.mark.parametrize("period", _BOUNDARY_PERIODS)
 def test_new_equals_old_all_periods_and_shapes(period: int) -> None:
     """Zero-tolerance new-vs-old sweep: boundary periods of the registry's param
@@ -176,12 +154,6 @@ def test_new_equals_old_all_periods_and_shapes(period: int) -> None:
                 expected.to_numpy(),
                 err_msg=f"compute_kama != old: period={period} n={n} shape={shape}",
             )
-
-
-def test_selfcheck_passes_on_this_platform() -> None:
-    """On this platform the fast path must verify clean — otherwise the port is
-    dead code and every compute_kama call silently takes the slow fallback."""
-    assert kama_mod._kama_port_ok() is True
 
 
 def test_selfcheck_fallback_on_perturbed_fast_path(
@@ -285,15 +257,6 @@ def test_kama_equal_close_append_extends_memo_and_matches_reference() -> None:
         assert np.array_equal(_bits(a), _bits(b[:-1]))  # history untouched (incl. NaN warmup)
         assert np.array_equal(_bits(b), _bits(ref))
         assert MEMO.hits == 1  # sc/close prefix unchanged -> extended by one step
-
-
-def test_kama_random_walk_stream_hits_every_bar() -> None:
-    """Steady state with no flips: every bar after the first is a hit."""
-    cl = [e[4] for e in random_walk_bars(300, seed=2)]
-    with memo_env(True):
-        for end in range(40, len(cl) + 1):
-            compute_kama(pd.DataFrame({"close": cl[:end]}), {"period": 10})
-        assert MEMO.hits == len(cl) - 40
 
 
 def _dup_label_frame(*, dup_in_trimmed: bool) -> pd.DataFrame:

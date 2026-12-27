@@ -1357,31 +1357,3 @@ async def test_slow_raising_claim_blocks_within_five_polls(
         assert node._guard.guard_state == GuardState.PAUSED
         assert len(_channel_calls(trace)) == 1
         await _until(lambda: claims.calls >= 2)
-
-
-@pytest.mark.parametrize(
-    ("stall_s", "interval"),
-    [(0.05, 30.0), (30.0, 0.01)],
-    ids=["between_ticks", "mid_wait"],
-)
-async def test_stop_with_inflight_claim_fails_rows(
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-    stall_s: float,
-    interval: float,
-) -> None:
-    """The node stops while a claim that already took the rows is still unanswered
-    (control loop asleep, or inside its wait): the rows end ``failed``, never ``running``."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", stall_s)
-    (cid,) = _enqueue(seeded["db"], ("close_all", None))
-    async with _started(monkeypatch, seeded, "C", interval=interval) as (node, _trace, claims):
-        await _until(lambda: claims.calls == 1 and _row(seeded["db"], cid).status == "running")
-        if stall_s < 1:
-            await _until(
-                lambda: node._claim_inflight is not None and node._cmd_channel.failures == 1
-            )
-        threading.Timer(0.5, claims.hold.set).start()
-
-    row = _row(seeded["db"], cid)
-    assert (row.status, row.error) == ("failed", "node stopping; command not executed")

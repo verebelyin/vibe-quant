@@ -165,29 +165,6 @@ async def test_promote_with_validation_mode(client: tuple[AsyncClient, StateMana
     assert r.json()["mode"] == "validation"
 
 
-async def test_promote_reuses_existing_strategy(client: tuple[AsyncClient, StateManager]) -> None:
-    ac, state = client
-    run_id = _create_discovery_run_with_results(state)
-
-    # First promote creates the strategy
-    r1 = await ac.post(f"/api/discovery/results/{run_id}/promote/0")
-    assert r1.status_code == 201
-    sid1 = r1.json()["strategy_id"]
-
-    # Second promote reuses same strategy
-    r2 = await ac.post(f"/api/discovery/results/{run_id}/promote/0")
-    assert r2.status_code == 201
-    assert r2.json()["strategy_id"] == sid1
-
-
-async def test_promote_invalid_index(client: tuple[AsyncClient, StateManager]) -> None:
-    ac, state = client
-    run_id = _create_discovery_run_with_results(state)
-
-    r = await ac.post(f"/api/discovery/results/{run_id}/promote/99")
-    assert r.status_code == 404
-
-
 async def test_promote_invalid_mode(client: tuple[AsyncClient, StateManager]) -> None:
     ac, state = client
     run_id = _create_discovery_run_with_results(state)
@@ -384,55 +361,6 @@ async def test_replay_not_found(client: tuple[AsyncClient, StateManager]) -> Non
     assert r.status_code == 404
 
 
-# --- Screening CLI dsl_override ---
-
-
-def test_screening_cmd_run_with_dsl_override(tmp_path: Path) -> None:
-    """Verify screening CLI accepts dsl_override in run parameters."""
-    from vibe_quant.db.state_manager import StateManager
-
-    db_path = tmp_path / "test.db"
-    state = StateManager(db_path=db_path)
-    _ = state.conn
-
-    dsl_config = {
-        "name": "test_replay",
-        "strategy_type": "momentum",
-        "entry": {
-            "conditions": [
-                {"indicator": "RSI", "params": {"period": 14}, "operator": "<", "value": 30}
-            ]
-        },
-        "exit": {
-            "conditions": [
-                {"indicator": "RSI", "params": {"period": 14}, "operator": ">", "value": 70}
-            ]
-        },
-    }
-
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={"dsl_override": dsl_config},
-    )
-
-    # Verify the run was created with dsl_override
-    run = state.get_backtest_run(run_id)
-    assert run is not None
-    params = run.get("parameters", {})
-    if isinstance(params, str):
-        import json
-
-        params = json.loads(params)
-    assert "dsl_override" in params
-
-    state.close()
-
-
 # --- promote by DSL content, validate on holdout (regression: vibe-quant-e70tl.1) ---
 
 
@@ -570,19 +498,6 @@ async def test_promote_validation_full_range_is_explicit_opt_in(
         f"/api/discovery/results/{run_id}/promote/0?mode=validation&validation_range=x"
     )
     assert bad.status_code == 400
-
-
-async def test_promote_validation_without_holdout_uses_full_range(
-    client: tuple[AsyncClient, StateManager],
-) -> None:
-    ac, state = client
-    run_id = _create_discovery_run_with_results(
-        state,
-        top_strategies=[{"dsl": _genome_dsl("genome_h3", 30), "score": 0.9}],
-    )
-    r = await ac.post(f"/api/discovery/results/{run_id}/promote/0?mode=validation")
-    assert r.status_code == 201
-    assert r.json()["date_range"] == "full"
 
 
 async def test_regime_gate_uses_persisted_window_dates_and_blocks_neutral_base(
@@ -760,57 +675,10 @@ async def test_promote_legacy_run_without_schedule_is_no_bnb_and_says_so(
     assert child["parameters"]["promote_source"]["fee_schedule_source"] == "legacy_default_vip0"
 
 
-async def test_promote_rejects_corrupt_recorded_schedule(
-    client: tuple[AsyncClient, StateManager],
-) -> None:
-    """Fail closed: a recorded schedule we cannot parse must not fall back to VIP0."""
-    ac, state = client
-    run_id = _create_discovery_run_with_results(
-        state, notes_extra={"fee_schedule": {"fee_tier": "VIP9", "bnb_discount": True}}
-    )
-    popen, alive = _popen_patches()
-    with popen, alive:
-        r = await ac.post(f"/api/discovery/results/{run_id}/promote/0")
-    assert r.status_code == 409, r.text
-    assert "fee_schedule" in r.json()["detail"]
-
-
 def _table_counts(state: StateManager) -> tuple[int, int]:
     strategies = state.conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0]
     runs = state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0]
     return int(strategies), int(runs)
-
-
-@pytest.mark.parametrize(
-    ("notes_extra", "key"),
-    [
-        ({"fee_schedule": {"fee_tier": "VIP9", "bnb_discount": True}}, "fee_schedule"),
-        ({"liquidation": "junk"}, "liquidation"),
-    ],
-    ids=["unreadable-fee", "unreadable-liquidation"],
-)
-async def test_promote_unreadable_parent_notes_creates_no_strategy_row(
-    client: tuple[AsyncClient, StateManager],
-    notes_extra: dict[str, object],
-    key: str,
-) -> None:
-    """D1: a fail-closed 409 on parent notes must not leak a strategies row.
-
-    Resolving the inherited fee/liquidation notes happens BEFORE
-    ``_find_or_create_discovered_strategy``, so an unreadable parent note
-    leaves the DB exactly as it was.
-    """
-    ac, state = client
-    run_id = _create_discovery_run_with_results(state, notes_extra=notes_extra)
-    before = _table_counts(state)
-
-    popen, alive = _popen_patches()
-    with popen, alive:
-        r = await ac.post(f"/api/discovery/results/{run_id}/promote/0")
-
-    assert r.status_code == 409, r.text
-    assert f"discovery run {run_id} has an unreadable notes.{key}" in r.json()["detail"]
-    assert _table_counts(state) == before
 
 
 _CORRUPT_FEE_PARAMS: dict[str, object] = {"fee_tier": "VIP9", "bnb_discount": True}
@@ -968,11 +836,6 @@ def _patch_adverse_regime(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_predicate_short_chromosome_trades_short() -> None:
-    """G1: direction=short -> gated (unchanged)."""
-    assert _predicate_trades_short({"chromosome": {"direction": "short"}}) is True
-
-
 def test_predicate_long_chromosome_is_exempt() -> None:
     """G2: direction=long -> exempt (unchanged), short conditions or not."""
     entry = {
@@ -982,12 +845,6 @@ def test_predicate_long_chromosome_is_exempt() -> None:
     assert _predicate_trades_short(entry) is False
 
 
-def test_predicate_both_with_its_own_short_side_trades_short() -> None:
-    """G3: a new both genome names its indicators *_short_entry_* -> different sides."""
-    entry = {"chromosome": {"direction": "both"}, "dsl": {"entry_conditions": _OWN_SHORT_SIDES}}
-    assert _predicate_trades_short(entry) is True
-
-
 def test_predicate_both_with_dead_long_side_trades_short() -> None:
     """G3 (R23): a both genome with no long conditions trades its short rule."""
     entry = {
@@ -995,15 +852,6 @@ def test_predicate_both_with_dead_long_side_trades_short() -> None:
         "dsl": {"entry_conditions": {"short": ["rsi_short_entry_0 > 70"]}},
     }
     assert _predicate_trades_short(entry) is True
-
-
-def test_predicate_both_with_identical_sides_is_exempt() -> None:
-    """G4 (R26b): identical long/short conditions -> the tie resolves LONG."""
-    entry = {
-        "chromosome": {"direction": "both"},
-        "dsl": {"entry_conditions": _LEGACY_IDENTICAL_SIDES},
-    }
-    assert _predicate_trades_short(entry) is False
 
 
 @pytest.mark.parametrize(

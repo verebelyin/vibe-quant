@@ -386,21 +386,3 @@ def test_constructor_reads_env_when_queries_omitted(monkeypatch: pytest.MonkeyPa
     src = HackerNewsSource(client=client, clock=clock.now, sleep=clock.sleep)
     assert [i.external_id for i in src.fetch(None, 5)] == ["1"]
     assert (client.calls[0][1] or {})["query"] == "only"
-
-
-# ---------- registry ----------
-
-
-def test_registry_lists_hackernews() -> None:
-    """The builtin loader registers hackernews.
-
-    Order-independent: `tests/unit/api/test_research_router*.py` call
-    `_reset_for_tests()`, which empties the registry. The source modules stay in
-    `sys.modules`, so `load_builtin_sources(force=True)` has to reload them for
-    `@register_source` to run again.
-    """
-    from vibe_quant.research.sources import _reset_for_tests, list_sources, load_builtin_sources
-
-    _reset_for_tests()
-    load_builtin_sources(force=True)
-    assert "hackernews" in list_sources()

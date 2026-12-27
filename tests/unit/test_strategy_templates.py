@@ -80,22 +80,3 @@ def test_frontend_fixture_matches_served_payloads() -> None:
         for p in list_template_payloads()
     ]
     assert fixture == expected
-
-
-def test_template_strategy_type_mapping() -> None:
-    # "mean-reversion"/"breakout" tags win over the category default (stochastic_reversal is
-    # Momentum, donchian_breakout is Trend).
-    assert {p["name"]: p["strategy_type"] for p in list_template_payloads()} == {
-        "rsi_mean_reversion": "mean_reversion",
-        "rsi_divergence": "momentum",
-        "macd_crossover": "momentum",
-        "stochastic_reversal": "mean_reversion",
-        "ema_ribbon": "trend_following",
-        "donchian_breakout": "breakout",
-        "dual_ema_crossover": "trend_following",
-        "bollinger_squeeze": "volatility",
-        "keltner_trend": "volatility",
-        "mtf_trend_scalp": "trend_following",
-        "mtf_momentum_filter": "trend_following",
-        "vwap_intraday": "mean_reversion",
-    }

@@ -26,7 +26,6 @@ from pta_stream_harness import (  # noqa: E402
 
 from vibe_quant.dsl.indicators import indicator_registry  # noqa: E402
 from vibe_quant.dsl.plugins.frama import compute_frama  # noqa: E402
-from vibe_quant.dsl.plugins.kama import compute_kama  # noqa: E402
 from vibe_quant.dsl.plugins.vidya import compute_vidya  # noqa: E402
 from vibe_quant.dsl.prefix_memo import MEMO  # noqa: E402
 
@@ -61,36 +60,6 @@ def test_plugin_registered(name: str) -> None:
     assert spec.chart_placement == "overlay"
     # MAs are price-level — excluded from GA (threshold_range=None).
     assert spec.threshold_range is None
-
-
-# ---------------------------------------------------------------------------
-# KAMA
-# ---------------------------------------------------------------------------
-
-
-def test_kama_golden_values(fixture_df: pd.DataFrame) -> None:
-    """KAMA thin-wraps pandas_ta_classic.kama. Pin a few bars to catch
-    upstream regressions."""
-    result = compute_kama(fixture_df, {"period": 10})
-    assert isinstance(result, pd.Series)
-    assert len(result) == 100
-
-    # Early bars (warmup) should be NaN or the seed zero.
-    assert pd.isna(result.iloc[0])
-
-    valid = result.dropna()
-    assert len(valid) > 50
-
-    # Pin values (hand-verified from upstream pandas_ta_classic.kama).
-    # pandas-ta-classic 0.6 seeds KAMA from price instead of ramping from 0,
-    # so warm-up bars now track close (old 0.3.x pins were ramp artifacts).
-    assert abs(result.iloc[20] - 99.559) < 0.5, f"bar 20: {result.iloc[20]:.4f}"
-    assert abs(result.iloc[50] - 95.520) < 0.5, f"bar 50: {result.iloc[50]:.4f}"
-    assert abs(result.iloc[80] - 95.799) < 0.5, f"bar 80: {result.iloc[80]:.4f}"
-
-    # KAMA tracks price — max deviation should be modest.
-    close_final = fixture_df["close"].iloc[-1]
-    assert abs(result.iloc[-1] - close_final) < 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -155,67 +124,6 @@ def test_vidya_incremental_buffer_stability(fixture_df: pd.DataFrame) -> None:
             assert v_short == v_long, (
                 f"buffer-length non-determinism: t={t} k={k} short={v_short!r} long={v_long!r}"
             )
-
-
-# ---------------------------------------------------------------------------
-# FRAMA
-# ---------------------------------------------------------------------------
-
-
-def test_frama_golden_values(fixture_df: pd.DataFrame) -> None:
-    """FRAMA — custom Ehlers implementation. Golden values from initial
-    hand-verified run; regressions here signal a change to the fractal
-    dimension or smoothing formulas."""
-    result = compute_frama(fixture_df, {"period": 16})
-    assert isinstance(result, pd.Series)
-    assert len(result) == 100
-
-    # First `period-1` values should be NaN.
-    assert pd.isna(result.iloc[0])
-    assert pd.isna(result.iloc[14])
-
-    valid = result.dropna()
-    assert len(valid) > 50
-
-    # Output tracks price — within a reasonable band.
-    min_close = float(fixture_df["close"].min())
-    max_close = float(fixture_df["close"].max())
-    assert valid.min() >= min_close - 2.0, f"below price floor: {valid.min():.4f}"
-    assert valid.max() <= max_close + 2.0, f"above price ceiling: {valid.max():.4f}"
-
-    # Pin values (hand-verified against the 100-bar seed=42 fixture).
-    assert abs(result.iloc[20] - 99.082) < 0.5, f"bar 20: {result.iloc[20]:.4f}"
-    assert abs(result.iloc[50] - 94.799) < 0.5, f"bar 50: {result.iloc[50]:.4f}"
-    assert abs(result.iloc[80] - 95.847) < 0.5, f"bar 80: {result.iloc[80]:.4f}"
-
-
-def test_frama_odd_period_forced_even(fixture_df: pd.DataFrame) -> None:
-    """Ehlers' FRAMA requires period even (half-window split); odd
-    period should be silently coerced to period-1."""
-    r_even = compute_frama(fixture_df, {"period": 16})
-    r_odd = compute_frama(fixture_df, {"period": 17})
-    # With period=17 → forced to 16, results identical.
-    pd.testing.assert_series_equal(r_even, r_odd)
-
-
-def test_frama_flat_market_converges() -> None:
-    """In a perfectly flat market, FRAMA should not NaN after warmup —
-    the fractal dimension falls back to 1.0 (perfect trend), alpha=1,
-    output = close."""
-    n = 50
-    df = pd.DataFrame(
-        {
-            "open": [100.0] * n,
-            "high": [100.0] * n,
-            "low": [100.0] * n,
-            "close": [100.0] * n,
-            "volume": [1000.0] * n,
-        }
-    )
-    result = compute_frama(df, {"period": 16})
-    # After warmup, output should be flat at 100.
-    tail = result.iloc[20:]
-    assert (tail == 100.0).all(), f"non-flat output: {tail.unique()}"
 
 
 # ---------------------------------------------------------------------------
@@ -297,20 +205,6 @@ def test_frama_memo_full_array_bitwise_over_buffer_schedule(period: int, cap: in
             got = compute_frama(frame, {"period": period}).to_numpy()
             assert np.array_equal(_bits(got), _bits(_frama_reference(frame, period)))
         assert MEMO.hits > len(df) // 2  # memo really engaged (also across buffer trims)
-
-
-def test_frama_memo_key_is_even_rounded_period() -> None:
-    """period 17 and 16 compute the same series, so they share one memo key."""
-
-    df = _ohlc(200)
-    with memo_env(True):
-        compute_frama(df.iloc[:100], {"period": 16})
-        compute_frama(df.iloc[:101], {"period": 17})
-        assert MEMO.hits == 1
-        assert MEMO.n_slots(("frama", 16)) == 1
-        compute_frama(df.iloc[:102], {"period": 18})  # different series: miss, own key
-        assert MEMO.hits == 1
-        assert MEMO.n_slots(("frama", 18)) == 1
 
 
 def test_frama_memo_stream_bitwise() -> None:

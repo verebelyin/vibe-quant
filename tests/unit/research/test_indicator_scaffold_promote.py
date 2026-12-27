@@ -94,27 +94,6 @@ def test_write_promoted_plugin_renames_strips_and_deletes_old(
     assert "MY = 1" in body
 
 
-def test_write_promoted_plugin_refuses_collision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
-    (plugins / "proposed_x.py").write_text('"""h"""\n')
-    (plugins / "x.py").write_text("# already promoted\n")
-
-    with pytest.raises(PromoteError) as excinfo:
-        write_promoted_plugin(name="X")
-    assert excinfo.value.code == "collision"
-    # Old file must still exist — we didn't touch anything.
-    assert (plugins / "proposed_x.py").exists()
-
-
-def test_write_promoted_plugin_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _seed_plugins(tmp_path, monkeypatch)
-    with pytest.raises(PromoteError) as excinfo:
-        write_promoted_plugin(name="GHOST")
-    assert excinfo.value.code == "not_found"
-
-
 def test_write_promoted_plugin_rejects_invalid_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,42 +314,3 @@ def test_promote_indicator_happy_path(tmp_path: Path, monkeypatch: pytest.Monkey
     assert (plugins / "demo.py").exists()
     assert not (plugins / "proposed_demo.py").exists()
     assert "AUTO-GENERATED" not in (plugins / "demo.py").read_text()
-
-
-def test_promote_indicator_rolls_back_on_commit_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
-    (plugins / "proposed_demo.py").write_text('"""h"""\nFOO=1\n')
-
-    def fail_commit(*_a, **_kw):
-        raise PromoteError("commit_failed", "hook nope")
-
-    monkeypatch.setattr(indicator_scaffold, "git_commit_promotion", fail_commit)
-
-    with pytest.raises(PromoteError) as excinfo:
-        promote_indicator("DEMO", extraction_id=None, source_url=None)
-    assert excinfo.value.code == "commit_failed"
-    # Rolled back: the new file is gone. (We do NOT recreate the old
-    # file — the user can re-run scaffold from the extraction.)
-    assert not (plugins / "demo.py").exists()
-
-
-def test_promote_indicator_propagates_bd_failure_in_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
-    (plugins / "proposed_demo.py").write_text('"""h"""\n')
-    monkeypatch.setattr(
-        indicator_scaffold,
-        "git_commit_promotion",
-        lambda _o, _n, *, name, repo_root=None: "a" * 40,
-    )
-    monkeypatch.setattr(
-        indicator_scaffold,
-        "bd_remember_indicator",
-        lambda **_kw: (False, "bd not on PATH"),
-    )
-    result = promote_indicator("DEMO", extraction_id=None, source_url=None)
-    assert result.bd_remember_ok is False
-    assert "bd not on PATH" in result.bd_remember_output

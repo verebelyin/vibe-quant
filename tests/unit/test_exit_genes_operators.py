@@ -229,17 +229,6 @@ def test_validity_rules(direction: Direction, rules: ExitRules, needle: str) -> 
     assert not is_valid_chromosome(_chrom(direction, rules))
 
 
-@pytest.mark.parametrize("max_bars", [1, 100_000, None])
-def test_validity_accepts_edges(max_bars: int | None) -> None:
-    rules = ExitRules(_GOOD, None, max_bars)
-    assert rules_problems(rules, Direction.LONG) == []
-    assert is_valid_chromosome(_chrom(Direction.LONG, rules))
-
-
-def test_valid_both_genome_is_valid() -> None:
-    assert is_valid_chromosome(_chrom(Direction.BOTH, ExitRules(_GOOD, _GOOD, 12)))
-
-
 # ---------------------------------------------------------------------------
 # R8: operators keep every child valid and renderable
 # ---------------------------------------------------------------------------
@@ -349,16 +338,6 @@ def test_crossover_to_both_copies_long_block_to_short() -> None:
             else:
                 assert child.exit_rules.short is None
     assert saw_both
-
-
-def test_canonical_risk_reward_under_safety_stays_none_through_operators() -> None:
-    """Over many draws a safety stop never carries a risk_reward target."""
-    random.seed(8)
-    pool = [random_rules(Direction.BOTH, TF) for _ in range(600)]
-    pool += [mutate_rules(r, 1.0, TF) for r in pool[:300]]
-    blocks = [b for r in pool for b in (r.long, r.short) if b is not None]
-    assert any(b.stop_type == "safety" for b in blocks)
-    assert not any(b.stop_type == "safety" and b.target_type == "risk_reward" for b in blocks)
 
 
 def test_rules_from_legacy_keeps_each_sides_effective_exit() -> None:

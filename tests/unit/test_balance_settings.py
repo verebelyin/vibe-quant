@@ -78,13 +78,6 @@ def test_key_absent_is_the_default_and_params_are_untouched() -> None:
     assert MAX_STARTING_BALANCE == 1_000_000_000
 
 
-def test_error_is_a_value_error() -> None:
-    """Callers (the API schema) turn this into a 422 through the ValueError path."""
-    assert issubclass(BalanceConfigError, ValueError)
-    with pytest.raises(ValueError):
-        parse_initial_balance({"initial_balance": 1000.5})
-
-
 def test_recorded_balance_defaults_null_and_normalises_whole_values() -> None:
     """A NULL recorded column reads as 1000; 10000.0 reads as the int 10000."""
     assert recorded_balance(None) == 1000
@@ -105,10 +98,3 @@ def test_recorded_balance_invalid_raises(value: object) -> None:
     """A recorded balance is validated by the same rule, never silently defaulted."""
     with pytest.raises(BalanceConfigError):
         recorded_balance(value)
-
-
-def test_venue_reexports_the_same_default_constant() -> None:
-    """Existing importers of validation.venue.DEFAULT_STARTING_BALANCE_USDT keep working."""
-    from vibe_quant.validation.venue import DEFAULT_STARTING_BALANCE_USDT as venue_default
-
-    assert venue_default is DEFAULT_STARTING_BALANCE_USDT

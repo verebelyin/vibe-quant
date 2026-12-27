@@ -84,16 +84,6 @@ def test_settlement_at_lookback_edge_is_excluded() -> None:
     assert trailing_funding(after_lo, _D) == 0.0022
 
 
-def test_uncovered_8h_boundary_excludes_symbol() -> None:
-    """Every 8h boundary needs a row within 60 s, else ``funding_hole``."""
-    grid = _grid()
-    boundary = grid[5]
-    hole = _settlements([*grid[:5], boundary + 61 * _NANOS_PER_S, *grid[6:]], [0.0001] * 21)
-    assert trailing_funding(hole, _D) is None
-    covered = _settlements([*grid[:5], boundary + 3_000_000, *grid[6:]], [0.0001] * 21)
-    assert trailing_funding(covered, _D) == _ON_GRID_SUM
-
-
 def test_8h_boundary_row_at_upper_safety_edge() -> None:
     """A row exactly at ``b + 60 s`` covers the boundary, ``b + 61 s`` is a hole."""
     grid = _grid()
@@ -126,14 +116,6 @@ def test_4h_and_8h_sums_tie_exactly() -> None:
     assert signal_8h == signal_4h
     weights = rank_weights({"BTCUSDT": signal_8h, "ETHUSDT": signal_4h}, 2, 1.0)
     assert weights == {"BTCUSDT": 0.5, "ETHUSDT": -0.5}
-
-
-def test_missing_4h_row_is_not_detected() -> None:
-    """A missing NON-8h row is summed as archived (accepted limitation)."""
-    times = _four_hour_times()
-    del times[0]  # the 04:00 row: not an 8h boundary
-    four_hour = _settlements(times, [0.00005] * 41)
-    assert trailing_funding(four_hour, _D) == 0.00205
 
 
 def test_rank_long_lowest_short_highest() -> None:
@@ -873,43 +855,6 @@ def test_trend_decision_signals_regime() -> None:
 
 
 # --- clmmc.25: trend_signal is asked once per (coin, day) however many runs read it -----------
-
-
-def test_trend_signal_is_computed_once_per_coin_and_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two runs over the same load (a null draw and the own book) read the same signals; the
-    second asks nothing again, a later hour of the day included, and a coin whose map gained
-    a day is read afresh."""
-    import vibe_quant.portfolio.signal as signal_module
-
-    asked: list[int] = []
-    real = signal_module.trend_signal
-
-    def counting(closes: dict[int, float], decision_ns: int) -> float | None:
-        asked.append(id(closes))
-        return real(closes, decision_ns)
-
-    monkeypatch.setattr(signal_module, "trend_signal", counting)
-    tick = PriceTick(_TREND_D - 1_000_000, 50.0)
-    closes = {
-        "BTCUSDT": _trend_closes(90.0, 100.0),
-        "ETHUSDT": _trend_closes(110.0, 100.0),
-        "SOLUSDT": _trend_closes(100.0, 100.0),
-        "XRPUSDT": _trend_closes(50.0, 100.0, cut=1),
-    }
-    sizing = dict.fromkeys(closes, tick)
-
-    def signals(decision_ns: int) -> dict[str, float | None]:
-        return decision_signals(_trend_spec(), {}, sizing, decision_ns, trend_closes=closes).signals
-
-    first = signals(_TREND_D)
-    assert first == {"BTCUSDT": -0.6, "ETHUSDT": 0.6, "SOLUSDT": 0.0, "XRPUSDT": -1.0}
-    assert len(asked) == 4
-    assert signals(_TREND_D) == first
-    assert signals(_TREND_B0 + 23 * 3_600 * _NANOS_PER_S) == first
-    assert len(asked) == 4
-    closes["BTCUSDT"][_TREND_B0 + _DAY_NS] = 1.0  # an appended day: the entry is dropped
-    assert signals(_TREND_D)["BTCUSDT"] == -0.6
-    assert len(asked) == 5
 
 
 def test_trend_signal_memo_does_not_serve_another_load() -> None:

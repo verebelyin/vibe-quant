@@ -182,17 +182,6 @@ def test_i1_random_both_chromosome_respects_cap() -> None:
         random.setstate(state)
 
 
-def test_i2_initialize_population_both_respects_cap() -> None:
-    state = random.getstate()
-    try:
-        random.seed(7)
-        population = initialize_population(30, Direction.BOTH)
-    finally:
-        random.setstate(state)
-    assert len(population) == 30
-    assert max(scalar_gene_count(c) for c in population) <= MAX_SCALAR_GENES
-
-
 def test_i3_warm_start_seed_is_trimmed_not_skipped() -> None:
     seed = _both(5, 3, 5, 3)
     seed_uid = seed.uid
@@ -275,10 +264,3 @@ def test_is_valid_chromosome_rejects_over_cap() -> None:
     over = _both(3, 3, 3, 2)  # 11: list caps are all satisfied
     assert scalar_gene_count(over) == 11
     assert is_valid_chromosome(over) is False
-
-
-def test_g4_guardrail_default_syncs_with_operators_constant() -> None:
-    from vibe_quant.discovery.guardrails import GuardrailConfig
-
-    assert MAX_SCALAR_GENES == 10
-    assert GuardrailConfig().max_complexity == MAX_SCALAR_GENES

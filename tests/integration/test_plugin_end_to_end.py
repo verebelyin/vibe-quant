@@ -49,30 +49,6 @@ def test_adaptive_rsi_in_ga_pool() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. DSL validation
-# ---------------------------------------------------------------------------
-
-
-def test_adaptive_rsi_dsl_validates() -> None:
-    """A strategy YAML referencing ADAPTIVE_RSI must pass the DSL parser.
-
-    Post-P5 the parser queries the registry; post-P9 the plugin is
-    registered at import time. This confirms the full chain."""
-    dsl = validate_strategy_dict(
-        {
-            "name": "arsi_e2e",
-            "timeframe": "5m",
-            "indicators": {"arsi": {"type": "ADAPTIVE_RSI", "period": 14}},
-            "entry_conditions": {"long": ["arsi < 30"]},
-            "exit_conditions": {"long": ["arsi > 70"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-            "take_profit": {"type": "fixed_pct", "percent": 3.0},
-        }
-    )
-    assert dsl.indicators["arsi"].type == "ADAPTIVE_RSI"
-
-
-# ---------------------------------------------------------------------------
 # 4. Strategy compilation
 # ---------------------------------------------------------------------------
 
@@ -177,21 +153,3 @@ def test_adaptive_rsi_edge_flat_market() -> None:
     if len(valid) > 0:
         for v in valid:
             assert v == 100.0 or np.isnan(v), f"Unexpected RSI in flat market: {v}"
-
-
-# ---------------------------------------------------------------------------
-# 6. API catalog surfacing
-# ---------------------------------------------------------------------------
-
-
-def test_adaptive_rsi_in_api_catalog() -> None:
-    """GET /api/indicators/catalog must include ADAPTIVE_RSI."""
-    from fastapi.testclient import TestClient
-
-    from vibe_quant.api.app import create_app
-
-    client = TestClient(create_app())
-    resp = client.get("/api/indicators/catalog")
-    assert resp.status_code == 200
-    names = [e["type_name"] for e in resp.json()["indicators"]]
-    assert "ADAPTIVE_RSI" in names

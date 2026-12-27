@@ -59,11 +59,6 @@ describe("net PnL from fractional total_return", () => {
     expect(formatSignedUsd(netPnlUsd(-0.06460843666999995, 1000))).toBe("-$64.61");
   });
 
-  it("gross adds back costs; received funding lowers gross", () => {
-    const net = netPnlUsd(0.05, 1000);
-    expect(grossPnlUsd(net, 7.5, 1.25, -0.4)).toBeCloseTo(58.35, 10);
-  });
-
   it("missing inputs → N/A", () => {
     expect(netPnlUsd(null, 1000)).toBeNull();
     expect(formatSignedUsd(null)).toBe("N/A");

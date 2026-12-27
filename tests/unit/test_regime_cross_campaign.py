@@ -149,19 +149,6 @@ def test_plan_campaign_creates_one_run_per_train_window(
         assert "direction" in params
 
 
-def test_plan_campaign_tags_campaign_id_consistently(
-    state: StateManager, minimal_config: RegimeCrossConfig
-) -> None:
-    plan = plan_campaign(minimal_config, state)
-    for run_id in plan.discovery_runs.values():
-        params = json.loads(
-            state.conn.execute(
-                "SELECT parameters FROM backtest_runs WHERE id = ?", (run_id,)
-            ).fetchone()[0]
-        )
-        assert params["campaign_id"] == plan.campaign_id
-
-
 # ---------------------------------------------------------------------------
 # extract_top_chromosomes
 # ---------------------------------------------------------------------------

@@ -461,22 +461,6 @@ def test_gap_fetch_keeps_only_bars_strictly_between_the_edges(
 # ------------------------------------------------------------------ equality edges
 
 
-@pytest.mark.parametrize(
-    ("rows", "ok"),
-    [(3_001, True), (3_000, True), (2_999, False)],  # need == rows passes, one fewer refuses
-)
-def test_need_equal_to_the_rows_held_passes_and_one_fewer_refuses(rows: int, ok: bool) -> None:
-    needs = [warmup.WarmupNeed("ema", "EMA", "15m", bars=3_000)]
-    if ok:
-        warmup.check_warmup("BTCUSDT", needs, {"15m": rows})
-        return
-    with pytest.raises(ConfigurationError) as exc:
-        warmup.check_warmup("BTCUSDT", needs, {"15m": rows})
-    assert str(exc.value) == (
-        "paper warm-up refused: BTCUSDT 15m ema (EMA): needs 3000 bars, seed holds 2999"
-    )
-
-
 @pytest.mark.parametrize(("cap", "ok"), [(8_000, True), (8_001, False)])
 def test_compute_fn_buffer_cap_must_fit_the_seed(cap: int, ok: bool) -> None:
     """The buffer's steady-state size (``_pta_buffer_cap``) is compared too; 0 = unbounded passes

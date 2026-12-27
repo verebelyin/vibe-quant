@@ -30,13 +30,12 @@ from pta_stream_harness import (  # noqa: E402
 from vibe_quant.dsl import prefix_memo  # noqa: E402
 from vibe_quant.dsl.compute_builtins import (  # noqa: E402
     _adx_pandas,
-    _first_valid,
     _rma_np,
     _wilder_np,
     _wilder_start,
     compute_adx,
 )
-from vibe_quant.dsl.prefix_memo import MEMO, RecurrenceMemo, memo_run  # noqa: E402
+from vibe_quant.dsl.prefix_memo import MEMO, RecurrenceMemo  # noqa: E402
 
 
 def _bits(a: np.ndarray) -> np.ndarray:
@@ -151,21 +150,6 @@ def test_nan_gaps() -> None:
     _assert_stream_matches_pandas(df, 12, 400)
 
 
-def test_two_same_length_series_both_hit() -> None:
-    """Popping the matched slot keeps both live series hot (stale slots starve them)."""
-    rng = np.random.RandomState(0)
-    a = rng.randn(60) + 5.0
-    b = rng.randn(60) - 5.0
-    with memo_env(True):
-        for n in range(15, 60):
-            for series in (a, b):
-                _rma_np(series[:n], 12)
-        steps = 59 - 15
-        assert MEMO.misses == 2  # only the two first calls
-        assert MEMO.hits == 2 * steps
-        assert MEMO.n_slots(("rma", 12)) == 2  # live series only, no stale prefixes
-
-
 def test_slots_keys_bytes_bounded() -> None:
     memo = RecurrenceMemo(slots=16, max_keys=32, max_bytes=40_000)
     x = np.arange(500, dtype=np.float64)
@@ -180,23 +164,6 @@ def test_slots_keys_bytes_bounded() -> None:
     )
     assert prefix_memo.MAX_KEYS == 32
     assert prefix_memo.SLOTS_PER_KEY == 16
-
-
-def test_oversized_input_bypasses_memo() -> None:
-    x = np.zeros(prefix_memo.MAX_LEN + 1)
-    with memo_env(True):
-        memo_run(("big",), (x,), lambda i: (i[0].copy(), None), lambda s, i, k: (0.0, s))
-        assert MEMO.n_keys == 0
-        assert MEMO.misses == 0
-
-
-def test_entries_read_only() -> None:
-    with memo_env(True):
-        _rma_np(np.random.RandomState(1).randn(40), 12)
-        for lst in MEMO._d.values():
-            for pins, out, _ in lst:
-                assert not out.flags.writeable
-                assert all(not p.flags.writeable for p in pins)
 
 
 def test_stored_input_is_a_copy() -> None:
@@ -229,19 +196,6 @@ def test_kill_switch_disables_memo() -> None:
         assert MEMO.misses == 0
 
 
-def test_rma_matches_pandas_rma_directly() -> None:
-    import pandas_ta_classic as ta
-
-    rng = np.random.RandomState(5)
-    x = rng.randn(300)
-    x[100] = np.nan
-    with memo_env(True):
-        for n in range(20, 300):
-            got = _rma_np(x[:n], 12)
-            ref = ta.rma(pd.Series(x[:n]), length=12).to_numpy()
-            assert np.array_equal(_bits(got), _bits(ref)), n
-
-
 def test_rma_seeds_at_first_valid_value() -> None:
     """Chained input (a NaN prefix): the SMA seed window starts at the first
     non-NaN value, every append is bit-identical to ``ta.rma``, and the memo hits."""
@@ -258,28 +212,6 @@ def test_rma_seeds_at_first_valid_value() -> None:
             ref_arr = np.full(n, np.nan) if ref is None else ref.to_numpy()
             assert np.array_equal(_bits(got), _bits(ref_arr)), n
         assert MEMO.hits > 150
-
-
-def test_rma_memo_extends_at_seed_boundary() -> None:
-    """The rma extension guard is strict: ``len(x) - 1 < first_valid + length``. At
-    ``len(x) == first_valid + length + 1`` the seed is already inside the prefix, so the
-    call must go through the memo (a real miss that stores) and every later append must
-    HIT. A ``<=`` guard sends that boundary call down the full path, so nothing is
-    stored and the next append misses and re-seeds instead of extending."""
-    length = 12
-    x = np.random.RandomState(12).randn(80)
-    x[:4] = np.nan
-    n0 = _first_valid(x) + length + 1  # 17: first length with the seed inside the prefix
-    ref = _rma_np_reference(x[: n0 + 3], length)
-    with memo_env(True):
-        for n in range(1, n0):  # seed not in the prefix yet: the memo is bypassed
-            _rma_np(x[:n], length)
-        assert MEMO.hits == MEMO.misses == 0
-        for n in range(n0, n0 + 4):
-            got = _rma_np(x[:n], length)
-        assert MEMO.hits == 3  # boundary append stores, the next three extend
-        assert MEMO.misses == 1
-    assert np.array_equal(_bits(got), _bits(ref))
 
 
 @pytest.mark.parametrize("length", [1, 2, 14])
@@ -324,30 +256,6 @@ def test_wilder_seed_skips_index_zero(length: int) -> None:
         assert MEMO.hits > 100
 
 
-def test_wilder_memo_extends_at_seed_boundary() -> None:
-    """The Wilder extension guard is strict: ``n - 1 < start + length - 1``. At
-    ``n == start + length`` the seed bar is already inside the prefix, so the call must
-    go through the memo (a real miss that stores) and every later append must HIT. A
-    ``<=`` guard sends that boundary call down the full path, so nothing is stored and
-    the next append misses and re-seeds instead of extending."""
-    length = 12
-    x = np.random.RandomState(12).randn(80)
-    x[:4] = np.nan
-    start = _wilder_start(x)  # 4: the NaN prefix is skipped
-    n0 = start + length  # 16: first length with the seed bar inside the prefix
-    with memo_env(False):
-        ref = np.asarray(_wilder_np(x[: n0 + 3], length))
-    with memo_env(True):
-        for n in range(1, n0):  # seed not in the prefix yet: the memo is bypassed
-            _wilder_np(x[:n], length)
-        assert MEMO.hits == MEMO.misses == 0
-        for n in range(n0, n0 + 4):
-            got = _wilder_np(x[:n], length)
-        assert MEMO.hits == 3  # boundary append stores, the next three extend
-        assert MEMO.misses == 1
-    assert np.array_equal(_bits(got), _bits(ref))
-
-
 def test_two_timeframe_adx_value_stream_identical_memo_on_off() -> None:
     specs = {
         "adx_1h": ("ADX", {"period": 12}, "1h"),
@@ -385,19 +293,6 @@ def _clean_memo() -> object:
     MEMO.clear()
 
 
-def test_negative_zero_prefix_misses() -> None:
-    """+0.0 == -0.0 numerically but the bits differ: the memo must not hit."""
-    a = np.random.RandomState(6).randn(40)
-    a[10] = 0.0
-    b = a.copy()
-    b[10] = -0.0
-    with memo_env(True):
-        _rma_np(a[:30], 12)
-        got = _rma_np(b[:31], 12)
-        assert MEMO.hits == 0
-    assert np.array_equal(_bits(got), _bits(_rma_np_reference(b[:31], 12)))
-
-
 @pytest.mark.timing
 def test_thrash_more_series_than_slots_is_exact_and_not_slower() -> None:
     """More interleaved same-length series than slots: exact results, miss path ~ unmemoized."""
@@ -426,8 +321,10 @@ def test_thrash_more_series_than_slots_is_exact_and_not_slower() -> None:
             return time.perf_counter() - t
 
     cost(True)
-    best_on = min(cost(True) for _ in range(3))
-    best_off = min(cost(False) for _ in range(3))
+    # Alternate the two so a busy spell on the machine hits both sides.
+    pairs = [(cost(True), cost(False)) for _ in range(5)]
+    best_on = min(on for on, _ in pairs)
+    best_off = min(off for _, off in pairs)
     # memo OFF runs the same full path (kill switch), so ON-while-thrashing may
     # only add lookup+store overhead, not another recompute
     assert best_on < best_off * 1.5

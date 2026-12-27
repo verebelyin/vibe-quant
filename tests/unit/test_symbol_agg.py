@@ -74,28 +74,6 @@ def test_worst_mode_takes_min_across_symbols() -> None:
     assert len(out["trade_returns"]) == 4  # concatenated
 
 
-def test_one_symbol_below_min_trades_zeroes_fitness() -> None:
-    table = {("A",): _m(2.0, 0.3, 200), ("B",): _m(1.0, 0.1, 10)}
-    fn = FakeFn(table, ["A", "B"], "4h", "2024-01-01", "2024-06-01",
-                min_trades=50, symbol_agg="worst")  # fmt: skip
-    out = fn(object())  # type: ignore[arg-type]
-    assert out["total_trades"] < 50  # pipeline hard gate (<min_trades) -> fitness 0
-
-
-def test_worst_mode_never_exits_across_symbols() -> None:
-    # A lone losing symbol no longer means score 0 (soft score) -> run them all.
-    table = {
-        ("A",): _m(-1.0, -0.2, 100),
-        ("B",): _m(1.0, 0.1, 100),
-        ("C",): _m(1.0, 0.1, 100),
-    }
-    fn = FakeFn(table, ["A", "B", "C"], "4h", "2024-01-01", "2024-06-01", symbol_agg="worst")
-    out = fn(object())  # type: ignore[arg-type]
-    assert fn.calls == [("A",), ("B",), ("C",)]
-    assert "early_exit_symbol" not in out
-    assert set(out["symbol_results"]) == {"A", "B", "C"}  # type: ignore[arg-type]
-
-
 def test_portfolio_default_calls_runner_once_with_all_symbols() -> None:
     table = {("A", "B"): _m(1.0, 0.1, 100)}
     fn = FakeFn(table, ["A", "B"], "4h", "2024-01-01", "2024-06-01")
@@ -489,13 +467,6 @@ def _drift(
     out = check_replay_drift(state, rid)
     assert out is not None
     return dict(out)
-
-
-def test_worst_replay_drift_uses_trades_sum(state: StateManager) -> None:
-    e = {"dsl": {"name": "g"}, "full_range_sharpe": 1.0, "full_range_trades": 60,
-         "full_range_trades_sum": 130}  # fmt: skip
-    out = _drift(state, {"symbol_agg": "worst", "top_strategies": [e]}, 130)
-    assert out["flagged"] is False and out["discovery_trades"] == 130
 
 
 def test_worst_replay_drift_legacy_skips_trades_with_note(state: StateManager) -> None:

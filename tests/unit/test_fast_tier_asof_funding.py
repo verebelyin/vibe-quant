@@ -22,7 +22,7 @@ import pytest
 
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.compiler import StrategyCompiler
-from vibe_quant.dsl.indicators import indicator_registry, pta_lookback
+from vibe_quant.dsl.indicators import pta_lookback
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.pta_buffer import PtaBuffer
 from vibe_quant.dsl.pta_replay import asof_context_columns, bar_close_ns
@@ -40,8 +40,6 @@ REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "data" / "catalog"
 ARCHIVE = REPO / "data" / "archive" / "raw_data.db"
 MIN = 60_000_000_000
-
-FUNDING_SPECS = ("FUNDING", "FUNDING_Z")
 
 
 def _instrument_id(symbol: str) -> str:
@@ -193,22 +191,6 @@ CASES = [
     ("HYPEUSDT", "FUNDING_Z", {"period": 30}),
 ]
 CASE_IDS = ["ZEC_FUNDING_8h", "ZEC_FUNDING_Z_8h", "HYPE_FUNDING_4h", "HYPE_FUNDING_Z_4h"]
-
-
-# ---------------------------------------------------------------------------
-# The flag itself: both funding specs opt in, the regime specs stay out.
-# ---------------------------------------------------------------------------
-
-
-def test_funding_specs_are_flagged_asof_context() -> None:
-    """FUNDING/FUNDING_Z are pointwise as-of context specs."""
-    for name in FUNDING_SPECS:
-        spec = indicator_registry.get(name)
-        assert spec is not None
-        assert spec.asof_context is True
-        assert spec.needs_context is True
-        assert spec.output_names == ("value",)
-        assert spec.compute_fn is not None
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { positionsEmptyView, SNAPSHOT_WARNING_TITLE } from "@/components/paper/snapshotWarning";
+import { positionsEmptyView } from "@/components/paper/snapshotWarning";
 
 describe("positionsEmptyView", () => {
   it("no errors reported: no warning and the plain empty text", () => {
@@ -40,9 +40,5 @@ describe("positionsEmptyView", () => {
     const view = positionsEmptyView(["", "  "]);
     expect(view.warnings).toEqual([]);
     expect(view.emptyText).toContain("incomplete");
-  });
-
-  it("names the warning title", () => {
-    expect(SNAPSHOT_WARNING_TITLE).toBe("Position snapshot incomplete");
   });
 });

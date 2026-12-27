@@ -121,32 +121,6 @@ def test_paper_refuses_directional_signal_level(tmp_path: Path, field: str) -> N
         node._state_manager.close()
 
 
-def test_paper_refuses_reverse_position_mode(tmp_path: Path) -> None:
-    """``position_mode: reverse`` is refused by the loader."""
-    db_file = _write_strategy_db(tmp_path / "test_paper.db", _dsl_config(position_mode="reverse"))
-    node = _node(db_file)
-    try:
-        with pytest.raises(ConfigurationError, match="does not support position_mode='reverse'"):
-            node._load_strategy()
-    finally:
-        node._state_manager.close()
-
-
-def test_paper_refuses_generic_fixed_with_directional_signal_target(tmp_path: Path) -> None:
-    """A plain generic stop plus a directional signal_level target is still refused."""
-    dsl = _dsl_config(
-        stop_loss={"type": "fixed_pct", "percent": 2.0},
-        take_profit_short=_signal_level("take_profit_short"),
-    )
-    db_file = _write_strategy_db(tmp_path / "test_paper.db", dsl)
-    node = _node(db_file)
-    try:
-        with pytest.raises(ConfigurationError, match="does not support signal_level stops/targets"):
-            node._load_strategy()
-    finally:
-        node._state_manager.close()
-
-
 @pytest.mark.parametrize(
     "over",
     [

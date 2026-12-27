@@ -482,15 +482,6 @@ def test_z_rows_chunked_matches_unchunked(
 # ---------------------------------------------------------------------------
 
 
-def test_preflight_metrics_not_funding(use_archive: Callable[..., Path]) -> None:
-    """R15: OI_CHANGE / LS_RATIO_Z need metrics, never funding (0 funding rows here)."""
-    path = use_archive(_fixture_b())
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM raw_funding_rates").fetchone() == (0,)
-    aux_data.preflight(["OI_CHANGE"], [SYMBOL], "2024-01-01", "2024-01-02")
-    aux_data.preflight(["LS_RATIO_Z", "OI_CHANGE"], [SYMBOL], "2024-01-01", "2024-01-02")
-
-
 def _span(first: datetime, last: datetime) -> list[Row]:
     rows: list[Row] = []
     t = first

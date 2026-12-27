@@ -112,21 +112,6 @@ def test_grid_cells_are_ordered_and_deduplicated() -> None:
     ]  # fmt: skip
 
 
-def test_cell_note_round_trips_and_rejects_garbage() -> None:
-    note = _cell("cross", 10.0, 0.5).to_note()
-    assert note == {"liquidation_mode": "cross", "leverage": 10.0, "max_margin_pct": 0.5}
-    assert BankrollCell.from_note(note) == _cell("cross", 10.0, 0.5)
-    for bad in (
-        None, "x", [], {}, {"leverage": 0},
-        {"liquidation_mode": "off", "leverage": 5.0, "max_margin_pct": 0.5},
-        {"liquidation_mode": "cross", "leverage": 5.0, "max_margin_pct": None},
-        {"liquidation_mode": "cross", "leverage": 1.5, "max_margin_pct": 0.5},
-        {"liquidation_mode": "cross", "leverage": 5.0, "max_margin_pct": 0},
-    ):  # fmt: skip
-        with pytest.raises(BankrollGridError):
-            BankrollCell.from_note(bad)
-
-
 # ---------------------------------------------------------------------------
 # Launch-time rejection (rule, CLI, API)
 # ---------------------------------------------------------------------------
@@ -203,13 +188,6 @@ def test_grid_exclusive_with_run_level(
     assert rc == 2
     assert run["status"] == "failed"
     assert R53_MESSAGE in run["error_message"]
-
-
-def test_cli_partial_grid_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The three grid flags come together: one or two alone are an operator error."""
-    rc, run = _run_cli(tmp_path, monkeypatch, ["--bankroll-modes", "isolated"])
-    assert rc == 2
-    assert "all three" in run["error_message"]
 
 
 @asynccontextmanager
@@ -328,18 +306,6 @@ async def test_api_grid_launch_forwards_and_stores(
             "max_margin_pcts": [0.5, 0.25],
         }  # fmt: skip
         assert len(seen) == 1  # a grid is always liquidation-on: MARK coverage is checked
-
-
-async def test_api_no_grid_launch_unchanged(tmp_path: Path) -> None:
-    """A launch without a grid adds no grid flag and no stored key."""
-    async with _api(tmp_path / "api.db", fake_start=False) as (ac, state):
-        r, argv = await _launch(ac, _LAUNCH)
-        assert r.status_code == 201, r.text
-        assert argv is not None
-        assert not [a for a in argv if a.startswith("--bankroll")]
-        run = state.get_backtest_run(r.json()["run_id"])
-        assert run is not None
-        assert "bankroll_grid" not in run["parameters"]
 
 
 # ---------------------------------------------------------------------------

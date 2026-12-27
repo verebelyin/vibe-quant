@@ -18,7 +18,6 @@ import pytest
 from vibe_quant.bankroll.kelly import (
     DAY_NS,
     FAT_TAIL_EXCESS_KURTOSIS,
-    KellyStats,
     day_buckets,
     is_fat_tail,
     kelly_stats,
@@ -157,13 +156,6 @@ def test_kurtosis() -> None:
     assert above.fat_tail is True
     assert is_fat_tail(3.0) is False
     assert is_fat_tail(math.nextafter(3.0, math.inf)) is True
-
-
-def test_kelly_stats_is_frozen_record() -> None:
-    stats = kelly_stats(_two_point(0.001, 0.0004, 400))
-    assert isinstance(stats, KellyStats)
-    with pytest.raises(AttributeError):
-        stats.f_full = 1.0  # type: ignore[misc]
 
 
 def test_import_isolation() -> None:

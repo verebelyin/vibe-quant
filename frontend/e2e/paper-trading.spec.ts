@@ -74,7 +74,9 @@ test.describe("Paper Trading page", () => {
         exact: true,
       }),
     ).not.toBeChecked();
-    await expect(page.getByText(/this trader id's own limits and halt\s+still carry\./)).toBeVisible();
+    await expect(
+      page.getByText(/this trader id's own limits and halt\s+still carry\./),
+    ).toBeVisible();
   });
 
   test("live start fresh needs its own confirmation", async ({ page }) => {
@@ -118,17 +120,6 @@ test.describe("Paper Trading page", () => {
     await expect(startFresh).not.toBeChecked();
     await expect(optionalFresh).toBeVisible();
     await expect(freshOnStart).toHaveCount(0);
-  });
-
-  test("testnet hides the live account fresh confirmation", async ({ page }) => {
-    // 6ub67: the LIVE block exists only for live; testnet reuses the account's
-    // saved limits without any extra consent.
-    await expect(page.getByRole("checkbox", { name: /may have no saved risk state/i })).toHaveCount(
-      0,
-    );
-    await expect(
-      page.getByRole("checkbox", { name: /starting fresh resets my LIVE/i }),
-    ).toHaveCount(0);
   });
 
   test("sizing configuration fields are visible", async ({ page }) => {

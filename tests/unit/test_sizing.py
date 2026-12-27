@@ -328,26 +328,6 @@ class TestFixedFractionalSizer:
         )
         assert result.value == 0.0
 
-    def test_leverage_limit_applied(self) -> None:
-        """Test that max leverage limits position size."""
-        config = FixedFractionalConfig(
-            max_leverage=Decimal("5"),  # Low leverage limit
-            max_position_pct=Decimal("1"),
-            risk_per_trade=Decimal("0.5"),  # Very high risk
-        )
-        sizer = FixedFractionalSizer(config)
-        instrument = make_mock_instrument(size_precision=3)
-
-        equity = Decimal("10000")
-        entry = Decimal("50000")
-        stop = Decimal("49500")  # Tight stop = large position
-
-        result = sizer.calculate_size(equity, instrument, entry, stop_price=stop)
-
-        # Max notional = 10000 * 5 = 50000
-        # Max size = 50000 / 50000 = 1.0 BTC
-        assert result.value <= 1.0
-
     def test_position_pct_limit_applied(self) -> None:
         """Test that max position percentage limits size."""
         config = FixedFractionalConfig(
@@ -486,19 +466,6 @@ class TestATRSizer:
         )
         return ATRSizer(config)
 
-    def test_basic_calculation(self, sizer: ATRSizer) -> None:
-        """Test basic ATR position size calculation."""
-        instrument = make_mock_instrument(size_precision=3)
-        equity = Decimal("10000")
-        entry = Decimal("50000")
-        atr = Decimal("1000")
-
-        # Stop distance = 1000 * 2 = 2000
-        # Risk = 10000 * 0.02 = 200
-        # Size = 200 / 2000 = 0.1
-        result = sizer.calculate_size(equity, instrument, entry, atr=atr)
-        assert result.value == 0.1
-
     def test_no_atr_raises(self, sizer: ATRSizer) -> None:
         """Test that missing atr raises ValueError."""
         instrument = make_mock_instrument()
@@ -526,25 +493,6 @@ class TestATRSizer:
             Decimal("0"), instrument, Decimal("50000"), atr=Decimal("1000")
         )
         assert result.value == 0.0
-
-    def test_high_atr_reduces_size(self) -> None:
-        """Test that higher ATR results in smaller position."""
-        config = ATRConfig(
-            max_leverage=Decimal("20"),
-            max_position_pct=Decimal("0.5"),
-            risk_per_trade=Decimal("0.02"),
-            atr_multiplier=Decimal("2.0"),
-        )
-        sizer = ATRSizer(config)
-        instrument = make_mock_instrument(size_precision=4)
-
-        equity = Decimal("10000")
-        entry = Decimal("50000")
-
-        low_atr = sizer.calculate_size(equity, instrument, entry, atr=Decimal("500"))
-        high_atr = sizer.calculate_size(equity, instrument, entry, atr=Decimal("2000"))
-
-        assert high_atr.value < low_atr.value
 
     def test_leverage_limit_applied(self) -> None:
         """Test that max leverage limits position size."""

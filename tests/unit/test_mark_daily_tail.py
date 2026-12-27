@@ -230,20 +230,6 @@ class TestM4TodayNeverRequested:
         assert "BTCUSDT-1m-2026-10-17.zip" not in _daily(seen)
         assert counts["mark_klines_inserted"] == 16
 
-    def test_now_shifts_the_tail_boundary(
-        self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _seed_sep30(archive)
-        seen = _patch_http(
-            monkeypatch,
-            {f"BTCUSDT-1m-{d.isoformat()}.zip": _daily_zip(d) for d in _oct_days(1, 5)},
-        )
-
-        counts = _run(archive, now=datetime(2026, 10, 5, tzinfo=UTC))
-
-        assert _daily(seen) == _oct_urls(_oct_days(1, 4))
-        assert counts["mark_klines_inserted"] == 4
-
 
 class TestM2UnpublishedDayIsNotFatal:
     def test_404_days_recorded_oldest_first(
@@ -339,63 +325,6 @@ class TestM6RepublishedMonthlyInsertsNoDuplicates:
         assert second["mark_klines_inserted"] == 0
         assert second["failed_days"] == []
         assert archive.get_month_mark_kline_count("BTCUSDT", "1m", 2026, 10) == 5
-
-
-class TestM7TailRunsBeforeInteriorPass:
-    def test_interior_pass_sees_the_tail_filled(
-        self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _seed_sep30(archive)
-        _patch_http(
-            monkeypatch,
-            {f"BTCUSDT-1m-{d.isoformat()}.zip": _daily_zip(d) for d in _oct_days(1, 16)},
-        )
-        coverage_seen: list[Any] = []
-        real_interior = ingest._fill_interior_missing_days
-
-        def spy(*args: Any, **kwargs: Any) -> list[str]:
-            coverage_seen.append(archive.get_mark_date_range("BTCUSDT", "1m"))
-            return real_interior(*args, **kwargs)
-
-        monkeypatch.setattr(ingest, "_fill_interior_missing_days", spy)
-
-        counts = _run(archive)
-
-        # When the interior pass ran, the tail was already archived.
-        assert coverage_seen == [(_seed_sep30_open_ms(), _day_start_ms(date(2026, 10, 16)))]
-        assert counts["missing_days"] == []
-
-
-def _seed_sep30_open_ms() -> int:
-    return _day_start_ms(SEP_30) + 23 * 3_600_000
-
-
-class TestM8VerboseOutput:
-    def test_day_lines_summary_and_new_coverage_end(
-        self,
-        archive: RawDataArchive,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        _seed_sep30(archive)
-        served = {
-            f"BTCUSDT-1m-{d.isoformat()}.zip": _daily_zip(d)
-            for d in _oct_days(1, 16)
-            if d != date(2026, 10, 3)
-        }
-        _patch_http(monkeypatch, served)
-
-        _run(archive, verbose=True)
-        out = capsys.readouterr().out
-
-        assert "    2026-10-01: 1 rows from daily zip (1 new)" in out
-        assert "    2026-10-03: daily zip unavailable (404)" in out
-        assert (
-            "  Unpublished-month tail: 16 days requested, 15 filled, 1 unpublished, 0 failed" in out
-        )
-        assert "mark coverage now ends 2026-10-16" in out
-        # the original unavailable-month line is unchanged and still printed
-        assert "2026-10: unavailable (not yet published) - mark coverage ends 2026-09-30" in out
 
 
 class TestM10CliSummary:

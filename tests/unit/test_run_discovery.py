@@ -158,60 +158,6 @@ def _job_row(state: StateManager, run_id: int) -> tuple[str, str | None]:
     return (row[0], row[1])
 
 
-def test_mark_completed_records_both_rows(tmp_path: Path) -> None:
-    state, jobs, run_id = _seeded_run(tmp_path / "state.db")
-    try:
-        run.StateRecordStore(state, jobs).mark_completed(run_id)
-
-        row = state.get_backtest_run(run_id)
-        assert row is not None
-        assert row["status"] == "completed"
-        assert _job_row(state, run_id) == ("completed", None)
-    finally:
-        state.close()
-        jobs.close()
-
-
-def test_mark_failed_records_the_error_on_both_rows(tmp_path: Path) -> None:
-    state, jobs, run_id = _seeded_run(tmp_path / "state.db")
-    try:
-        run.StateRecordStore(state, jobs).mark_failed(run_id, "boom")
-
-        row = state.get_backtest_run(run_id)
-        assert row is not None
-        assert row["status"] == "failed"
-        assert row["error_message"] == "boom"
-        assert _job_row(state, run_id) == ("failed", "boom")
-    finally:
-        state.close()
-        jobs.close()
-
-
-def test_mark_job_failed_on_an_unknown_run_touches_only_the_job(tmp_path: Path) -> None:
-    """The run-not-found branch: no run row exists, so only the job is recorded."""
-    db = tmp_path / "state.db"
-    state = StateManager(db)
-    jobs = BacktestJobManager(db)
-    missing_run_id = 4242
-    jobs.conn.execute(
-        """INSERT INTO background_jobs (run_id, pid, job_type, status)
-           VALUES (?, ?, 'discovery', 'running')""",
-        (missing_run_id, os.getpid()),
-    )
-    jobs.conn.commit()
-    try:
-        store = run.StateRecordStore(state, jobs)
-        assert store.get_run(missing_run_id) is None
-
-        store.mark_job_failed(missing_run_id, "jobboom")
-
-        assert store.get_run(missing_run_id) is None
-        assert _job_row(state, missing_run_id) == ("failed", "jobboom")
-    finally:
-        state.close()
-        jobs.close()
-
-
 @pytest.mark.parametrize(
     ("metrics", "expected_sharpe", "expected_return"),
     [

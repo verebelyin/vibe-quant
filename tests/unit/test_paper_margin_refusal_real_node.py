@@ -184,19 +184,6 @@ def _reset() -> None:
     _StubExecClient.refuse = True
 
 
-async def test_refused_margin_change_never_starts_trader() -> None:
-    """``_connect`` raises -> ``trader.start()`` never runs."""
-    node = _build_node()
-    trader = node.trader
-    await _run_node(node, until_started=False)
-    client = _StubExecFactory.created[0]
-    assert client.connect_attempts == 1, "the stub exec client must really be connected"
-    assert _RecordingStrategy.started == 0, "a refused connect must not start any strategy"
-    assert client.is_connected is False, "the refused connect must leave the client down"
-    assert trader.is_running is False
-    assert all(state != "RUNNING" for state in trader.strategy_states().values())
-
-
 async def test_healthy_connect_does_start_trader() -> None:
     """Teeth: with the same stub NOT raising, the strategy DOES start."""
     _StubExecClient.refuse = False

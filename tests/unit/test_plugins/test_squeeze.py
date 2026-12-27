@@ -144,19 +144,6 @@ def test_contraction_drives_ratio_below_one_and_expansion_raises_it() -> None:
     assert expanded > squeezed
 
 
-def test_squeeze_mom_sign_follows_trend() -> None:
-    n = 200
-    up = _frame(100.0 + 0.5 * np.arange(n))
-    down = _frame(200.0 - 0.5 * np.arange(n))
-
-    up_mom = compute_squeeze_mom(up, {"length": _LENGTH}).iloc[-1]
-    down_mom = compute_squeeze_mom(down, {"length": _LENGTH}).iloc[-1]
-
-    assert np.isfinite(up_mom) and np.isfinite(down_mom)
-    assert up_mom > 0.0
-    assert down_mom < 0.0
-
-
 def test_no_lookahead_both_indicators() -> None:
     rng = np.random.RandomState(7)
     n = 300

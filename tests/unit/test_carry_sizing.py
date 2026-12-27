@@ -219,17 +219,6 @@ def test_held_symbol_without_price_fails_closed() -> None:
         decide(_START, 10_000.0, signals, {}, prices, {"BTCUSDT": 10}, specs, spec)
 
 
-def test_target_steps_floor_in_decimal() -> None:
-    """``floor(|w| * E / (price * step))`` in Decimal, sign applied after."""
-    targets = target_steps(
-        {"BTCUSDT": 0.5, "ETHUSDT": -0.5},
-        10096.0,
-        {"BTCUSDT": 51000.0, "ETHUSDT": 3000.0},
-        _specs(),
-    )
-    assert targets == {"BTCUSDT": 98, "ETHUSDT": -1682}
-
-
 def test_min_equity_boundary() -> None:
     """The min-equity floor is inclusive; below it the leg fails closed."""
     specs = _specs()

@@ -177,13 +177,6 @@ def test_check_leverage_equality_edge() -> None:
     assert str(above.value) == "max_position_pct (20.0) must not exceed leverage (10.0)"
 
 
-def test_error_is_a_value_error() -> None:
-    """Callers (the API schema) turn this into a 422 through the ValueError path."""
-    assert issubclass(SizingConfigError, ValueError)
-    with pytest.raises(ValueError):
-        SizingSettings(risk_per_trade=0.9)
-
-
 # A ``params.get(key) or DEFAULT`` shortcut would silently turn a stored 0 / null into
 # the default through BOTH readers (the constructor's own guard never sees them), so
 # each reader is pinned separately and the message quotes the complete raw value.

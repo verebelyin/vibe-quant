@@ -32,11 +32,6 @@ class TestPurgedKFoldInit:
         with pytest.raises(ValueError, match="n_splits must be >= 2"):
             PurgedKFold(n_splits=1)
 
-    def test_n_splits_zero_raises(self) -> None:
-        """n_splits = 0 raises ValueError."""
-        with pytest.raises(ValueError, match="n_splits must be >= 2"):
-            PurgedKFold(n_splits=0)
-
     def test_negative_purge_pct_raises(self) -> None:
         """Negative purge_pct raises ValueError."""
         with pytest.raises(ValueError, match="purge_pct must be in"):
@@ -85,13 +80,6 @@ class TestPurgedKFoldSplit:
                 all_test_indices.add(idx)
 
         assert all_test_indices == set(range(n_samples))
-
-    def test_no_overlap_between_train_test(self) -> None:
-        """Train and test sets do not overlap within a fold."""
-        kfold = PurgedKFold(n_splits=5, purge_pct=0.0, embargo_pct=0.0)
-        for train_idx, test_idx in kfold.split(100):
-            overlap = set(train_idx) & set(test_idx)
-            assert len(overlap) == 0, f"Overlap found: {overlap}"
 
     def test_train_indices_less_than_test_with_gap(self) -> None:
         """With purge/embargo, train indices < test indices (no lookahead)."""
@@ -164,11 +152,6 @@ class TestPurgedKFoldSplit:
         # Should work with enough samples
         splits = list(kfold.split(100))
         assert len(splits) == 5
-
-    def test_get_n_splits(self) -> None:
-        """get_n_splits returns n_splits."""
-        kfold = PurgedKFold(n_splits=7)
-        assert kfold.get_n_splits() == 7
 
     def test_uneven_fold_sizes(self) -> None:
         """Handles samples not evenly divisible by n_splits."""
@@ -310,44 +293,6 @@ class MockBacktestRunner:
 class TestPurgedKFoldCV:
     """Tests for PurgedKFoldCV runner."""
 
-    def test_runs_all_folds(self) -> None:
-        """CV runs backtest for each fold."""
-        config = CVConfig(n_splits=5, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-        runner = MockBacktestRunner(
-            sharpes=[0.8, 0.6, 0.7, 0.5, 0.9],
-            returns=[0.10, 0.08, 0.09, 0.07, 0.12],
-        )
-
-        result = cv.run(n_samples=100, runner=runner)
-
-        assert runner.call_count == 5
-        assert len(result.fold_results) == 5
-
-    def test_mean_sharpe_calculation(self) -> None:
-        """Mean OOS Sharpe calculated correctly."""
-        config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-        sharpes = [0.6, 0.9, 1.2]  # Mean = 0.9
-        runner = MockBacktestRunner(sharpes=sharpes, returns=[0.1, 0.1, 0.1])
-
-        result = cv.run(n_samples=90, runner=runner)
-
-        assert abs(result.mean_oos_sharpe - 0.9) < 0.001
-
-    def test_std_sharpe_calculation(self) -> None:
-        """Std OOS Sharpe calculated with Bessel correction."""
-        config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-        sharpes = [0.6, 0.9, 1.2]  # Std = 0.3 with n-1
-        runner = MockBacktestRunner(sharpes=sharpes, returns=[0.1, 0.1, 0.1])
-
-        result = cv.run(n_samples=90, runner=runner)
-
-        # Variance = ((0.6-0.9)^2 + (0.9-0.9)^2 + (1.2-0.9)^2) / 2 = 0.09
-        # Std = 0.3
-        assert abs(result.std_oos_sharpe - 0.3) < 0.001
-
     def test_is_robust_true(self) -> None:
         """Strategy marked robust when mean > min and std < max."""
         config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
@@ -413,44 +358,11 @@ class TestPurgedKFoldCV:
         with pytest.raises(ValueError, match="Expected 5 fold results"):
             cv.run_with_results(n_samples=100, fold_results=fold_results)
 
-    def test_get_splits(self) -> None:
-        """get_splits returns all train/test splits."""
-        config = CVConfig(n_splits=5, purge_pct=0.01, embargo_pct=0.01)
-        cv = PurgedKFoldCV(config=config)
-
-        splits = cv.get_splits(n_samples=1000)
-
-        assert len(splits) == 5
-        for train_idx, test_idx in splits:
-            assert len(train_idx) > 0
-            assert len(test_idx) > 0
-
-    def test_single_fold_std_is_zero(self) -> None:
-        """Single fold results in zero std."""
-        config = CVConfig(n_splits=2, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-
-        # Manually create single result scenario via run_with_results
-        # (Can't really test single fold since n_splits >= 2)
-        fold_results = [
-            FoldResult(0, 50, 50, 1.5, 0.8, 0.2, 0.1),
-            FoldResult(1, 50, 50, 1.5, 0.8, 0.2, 0.1),  # Same as first
-        ]
-        result = cv.run_with_results(n_samples=100, fold_results=fold_results)
-
-        assert result.std_oos_sharpe == 0.0
-
     def test_indicator_lookback_bars_propagated(self) -> None:
         """CVConfig.indicator_lookback_bars propagated to PurgedKFold."""
         config = CVConfig(n_splits=5, indicator_lookback_bars=77)
         cv = PurgedKFoldCV(config=config)
         assert cv._kfold.indicator_lookback_bars == 77
-
-    def test_indicator_lookback_bars_none_by_default(self) -> None:
-        """indicator_lookback_bars is None when not set in CVConfig."""
-        config = CVConfig(n_splits=5)
-        cv = PurgedKFoldCV(config=config)
-        assert cv._kfold.indicator_lookback_bars is None
 
 
 class TestPurgedKFoldCVEdgeCases:

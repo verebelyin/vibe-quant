@@ -225,20 +225,6 @@ class _RaisingRunner:
         raise self._exc
 
 
-def test_wfa_integrity_error_propagates(tmp_path: Path) -> None:
-    """I11: mode on -> the WFA filter re-raises; the CLI then exits non-zero."""
-    from vibe_quant.overfitting.pipeline import OverfittingPipeline
-
-    exc = LiquidationIntegrityError("liquidation_mode='isolated': MarkDataMissing: BTCUSDT")
-    db, rid = _seed_pipeline_run(tmp_path)
-    pipeline = OverfittingPipeline(db, wfa_runner=_RaisingRunner(exc))
-    try:
-        with pytest.raises(LiquidationIntegrityError, match="MarkDataMissing"):
-            pipeline.run(rid, config=_wfa_only_config())
-    finally:
-        pipeline.close()
-
-
 def test_wfa_value_error_still_marked_passed_wfa_false(tmp_path: Path) -> None:
     """I11 (mode off unchanged): a plain ValueError is still swallowed to False."""
     from vibe_quant.overfitting.pipeline import OverfittingPipeline

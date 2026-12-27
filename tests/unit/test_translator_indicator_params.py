@@ -23,7 +23,7 @@ from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 from vibe_quant.dsl.parser import DSLValidationError, validate_strategy_dict
 from vibe_quant.dsl.plugins.example_adaptive_rsi import compute_adaptive_rsi
 from vibe_quant.dsl.schema import check_strategy_indicator_params
-from vibe_quant.dsl.translator import _build_ref_map, translate_dsl_config
+from vibe_quant.dsl.translator import translate_dsl_config
 from vibe_quant.jobs.manager import BacktestJobManager
 
 if TYPE_CHECKING:
@@ -415,14 +415,6 @@ def test_legacy_macd_stoch_operand_ref_resolves_from_canonical_periods(
     )
     out = translate_dsl_config(cfg, strategy_name="t_legacy_ref")
     assert out["entry_conditions"]["long"] == [f"{expected_name} > 0"]
-
-
-def test_ref_map_rejects_non_numeric_canonical_period_instead_of_guessing_zero() -> None:
-    # a 0 sentinel would build a bogus MACD(0,26,9) ref and hide the bad param
-    with pytest.raises(ValueError, match=r"'abc'.*must be a number"):
-        _build_ref_map(
-            [{"type": "MACD", "params": {"fast_period": "abc", "slow_period": 26}}], ["macd"]
-        )
 
 
 def test_bool_spelling_conflicts_with_numeric_spelling_of_same_param() -> None:

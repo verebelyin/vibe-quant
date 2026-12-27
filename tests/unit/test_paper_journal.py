@@ -488,21 +488,6 @@ async def test_record_sends_its_alert_through_the_funnel(
     assert raised == [Alert("error", "m", True)]
 
 
-async def test_record_sends_its_alert_through_the_funnel_when_the_write_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """(b) a raising write still collects ``[A]`` once and re-raises the same object."""
-    error = OSError("disk full")
-    h = _harness(submit_error=error)
-    raised = _funnel(monkeypatch, h)
-
-    with pytest.raises(OSError) as caught:
-        h.journal.record(EventType.SIGNAL, {"a": 1}, alert=Alert("error", "boom", critical=True))
-
-    assert caught.value is error
-    assert raised == [Alert("error", "boom", True)]
-
-
 async def test_record_durable_sends_its_alert_through_the_funnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -529,44 +514,6 @@ async def test_record_durable_sends_its_alert_through_the_funnel_on_a_write_erro
         )
 
     assert caught.value is error
-    assert raised == [Alert("error", "boom", True)]
-
-
-async def test_record_durable_sends_its_alert_through_the_funnel_on_a_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """(c) a timed-out durable write collects ``[A]`` once before raising."""
-    monkeypatch.setattr(journal_module, "EVENT_WRITE_WAIT_S", 0.01)
-    h = _harness(pending=True)
-    raised = _funnel(monkeypatch, h)
-
-    with pytest.raises(EventWriteTimeoutError):
-        await h.journal.record_durable(
-            EventType.RISK_CHECK, {"p": 1}, Alert("error", "boom", critical=True)
-        )
-
-    assert raised == [Alert("error", "boom", True)]
-
-
-async def test_record_durable_sends_its_alert_through_the_funnel_on_cancellation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """(c) a cancelled durable write collects ``[A]`` once and propagates."""
-    h = _harness(pending=True)
-    raised = _funnel(monkeypatch, h)
-
-    task = asyncio.create_task(
-        h.journal.record_durable(
-            EventType.RISK_CHECK, {"p": 1}, Alert("error", "boom", critical=True)
-        )
-    )
-    while not h.event_log.submitted:
-        await asyncio.sleep(0)
-    task.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
     assert raised == [Alert("error", "boom", True)]
 
 

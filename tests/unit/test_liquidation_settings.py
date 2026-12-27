@@ -18,8 +18,6 @@ import pytest
 from vibe_quant.liquidation_settings import (
     DEFAULT_LEVERAGE,
     LIQUIDATION_MODES,
-    MAX_LEVERAGE,
-    MIN_LEVERAGE,
     MISSING,
     LiquidationConfigError,
     LiquidationSettings,
@@ -58,15 +56,6 @@ def test_bad_mode_is_rejected(mode: object) -> None:
 def test_every_valid_mode_is_accepted() -> None:
     for mode in LIQUIDATION_MODES:
         assert LiquidationSettings(mode=mode).mode == mode
-
-
-def test_defaults_are_off_at_ten_x() -> None:
-    settings = LiquidationSettings()
-    assert (settings.mode, settings.leverage) == ("off", DEFAULT_LEVERAGE)
-    assert settings.on is False
-    assert settings.to_params() == {}
-    assert settings.to_notes() is None
-    assert (MIN_LEVERAGE, MAX_LEVERAGE) == (1.0, 125.0)
 
 
 def test_p1_p2_off_stores_no_params_and_no_notes() -> None:

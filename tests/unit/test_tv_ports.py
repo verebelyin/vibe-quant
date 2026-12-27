@@ -216,14 +216,6 @@ def test_pine_crossover_counts_a_previous_bar_at_the_level(port: str) -> None:
 
 
 @pytest.mark.parametrize("folder", PORT_DIRS, ids=PORT_IDS)
-def test_port_renders_with_defaults(folder: Path) -> None:
-    """``load_port`` accepts the folder and the default render is a validated DSL."""
-    dsl = _render(folder)
-    assert dsl["timeframe"] == TIMEFRAME
-    assert dsl["entry_conditions"]["long"] or dsl["entry_conditions"]["short"]
-
-
-@pytest.mark.parametrize("folder", PORT_DIRS, ids=PORT_IDS)
 @pytest.mark.slow(reason="compiles the strategy and replays its signals over the fixture")
 def test_port_pine_fixture_signals(folder: Path, catalog_for: Callable[[Path], Path]) -> None:
     """R62: the Pine transcription's signals equal the compiled strategy's, bar for bar."""

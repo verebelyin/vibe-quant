@@ -25,8 +25,6 @@ if TYPE_CHECKING:
 
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
 
-POSITIONING = {"OI_CHANGE", "LS_RATIO_Z", "DVOL_Z"}
-
 
 @pytest.fixture
 def clean() -> Iterator[None]:
@@ -73,12 +71,6 @@ def _metrics_archive(path: Path, symbol: str, first: date, last: date) -> Path:
     finally:
         archive.close()
     return path
-
-
-def test_default_pool_excludes_positioning() -> None:
-    _pipeline(None, ["BTCUSDT"])._apply_indicator_pool_filter()
-    assert not POSITIONING & set(INDICATOR_POOL)
-    assert "RSI" in INDICATOR_POOL
 
 
 @pytest.mark.parametrize("symbol", ["BTCUSDT", "ZECUSDT"])

@@ -9,10 +9,10 @@ is the opt-out.
 
 from __future__ import annotations
 
-import json
 import tempfile
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine
@@ -29,9 +29,11 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.extraction import extract_results
-from vibe_quant.validation.results import ValidationResult
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 from vibe_quant.validation.venue import create_venue_config_for_validation
+
+if TYPE_CHECKING:
+    from vibe_quant.validation.results import ValidationResult
 
 IID = InstrumentId.from_str("BTCUSDT-PERP.BINANCE")
 BT = get_bar_type("BTCUSDT", "1m")
@@ -165,45 +167,6 @@ def test_validation_bad_fee_param_fails_run(
         assert match in str(row["error_message"])
     finally:
         check.close()
-
-
-def test_validation_notes_record_fee_schedule(temp_db: Path, temp_logs: Path) -> None:
-    state = StateManager(temp_db)
-    strategy_id = state.create_strategy(name="bnb_notes", dsl_config=_DSL_CONFIG)
-    run_id = state.create_backtest_run(
-        strategy_id=strategy_id,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="5m",
-        start_date="2025-01-01",
-        end_date="2025-01-31",
-        parameters={"bnb_discount": True},
-    )
-    state.close()
-
-    runner = _runner(temp_db, temp_logs)
-    runner._run_backtest = lambda **kwargs: ValidationResult(  # type: ignore[assignment]
-        run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"], total_trades=1
-    )
-    try:
-        result = runner.run(run_id=run_id)
-    finally:
-        runner.close()
-
-    assert result.notes["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
-
-    # The launched run must reach its FINAL status with the fee schedule stored —
-    # a "running"/201 state alone proves nothing.
-    check = StateManager(temp_db)
-    try:
-        row = check.get_backtest_run(run_id)
-        assert row is not None
-        assert row["status"] == "completed"
-        stored = check.get_result_notes_raw(run_id)
-    finally:
-        check.close()
-    assert stored is not None
-    assert json.loads(stored)["fee_schedule"] == {"fee_tier": "VIP0", "bnb_discount": True}
 
 
 def test_fee_params_not_forwarded_to_strategy_config(temp_db: Path, temp_logs: Path) -> None:

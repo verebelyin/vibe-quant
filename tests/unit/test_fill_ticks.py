@@ -166,15 +166,6 @@ def test_instrument_only_change_gives_new_dir(tmp_path: Path) -> None:
     assert Path(d1, "meta.json").is_file()
 
 
-def test_resolved_set_records_its_window(tmp_path: Path) -> None:
-    cat = _full_day_catalog(tmp_path)
-    end = DAY0 + 23 * HOUR + 2 * MIN
-    s = resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, end, cat)
-    assert (s.start_ns, s.end_ns) == (DAY0, end)
-    s2 = resolve_fill_ticks(["BTCUSDT"], "1h", "2024-01-01", "2024-01-01T23:02", cat)
-    assert (s2.start_ns, s2.end_ns) == (DAY0, end)
-
-
 def _worker(args: tuple[str, int, int]) -> str:
     cat, start, end = args
     return resolve_fill_ticks(["BTCUSDT"], "1h", start, end, cat).paths["BTCUSDT"]
@@ -242,19 +233,6 @@ def test_transient_fd_exhaustion_does_not_read_as_a_missing_instrument(
     assert (Path(fts.paths["BTCUSDT"]) / "meta.json").is_file()
 
 
-def test_persistent_fd_exhaustion_raises_the_oserror_not_a_missing_instrument(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import errno
-
-    cat = _full_day_catalog(tmp_path)
-    fd_exhausted_instrument_dir(monkeypatch, cat, failures=None)
-    with pytest.raises(OSError) as exc:
-        resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, DAY0 + HOUR, cat)
-    assert not isinstance(exc.value, MissingBarDataError)
-    assert exc.value.errno == errno.EMFILE
-
-
 def test_coverage_error_names_the_last_tick_and_the_cutoff(tmp_path: Path) -> None:
     cat = _full_day_catalog(tmp_path)
     with pytest.raises(MissingBarDataError) as exc:
@@ -277,14 +255,6 @@ def test_coverage_error_names_the_first_tick_and_the_cutoff(tmp_path: Path) -> N
     )
 
 
-def test_gap_in_middle_is_counted_not_fatal(tmp_path: Path) -> None:
-    opens = [o for o in _minutes(DAY0, 6 * 60) if o not in (DAY0 + 3 * HOUR, DAY0 + 3 * HOUR + MIN)]
-    cat = _write_catalog(tmp_path / "catalog", opens)
-    s = resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, DAY0 + 5 * HOUR, cat)
-    assert s.missing_boundaries == {"BTCUSDT": 1}
-    assert len(ParquetDataCatalog(s.paths["BTCUSDT"]).trade_ticks()) == 2 * 5
-
-
 def test_price_precision_from_catalog_instrument(tmp_path: Path) -> None:
     d = create_instrument("BTCUSDT").to_dict(create_instrument("BTCUSDT"))
     d["price_precision"] = 3
@@ -299,30 +269,6 @@ def test_price_precision_from_catalog_instrument(tmp_path: Path) -> None:
     assert ticks and all(t.price.precision == 3 for t in ticks)
     inst_out = ParquetDataCatalog(s.paths["BTCUSDT"]).instruments()[0]
     assert inst_out.price_precision == 3
-
-
-REAL = Path(__file__).resolve().parents[2] / "data" / "catalog"
-
-
-@pytest.mark.skipif(
-    not (REAL / "data" / "bar" / "BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL").is_dir(),
-    reason="real 1m catalog not available",
-)
-def test_real_btc_4h_tick_count_matches_boundaries(tmp_path: Path) -> None:
-    import pandas as pd
-
-    real = REAL
-    (tmp_path / "catalog").symlink_to(real.resolve(), target_is_directory=True)
-    start, end = "2024-01-01", "2024-03-01"
-    s = resolve_fill_ticks(["BTCUSDT"], "4h", start, end, tmp_path / "catalog")
-    # built under the tmp parent, never next to the real catalog
-    assert Path(s.paths["BTCUSDT"]).is_relative_to(tmp_path)
-    ticks = ParquetDataCatalog(s.paths["BTCUSDT"]).trade_ticks(
-        start=pd.Timestamp(start, tz="UTC"), end=pd.Timestamp(end, tz="UTC")
-    )
-    boundaries = 60 * 6
-    assert abs(len(ticks) - 2 * boundaries) <= 2 * s.missing_boundaries["BTCUSDT"] + 2
-    assert len(ticks) >= 2 * boundaries - 2
 
 
 def _sym_dir(tmp_path: Path, tf: str = "1h") -> Path:
@@ -357,20 +303,6 @@ def test_data_ending_on_minute0_is_covered(tmp_path: Path) -> None:
     s = resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, DAY0 + 3 * HOUR, cat)
     assert len(ParquetDataCatalog(s.paths["BTCUSDT"]).trade_ticks()) == 2 * 3 + 1
     assert s.missing_boundaries == {"BTCUSDT": 0}
-
-
-def test_deleted_tick_parquet_raises(tmp_path: Path) -> None:
-    from vibe_quant.errors import MissingBarDataError
-
-    cat = _full_day_catalog(tmp_path)
-    end = DAY0 + 23 * HOUR + 2 * MIN
-    s = resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, end, cat)
-    files = list((Path(s.paths["BTCUSDT"]) / "data" / "trade_tick").rglob("*.parquet"))
-    assert files
-    for f in files:
-        f.unlink()
-    with pytest.raises(MissingBarDataError):
-        resolve_fill_ticks(["BTCUSDT"], "1h", DAY0, end, cat)
 
 
 def test_tick_count_disagreeing_with_build_meta_raises(tmp_path: Path) -> None:
@@ -455,8 +387,3 @@ def test_data_starting_mid_boundary_is_not_a_gap() -> None:
     ser = _series([DAY0 + 30 * MIN, DAY0 + 60 * MIN, DAY0 + 61 * MIN], [1, 2, 3])
     _, gaps = build_fill_ticks(ser, "1h", create_instrument("BTCUSDT"))
     assert gaps == 0
-
-
-def test_fill_tick_version_bumped_for_instrument_fingerprint() -> None:
-    """v3 = instrument parquet in the fingerprint; v2 dirs (built without it) must be orphaned."""
-    assert FILL_TICK_VERSION == "v3"

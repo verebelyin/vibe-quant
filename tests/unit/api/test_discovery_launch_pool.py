@@ -236,27 +236,3 @@ async def test_launch_default_pool_unchanged(
     assert run is not None
     assert "indicator_pool" not in run["parameters"]
     assert "--indicator-pool" not in popen.call_args.args[0]
-
-
-async def test_launch_validates_through_the_shared_validator(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """P5: the launch path validates via operators.validate_indicator_pool."""
-    from vibe_quant.discovery import operators
-
-    seen: list[list[str]] = []
-    real = operators.validate_indicator_pool
-
-    def spy(names: object) -> None:
-        seen.append(list(names))  # type: ignore[call-overload]
-        real(names)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(operators, "validate_indicator_pool", spy)
-    ac, _state, job_mgr = client
-
-    with _PopenPatch(job_mgr):
-        r = await ac.post("/api/discovery/launch", json={**_BODY, "indicator_pool": ["RSI"]})
-
-    assert r.status_code == 201, r.text
-    assert seen == [["RSI"]]

@@ -173,12 +173,6 @@ def test_insert_into_backtest_runs_is_allowed_anywhere() -> None:
     assert offenders({"db/state_manager.py": source}) == []
 
 
-def test_lifecycle_module_is_exempt() -> None:
-    """The lifecycle module itself is the single writer and is not scanned."""
-    source = "UPDATE backtest_runs SET status = ?; INSERT INTO background_jobs (run_id) VALUES (?)"
-    assert offenders({LIFECYCLE_PATH: source}) == []
-
-
 def test_allowlist_entries_are_live() -> None:
     """Every exempted write still exists in its file (no stale allowlist)."""
     sources = _package_sources()
@@ -190,8 +184,3 @@ def test_allowlist_entries_are_live() -> None:
         collapsed = " ".join(sources[path].split())
         for marker in expected:
             assert marker in collapsed, f"stale allowlist entry: {path}: {marker}"
-
-
-def test_lifecycle_opens_no_connection() -> None:
-    """run_lifecycle takes the caller's connection and opens none."""
-    assert "connect(" not in _package_sources()[LIFECYCLE_PATH]

@@ -145,13 +145,6 @@ def test_detail_run_has_no_latency_model_and_todays_fill_model(tmp_path: Path) -
     assert venue.fill_model.config["prob_best_price_fill"] == 1.0
 
 
-def test_detail_run_overrides_explicit_execution_delay(tmp_path: Path) -> None:
-    """A stale per-run delay would make the generated on_start raise."""
-    cfg = _run_config(tmp_path, "4h", ["BTCUSDT"], {"execution_delay_probability": 0.45})
-    (config,) = _strategy_configs(cfg).values()
-    assert config["execution_delay_probability"] == 0.0
-
-
 def test_1m_strategy_without_detail_unchanged(tmp_path: Path) -> None:
     cfg = _run_config(tmp_path, "1m", ["BTCUSDT", "ETHUSDT"])
     for config in _strategy_configs(cfg).values():

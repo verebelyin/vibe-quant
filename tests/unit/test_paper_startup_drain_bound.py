@@ -48,6 +48,9 @@ if TYPE_CHECKING:
     import pytest
 
 _TRADER = "PAPER-007"
+# The bound also covers the start-up steps a test does NOT hang: at 0.05 s a loaded machine
+# missed it on a healthy one and the wrong alert came first.
+_STALL_S = 0.5
 _REAL_DRAIN = PaperCommandQueue.claim_startup_halts
 _REAL_SWEEP = PaperCommandQueue.fail_stale_running
 _REAL_CHECKPOINT = StatePersistence.save_checkpoint
@@ -113,7 +116,7 @@ async def test_hung_startup_drain_starts_blocked_and_alerts_once(
     """A drain that never answers: the start continues within the bound, entries are
     blocked, ONE critical alert reaches Telegram; the queued kill still halts when the
     claim finally returns, the channel lifts nothing past it and says so."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold = threading.Event()
     _slow_drain(monkeypatch, hold, 30)
     (kill_id,) = _enqueue(seeded["db"], ("kill", {"message": "kill switch: test"}))
@@ -192,7 +195,7 @@ async def test_hung_stale_command_sweep_starts_bounded_and_alerts_once(
 ) -> None:
     """The start-up sweep of rows a dead process left 'running' shares the command
     worker; one that never answers used to hold the start for good with no word."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold = threading.Event()
 
     def sweep(queue: PaperCommandQueue, trader_id: str, message: str) -> int:
@@ -255,7 +258,7 @@ async def test_hung_initial_checkpoint_blocks_entries_until_it_is_saved(
     """The first checkpoint write waited on the state store without a bound; bounded, it
     let the node trade with no crash persistence. Entries now stay paused (ONE critical
     alert) until it is saved; a good command claim lifts nothing, the late save does."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold = threading.Event()
     _slow_checkpoint(monkeypatch, hold)
     chat = _Chat()
@@ -290,7 +293,7 @@ async def test_late_initial_checkpoint_keeps_a_channel_block(
 ) -> None:
     """Checkpoint and drain both hang: the late save lifts only its own block; entries
     resume once the command channel answers too."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold_checkpoint, hold_drain = threading.Event(), threading.Event()
     _slow_checkpoint(monkeypatch, hold_checkpoint)
     _slow_drain(monkeypatch, hold_drain, 30)
@@ -323,7 +326,7 @@ async def test_failed_late_initial_checkpoint_keeps_entries_blocked_and_alerts(
 ) -> None:
     """A hung first write that then raises: still unsaved, so entries stay blocked (fail
     closed) and ONE more critical alert names the error class, never its text."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold = threading.Event()
     _slow_checkpoint(monkeypatch, hold, fail=True)
     chat = _Chat()
@@ -356,7 +359,7 @@ async def test_failed_late_checkpoint_block_clears_on_a_later_save_then_operator
 ) -> None:
     """After the late failure a resume is re-paused until a LATER save succeeds; that save
     lifts only the block (no self-resume), then the operator's resume sticks."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold, later = threading.Event(), threading.Event()
     calls: list[int] = []
 

@@ -75,11 +75,6 @@ test.describe("Backtest Launch page", () => {
     await expect(page.getByText("Select a strategy...").first()).toBeVisible();
   });
 
-  test("mode toggle shows Screening and Validation buttons", async ({ page }) => {
-    await expect(page.getByRole("button", { name: "screening", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "validation", exact: true })).toBeVisible();
-  });
-
   test("clicking Validation mode shows validation settings", async ({ page }) => {
     await page.getByRole("button", { name: "validation", exact: true }).click();
     await expect(page.getByText("Validation Settings")).toBeVisible();

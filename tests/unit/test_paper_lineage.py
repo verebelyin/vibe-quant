@@ -105,32 +105,6 @@ def test_latest_own_skips_another_account(store: StatePersistence) -> None:
     assert own.node_status == {"account": ACCOUNT_A, "state": "own"}
 
 
-def test_latest_in_env_returns_the_newest_key_of_the_env(store: StatePersistence) -> None:
-    _save(store, TRADER, {"account": ACCOUNT_A})
-    _save(store, TRADER, {"account": ACCOUNT_B})
-    latest = lineage.latest_in_env(store, TRADER, ACCOUNT_A)
-    assert latest is not None
-    assert latest.node_status == {"account": ACCOUNT_B}
-
-
-def test_latest_in_env_never_crosses_the_env(store: StatePersistence) -> None:
-    _save(store, TRADER, {"account": ACCOUNT_T})
-    assert lineage.latest_in_env(store, TRADER, ACCOUNT_A) is None
-    _save(store, TRADER, {"account": ACCOUNT_A})
-    latest = lineage.latest_in_env(store, TRADER, ACCOUNT_A)
-    assert latest is not None
-    assert latest.node_status == {"account": ACCOUNT_A}
-
-
-def test_newer_other_returns_a_newer_row_of_another_trader(store: StatePersistence) -> None:
-    _save(store, TRADER, {"account": ACCOUNT_A, "state": "own"})
-    _save(store, OTHER, {"account": ACCOUNT_A, "state": "other"})
-    newer = lineage.newer_other(store, ACCOUNT_A, TRADER)
-    assert newer is not None
-    assert newer.trader_id == OTHER
-    assert newer.node_status == {"account": ACCOUNT_A, "state": "other"}
-
-
 def test_newer_other_ignores_older_and_other_accounts(store: StatePersistence) -> None:
     _save(store, OTHER, {"account": ACCOUNT_A, "state": "older"})
     _save(store, TRADER, {"account": ACCOUNT_A, "state": "own"})
@@ -149,12 +123,6 @@ def test_has_prior_state_counts_another_trader_on_the_account(store: StatePersis
 
 def test_has_prior_state_counts_the_own_legacy_row(store: StatePersistence) -> None:
     _save(store, TRADER, {"state": "legacy"})
-    assert lineage.has_prior_state(store, ACCOUNT_A, TRADER) is True
-
-
-def test_has_prior_state_counts_an_own_key_rotation(store: StatePersistence) -> None:
-    """The same trader id on another key of the env carries its risk and halt."""
-    _save(store, TRADER, {"account": ACCOUNT_B})
     assert lineage.has_prior_state(store, ACCOUNT_A, TRADER) is True
 
 

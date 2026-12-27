@@ -334,39 +334,6 @@ def test_scaffold_banned_import_returns_codegen_failed(
     assert "banned_import" in (cached["error"] or "")
 
 
-def test_scaffold_mypy_failure_returns_codegen_failed(
-    client: TestClient,
-    sm: StateManager,
-    _stub_codegen: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(indicator_scaffold, "run_mypy", lambda _p: (False, "incompatible types"))
-    ext_id = _seed_extraction_with_proposals(
-        sm, proposals=[{"name": "bad_b", "formula": "ema(close, period)"}]
-    )
-    out = _scaffold(client, ext_id, 0)
-    assert out["status_code"] == 422
-    detail = out["body"]["detail"]
-    assert detail["status"] == "codegen_failed"
-    assert detail["error"].startswith("mypy_fail")
-    assert not (_stub_codegen / "proposed_bad_b.py").exists()
-
-
-def test_scaffold_syntax_error_returns_codegen_failed(
-    client: TestClient,
-    sm: StateManager,
-    _stub_codegen: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(indicator_scaffold, "_run_claude_codegen", lambda _p: "def x(:\n")
-    ext_id = _seed_extraction_with_proposals(sm, proposals=[{"name": "bad_c", "formula": "f"}])
-    out = _scaffold(client, ext_id, 0)
-    assert out["status_code"] == 422
-    detail = out["body"]["detail"]
-    assert detail["status"] == "codegen_failed"
-    assert detail["error"].startswith("syntax_error")
-
-
 # ---------- status=already_scaffolded + force ----------
 
 

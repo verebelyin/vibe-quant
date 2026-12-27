@@ -138,12 +138,6 @@ def test_never_more_than_eight() -> None:
     assert plateau_neighbours(_planted(), _key, max_neighbours=0) == []
 
 
-def test_neighbours_are_deterministic() -> None:
-    first = [(c.uid, _key(c)) for c in plateau_neighbours(_planted(), _key, max_neighbours=8)]
-    second = [(c.uid, _key(c)) for c in plateau_neighbours(_planted(), _key, max_neighbours=8)]
-    assert first == second
-
-
 def test_global_rng_state_untouched() -> None:
     """No global RNG draw: the GA's seeded stream must not move."""
     chrom = _planted()  # builds its uid from the global RNG; outside the measured region

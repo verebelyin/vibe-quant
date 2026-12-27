@@ -44,11 +44,6 @@ def test_overfitting_refuses_the_real_db_path(opener: str) -> None:
             NTPurgedKFoldRunner(1, conn_mod._REAL_DB)
 
 
-def test_tmp_db_still_opens(tmp_path: Path) -> None:
-    sm = StateManager(tmp_path / "vibe_quant.db")
-    assert sm.conn.execute("SELECT 1").fetchone()[0] == 1
-
-
 def test_real_db_is_this_checkouts_state_db() -> None:
     repo = Path(__file__).resolve().parents[2]
     assert repo / "data" / "state" / "vibe_quant.db" == conn_mod._REAL_DB

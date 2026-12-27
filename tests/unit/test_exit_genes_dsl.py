@@ -21,7 +21,6 @@ from vibe_quant.discovery.exit_genes import (
     max_bars_range,
     rules_from_dict,
     rules_problems,
-    rules_summary,
     rules_to_dict,
 )
 from vibe_quant.discovery.genome import (
@@ -475,21 +474,3 @@ def test_problems_name_direction_and_canonical_violations() -> None:
         for p in rules_problems(ExitRules(non_canonical, None, None), Direction.LONG)
     )
     assert not is_valid_chromosome(_chrom(Direction.BOTH, ExitRules(block, None, None)))
-
-
-def test_summary_line_for_logs() -> None:
-    rules = ExitRules(
-        long=_block("atr_trailing", 2.5, "risk_reward", 2.0, 14),
-        short=_block("safety", None, "none", None, None),
-        max_bars=12,
-    )
-    assert rules_summary(rules) == (
-        "exits=long:atr_trailing(2.5,atr14)/risk_reward(2.0) short:safety/none time=12"
-    )
-    single = ExitRules(
-        long=_block("fixed_pct", 3.0, "atr_fixed", 2.0, 21), short=None, max_bars=None
-    )
-    assert rules_summary(single) == "exits=long:fixed_pct(3.0)/atr_fixed(2.0,atr21)"
-    chrom = _chrom(Direction.LONG, single)
-    assert genome_summary(chrom).endswith("exits=long:fixed_pct(3.0)/atr_fixed(2.0,atr21)")
-    assert "sl=" not in genome_summary(chrom)

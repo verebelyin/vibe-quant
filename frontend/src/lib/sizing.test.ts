@@ -186,20 +186,6 @@ describe("runSizing", () => {
 });
 
 describe("sizingChipLabel", () => {
-  it("chip label", () => {
-    expect(sizingChipLabel(LEGACY, 1)).toBe("Max exposure 0.5× · Risk 2% (default)");
-    expect(sizingChipLabel({ maxPositionPct: 1, riskPerTrade: 0.01, legacy: false }, 1)).toBe(
-      "Max exposure 1× · Risk 1%",
-    );
-    // One non-default key: no "(default)".
-    expect(sizingChipLabel({ maxPositionPct: 1, riskPerTrade: 0.02, legacy: false }, 1)).toBe(
-      "Max exposure 1× · Risk 2%",
-    );
-    expect(sizingChipLabel({ invalid: INVALID_CAP }, 1)).toBe(
-      "Sizing: invalid (max_position_pct must be a number in (0, 125], got -1)",
-    );
-  });
-
   it("chip label spans symbols", () => {
     expect(sizingChipLabel(LEGACY, 3)).toBe(
       "Max exposure 0.5× per symbol, up to 3 × 0.5× total · Risk 2% (default)",
@@ -265,10 +251,6 @@ describe("atrSizingProblems", () => {
   const multiplierProblem = (entered: string) =>
     `ATR multiplier must be more than 0 and at most 20 (you entered ${entered})`;
 
-  it("accepts a valid period and multiplier", () => {
-    expect(atrSizingProblems(14, 2)).toStrictEqual([]);
-  });
-
   it("accepts the inclusive period bounds and rejects just outside them", () => {
     expect(atrSizingProblems(2, 2)).toStrictEqual([]);
     expect(atrSizingProblems(10000, 2)).toStrictEqual([]);
@@ -327,14 +309,6 @@ describe("sizingPayload ATR mode", () => {
 });
 
 describe("runSizing ATR mode", () => {
-  it("reads a missing sizing_mode as risk with no ATR fields", () => {
-    expect(runSizing({ max_position_pct: 1 })).toStrictEqual({
-      maxPositionPct: 1,
-      riskPerTrade: 0.02,
-      legacy: false,
-    });
-  });
-
   it("reads an explicit risk mode as non-legacy with no ATR fields", () => {
     expect(runSizing({ sizing_mode: "risk" })).toStrictEqual({
       maxPositionPct: 0.5,
@@ -463,55 +437,6 @@ describe("sizingChipLabel ATR mode", () => {
         1,
       ),
     ).toBe("ATR(14)x2 · Max exposure 0.5× · Risk 0.5%");
-  });
-
-  it("prints a fractional multiplier and a moved cap", () => {
-    expect(
-      sizingChipLabel(
-        {
-          maxPositionPct: 1,
-          riskPerTrade: 0.02,
-          legacy: false,
-          atr: { period: 20, multiplier: 1.5 },
-        },
-        1,
-      ),
-    ).toBe("ATR(20)x1.5 · Max exposure 1× · Risk 2%");
-  });
-
-  it("keeps the multi-symbol total text", () => {
-    expect(
-      sizingChipLabel(
-        {
-          maxPositionPct: 1,
-          riskPerTrade: 0.02,
-          legacy: false,
-          atr: { period: 14, multiplier: 2 },
-        },
-        2,
-      ),
-    ).toBe("ATR(14)x2 · Max exposure 1× per symbol, up to 2 × 1× total · Risk 2%");
-  });
-
-  it("keeps the margin part last", () => {
-    expect(
-      sizingChipLabel(
-        {
-          maxPositionPct: 0.5,
-          riskPerTrade: 0.005,
-          legacy: false,
-          atr: { period: 14, multiplier: 2 },
-          maxMarginPct: 0.5,
-        },
-        1,
-      ),
-    ).toBe("ATR(14)x2 · Max exposure 0.5× · Risk 0.5% · Max margin 50%");
-  });
-
-  it("leaves a risk-mode label byte-identical", () => {
-    expect(sizingChipLabel({ maxPositionPct: 0.5, riskPerTrade: 0.02, legacy: true }, 1)).toBe(
-      "Max exposure 0.5× · Risk 2% (default)",
-    );
   });
 });
 

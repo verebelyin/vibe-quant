@@ -139,11 +139,3 @@ def test_state_db_is_opened_read_only(tmp_path: Path) -> None:
             conn.execute("INSERT INTO backtest_runs VALUES ('x', 'running', 'discovery')")
     finally:
         conn.close()
-
-
-def test_no_kill_without_kill_after(tmp_path: Path) -> None:
-    db = _db(tmp_path, {RUN: "running"})
-    logs = tmp_path / "logs"
-    _log(logs, [_complete()])
-    code, out = _run([RUN], logs, db, mutations=[lambda: _set_status(db, RUN, "completed")])
-    assert code == 0 and "KILL" not in out

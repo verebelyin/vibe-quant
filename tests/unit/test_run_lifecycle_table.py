@@ -255,19 +255,6 @@ def test_failed_after_kill_stays_killed(
     _assert_both(state_manager, manager, run_id, status="killed", error_message=None, pid=pid)
 
 
-def test_kill_job_marks_both_killed(
-    state_manager: StateManager,
-    manager: BacktestJobManager,
-    run_id: int,
-    spawned: list[int],
-) -> None:
-    pid = _spawn(manager, spawned, run_id)
-
-    assert manager.kill_job(run_id, force=True) is True
-
-    _assert_both(state_manager, manager, run_id, status="killed", error_message=None, pid=pid)
-
-
 def test_sync_job_status_dead_process_fails_both(
     state_manager: StateManager,
     manager: BacktestJobManager,

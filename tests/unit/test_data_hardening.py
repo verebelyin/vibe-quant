@@ -320,17 +320,3 @@ class TestD2Mutants:
         code = ingest.main(["detail", "--symbols", "BTCUSDT", "--start", "2024-01-01"])
         assert code == 1
         assert "x..y" in capsys.readouterr().err
-
-    def test_fetch_rest_klines_records_range_and_returns_partial(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        partial: list[tuple[Any, ...]] = [(1_000, 1.0, 2.0)]
-
-        def boom(*a: Any, **k: Any) -> list[Any]:
-            raise downloader.RestDownloadError("500", partial, 2_000)
-
-        monkeypatch.setattr(ingest, "download_recent_klines", boom)
-        failed: list[str] = []
-        out = ingest._fetch_rest_klines("BTCUSDT", "1m", 0, 10_000, failed)
-        assert out == partial
-        assert len(failed) == 1

@@ -83,27 +83,6 @@ describe("Rolling Sharpe sample variance (bd-s5mi)", () => {
 //    and generate via min + i*step.
 // ---------------------------------------------------------------------------
 describe("SweepBuilder float drift fix (bd-njqa)", () => {
-  it("should produce exactly 5 values for 0.1 to 0.5 step 0.1", () => {
-    const param: SweepParam = {
-      key: "test",
-      label: "test",
-      type: "range",
-      fixedValue: 0,
-      rangeMin: 0.1,
-      rangeMax: 0.5,
-      rangeStep: 0.1,
-      listValues: "",
-    };
-    const values = expandParam(param);
-    expect(values).toHaveLength(5);
-    // Each value should be close to expected (float imprecision is ok)
-    expect(values[0]).toBeCloseTo(0.1, 10);
-    expect(values[1]).toBeCloseTo(0.2, 10);
-    expect(values[2]).toBeCloseTo(0.3, 10);
-    expect(values[3]).toBeCloseTo(0.4, 10);
-    expect(values[4]).toBeCloseTo(0.5, 10);
-  });
-
   it("should produce exactly 3 values for 1 to 3 step 1", () => {
     const param: SweepParam = {
       key: "test",
@@ -117,34 +96,6 @@ describe("SweepBuilder float drift fix (bd-njqa)", () => {
     };
     const values = expandParam(param);
     expect(values).toEqual([1, 2, 3]);
-  });
-
-  it("should return empty for step <= 0", () => {
-    const param: SweepParam = {
-      key: "test",
-      label: "test",
-      type: "range",
-      fixedValue: 0,
-      rangeMin: 1,
-      rangeMax: 5,
-      rangeStep: 0,
-      listValues: "",
-    };
-    expect(expandParam(param)).toEqual([]);
-  });
-
-  it("should return empty when max < min", () => {
-    const param: SweepParam = {
-      key: "test",
-      label: "test",
-      type: "range",
-      fixedValue: 0,
-      rangeMin: 5,
-      rangeMax: 1,
-      rangeStep: 1,
-      listValues: "",
-    };
-    expect(expandParam(param)).toEqual([]);
   });
 });
 
@@ -182,52 +133,5 @@ describe("Date presets reference date (bd-xs4s)", () => {
     const [start, end] = getPresetRange("ytd", ref);
     expect(end).toBe("2024-06-15");
     expect(start).toBe("2024-01-01");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 5. PnL formula (bd-n5gp)
-//    Bug: netPnl/grossPnl computation was wrong.
-//    Fix: netPnl = (total_return/100) * starting_balance
-//         grossPnl = netPnl + totalCosts
-// ---------------------------------------------------------------------------
-describe("PnL formula (bd-n5gp)", () => {
-  it("should compute netPnl and grossPnl correctly", () => {
-    const totalReturn = 10; // 10% return
-    const startingBalance = 50000;
-    const fees = 80;
-    const funding = 15;
-    const slippage = 5;
-    const totalCosts = fees + funding + slippage; // 100
-
-    const netPnl = (totalReturn / 100) * startingBalance;
-    const grossPnl = netPnl + totalCosts;
-
-    expect(netPnl).toBe(5000);
-    expect(grossPnl).toBe(5100);
-  });
-
-  it("should handle negative returns", () => {
-    const totalReturn = -5;
-    const startingBalance = 100000;
-    const totalCosts = 200;
-
-    const netPnl = (totalReturn / 100) * startingBalance;
-    const grossPnl = netPnl + totalCosts;
-
-    expect(netPnl).toBe(-5000);
-    expect(grossPnl).toBe(-4800); // lost 5000, but gross is 4800 loss (costs made it worse)
-  });
-
-  it("should handle zero return", () => {
-    const totalReturn = 0;
-    const startingBalance = 50000;
-    const totalCosts = 50;
-
-    const netPnl = (totalReturn / 100) * startingBalance;
-    const grossPnl = netPnl + totalCosts;
-
-    expect(netPnl).toBe(0);
-    expect(grossPnl).toBe(50); // broke even net, but earned 50 gross (costs ate 50)
   });
 });

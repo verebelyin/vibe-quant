@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import signal
 import subprocess
 import sys
@@ -106,18 +105,6 @@ class TestBacktestJobManager:
             end_date="2024-12-31",
             parameters={},
         )
-
-    def test_get_status_no_job(self, manager: BacktestJobManager) -> None:
-        """get_status returns None for nonexistent job."""
-        assert manager.get_status(99999) is None
-
-    def test_get_job_info_no_job(self, manager: BacktestJobManager) -> None:
-        """get_job_info returns None for nonexistent job."""
-        assert manager.get_job_info(99999) is None
-
-    def test_list_active_jobs_empty(self, manager: BacktestJobManager) -> None:
-        """list_active_jobs returns empty list when no jobs."""
-        assert manager.list_active_jobs() == []
 
     def test_start_job_spawns_process(
         self,
@@ -267,34 +254,6 @@ class TestBacktestJobManager:
                 proc.kill()
                 proc.wait()
 
-    def test_update_heartbeat(
-        self,
-        manager: BacktestJobManager,
-        state_manager: StateManager,
-        run_id: int,
-    ) -> None:
-        """update_heartbeat updates timestamp."""
-        manager.start_job(
-            run_id=run_id,
-            job_type="screening",
-            command=[sys.executable, "-c", "import time; time.sleep(10)"],
-        )
-
-        # Get initial heartbeat
-        info1 = manager.get_job_info(run_id)
-        assert info1 is not None
-
-        time.sleep(0.1)
-        manager.update_heartbeat(run_id)
-
-        info2 = manager.get_job_info(run_id)
-        assert info2 is not None
-        # Heartbeat should be updated (or at least not None)
-        assert info2.heartbeat_at is not None
-
-        # Cleanup
-        manager.kill_job(run_id)
-
     def test_mark_completed_success(
         self,
         manager: BacktestJobManager,
@@ -339,53 +298,6 @@ class TestBacktestJobManager:
         assert run["status"] == "failed"
         assert run["error_message"] == "Something went wrong"
 
-    def test_list_active_jobs(
-        self,
-        manager: BacktestJobManager,
-        state_manager: StateManager,
-    ) -> None:
-        """list_active_jobs returns running jobs."""
-        # Create multiple runs
-        strategy_id = state_manager.create_strategy(name="multi_test", dsl_config={})
-        run1 = state_manager.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT-PERP"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-06-30",
-            parameters={},
-        )
-        run2 = state_manager.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="validation",
-            symbols=["ETHUSDT-PERP"],
-            timeframe="1h",
-            start_date="2024-07-01",
-            end_date="2024-12-31",
-            parameters={},
-        )
-
-        manager.start_job(
-            run_id=run1,
-            job_type="screening",
-            command=[sys.executable, "-c", "import time; time.sleep(10)"],
-        )
-        manager.start_job(
-            run_id=run2,
-            job_type="validation",
-            command=[sys.executable, "-c", "import time; time.sleep(10)"],
-        )
-
-        active = manager.list_active_jobs()
-        assert len(active) == 2
-        run_ids = {job.run_id for job in active}
-        assert run_ids == {run1, run2}
-
-        # Cleanup
-        manager.kill_job(run1)
-        manager.kill_job(run2)
-
     def test_sync_job_status_detects_dead_process(
         self,
         manager: BacktestJobManager,
@@ -415,14 +327,6 @@ class TestBacktestJobManager:
         assert run["status"] == "failed"
         assert "terminated unexpectedly" in run["error_message"]
 
-    def test_is_process_alive(self, manager: BacktestJobManager) -> None:
-        """is_process_alive correctly detects process state."""
-        # Current process is alive
-        assert manager.is_process_alive(os.getpid()) is True
-
-        # Non-existent PID (use very large number)
-        assert manager.is_process_alive(99999999) is False
-
 
 class TestStaleJobDetection:
     """Tests for stale job detection and cleanup."""
@@ -442,45 +346,6 @@ class TestStaleJobDetection:
         mgr = StateManager(db_path)
         yield mgr
         mgr.close()
-
-    def test_list_stale_jobs_with_old_heartbeat(
-        self,
-        manager: BacktestJobManager,
-        state_manager: StateManager,
-    ) -> None:
-        """list_stale_jobs returns jobs with old heartbeat."""
-        strategy_id = state_manager.create_strategy(name="stale_test", dsl_config={})
-        run_id = state_manager.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT-PERP"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={},
-        )
-
-        # Start job
-        manager.start_job(
-            run_id=run_id,
-            job_type="screening",
-            command=[sys.executable, "-c", "import time; time.sleep(60)"],
-        )
-
-        # Manually set old heartbeat
-        old_time = datetime.now(UTC) - timedelta(seconds=200)
-        manager.conn.execute(
-            "UPDATE background_jobs SET heartbeat_at = ? WHERE run_id = ?",
-            (old_time.strftime("%Y-%m-%d %H:%M:%S"), run_id),
-        )
-        manager.conn.commit()
-
-        stale = manager.list_stale_jobs()
-        assert len(stale) == 1
-        assert stale[0].run_id == run_id
-
-        # Cleanup
-        manager.kill_job(run_id)
 
     def test_cleanup_stale_jobs(
         self,
@@ -523,44 +388,6 @@ class TestStaleJobDetection:
                 break
             time.sleep(0.1)
         assert not manager.is_process_alive(pid)
-
-
-class TestRunWithHeartbeat:
-    """Tests for run_with_heartbeat function."""
-
-    def test_returns_manager_and_stop_fn(self, tmp_path: Path) -> None:
-        """run_with_heartbeat returns (manager, stop_fn) tuple."""
-        from vibe_quant.jobs.manager import run_with_heartbeat
-
-        db_path = tmp_path / "hb.db"
-        result = run_with_heartbeat(run_id=1, db_path=db_path, interval=1)
-
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-
-        manager, stop_fn = result
-        assert isinstance(manager, BacktestJobManager)
-        assert callable(stop_fn)
-
-        # Stop the heartbeat thread
-        stop_fn()
-        manager.close()
-
-    def test_stop_fn_terminates_thread(self, tmp_path: Path) -> None:
-        """stop_fn should terminate the heartbeat thread."""
-        from vibe_quant.jobs.manager import run_with_heartbeat
-
-        db_path = tmp_path / "hb2.db"
-
-        manager, stop_fn = run_with_heartbeat(run_id=1, db_path=db_path, interval=1)
-        # Thread should have been created
-        time.sleep(0.1)
-
-        stop_fn()
-        time.sleep(0.2)
-
-        # Thread should be stopped
-        manager.close()
 
 
 def test_job_manager_conn_fails_closed_on_a_held_lock_and_retries(

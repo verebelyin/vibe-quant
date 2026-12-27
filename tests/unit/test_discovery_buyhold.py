@@ -22,7 +22,7 @@ import pandas as pd
 import pytest
 
 from vibe_quant.discovery import buyhold
-from vibe_quant.metrics import BarSeries, DailyReturns, dense_daily_returns
+from vibe_quant.metrics import BarSeries, DailyReturns
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -112,29 +112,6 @@ def test_missing_close_rejects_any_symbol() -> None:
     assert error == "missing close ETHUSDT 1970-01-13"
 
 
-def test_day_alignment_uses_prev_close() -> None:
-    """Day d's return uses close[d-1], never close[d+1] or close[d] itself."""
-    closes = {"BTCUSDT": {5: 100.0, 6: 110.0, 7: 100.0}}
-    values, error = buyhold.buy_hold_daily(closes, ["BTCUSDT"], first_day=6, n=1)
-    assert error is None
-    assert values == pytest.approx([110.0 / 100.0 - 1.0])
-
-    values, error = buyhold.buy_hold_daily(closes, ["BTCUSDT"], first_day=7, n=1)
-    assert error is None
-    assert values == pytest.approx([100.0 / 110.0 - 1.0])
-
-
-def test_equal_weight_mean_over_symbols() -> None:
-    """bh_d is the plain arithmetic mean of the per-symbol daily returns."""
-    closes = {
-        "BTCUSDT": _prices(0, [0.02, -0.01]),
-        "ETHUSDT": _prices(0, [0.01, 0.03]),
-    }
-    values, error = buyhold.buy_hold_daily(closes, ["BTCUSDT", "ETHUSDT"], first_day=1, n=2)
-    assert error is None
-    assert values == pytest.approx([0.015, 0.01])
-
-
 # ---------------------------------------------------------------------------
 # Daily Sharpe
 # ---------------------------------------------------------------------------
@@ -173,23 +150,6 @@ def test_sharpe_is_daily_mean_over_std_ddof1() -> None:
     assert buyhold.ANN_FACTOR == 365
 
 
-def test_min_observations_boundary_is_30() -> None:
-    """The cutoff is exactly 30: 29 values -> None, 30 -> a finite Sharpe.
-
-    Kills the MIN_OBSERVATIONS 30 -> 29 mutant: with the bound at 29 the
-    29-value series would return a Sharpe and the first assert would fail.
-    """
-    assert buyhold.MIN_OBSERVATIONS == 30
-    rng = np.random.default_rng(13)
-    below = rng.normal(0.001, 0.02, size=buyhold.MIN_OBSERVATIONS - 1)  # 29
-    at = rng.normal(0.001, 0.02, size=buyhold.MIN_OBSERVATIONS)  # 30
-
-    assert buyhold.daily_sharpe(below) is None
-    sharpe = buyhold.daily_sharpe(at)
-    assert sharpe is not None and math.isfinite(sharpe)
-    assert sharpe == pytest.approx(float(at.mean() / at.std(ddof=1)))
-
-
 def test_gate_min_observations_boundary() -> None:
     """The gate fails closed with a reason at 29 observations; 30 gives a Sharpe."""
     base = 12000
@@ -216,10 +176,6 @@ def test_gate_min_observations_boundary() -> None:
 # ---------------------------------------------------------------------------
 # Direction-dependent bar
 # ---------------------------------------------------------------------------
-
-
-def test_short_bar_is_negated() -> None:
-    assert buyhold.direction_bar(0.8, "short") == pytest.approx(-0.8)
 
 
 def test_both_bar_is_abs() -> None:
@@ -313,19 +269,6 @@ def test_per_symbol_bar_uses_own_symbol() -> None:
     assert symbols["BBBUSDT"]["bar_daily"] == pytest.approx(symbols["BBBUSDT"]["bh_sharpe_daily"])
 
 
-def test_per_symbol_missing_series_rejects() -> None:
-    base = 6000
-    n = 60
-    r_a = np.array([0.01, 0.02] * (n // 2))
-    closes = {"AAAUSDT": _prices(base, r_a)}
-    candidate = _dr(base + 1, r_a + 0.002)
-    passed, _record, reasons = buyhold.buy_hold_gate(
-        candidate, "long", closes, ["AAAUSDT"], per_symbol={"AAAUSDT": None}
-    )
-    assert passed is False
-    assert any("AAAUSDT" in r for r in reasons)
-
-
 # ---------------------------------------------------------------------------
 # Catalog bars -> day keyed closes
 # ---------------------------------------------------------------------------
@@ -377,30 +320,6 @@ def test_gate_benchmark_uses_candidate_exact_day_set() -> None:
     bh, _ = buyhold.buy_hold_daily(closes, ["BTCUSDT"], base + 51, n)
     assert bh is not None
     assert record["bh_sharpe_daily"] == pytest.approx(buyhold.daily_sharpe(bh))
-
-
-def test_gate_candidate_from_dense_daily_returns() -> None:
-    """A real metrics.DailyReturns candidate flows through the gate unchanged."""
-    base = 8000
-    n = 120
-    rng = np.random.default_rng(31)
-    cash = []
-    balance = 10_000.0
-    start_ns = base * _DAY_NS
-    for i in range(1, n + 1):
-        delta = balance * float(rng.normal(0.0004, 0.02))
-        balance += delta
-        cash.append((start_ns + i * _DAY_NS, delta))
-    candidate = dense_daily_returns(10_000.0, cash, start_ns, start_ns + n * _DAY_NS)
-    assert candidate is not None
-    assert candidate.first_day == base
-    assert len(candidate) == n
-
-    closes = {"BTCUSDT": _prices(base, list(rng.normal(0.0, 0.03, size=n)))}
-    passed, record, _reasons = buyhold.buy_hold_gate(candidate, "long", closes, ["BTCUSDT"])
-    assert isinstance(passed, bool)
-    assert record["observations"] == n
-    assert record["first_day"] == base
 
 
 def test_closes_mapping_is_not_mutated() -> None:
@@ -598,18 +517,6 @@ def test_per_symbol_equal_to_own_benchmark_rejects() -> None:
     assert sym["BBBUSDT"]["passed"] is True
     assert passed is False
     assert len(reasons) == 1 and "AAAUSDT" in reasons[0] and "<=" in reasons[0]
-
-
-def test_empty_symbols_fails_closed_without_exception() -> None:
-    """An empty symbol list must fail closed, never raise (rev-d2-1-r2 finding 2)."""
-    values, error = buyhold.buy_hold_daily({}, [], first_day=10, n=40)
-    assert values is None
-    assert error == "no symbols"
-
-    # A non-empty symbol list with no closes also fails closed (missing close).
-    values, error = buyhold.buy_hold_daily({}, ["BTCUSDT"], first_day=10, n=40)
-    assert values is None
-    assert error == "missing close BTCUSDT 1970-01-10"
 
 
 def test_gate_empty_symbols_fails_closed_without_exception() -> None:

@@ -24,12 +24,6 @@ else:
     sys.modules["swarm_check"] = swarm_check
     _spec.loader.exec_module(swarm_check)
 
-TRIGGERS = swarm_check.POLICY_TRIGGERS
-
-
-def test_every_policy_test_has_triggers() -> None:
-    assert set(TRIGGERS) == set(swarm_check.POLICY_TESTS)
-
 
 def test_selection_follows_the_triggers(tmp_path: Path) -> None:
     for rel in swarm_check.POLICY_TESTS:

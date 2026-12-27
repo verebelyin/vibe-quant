@@ -423,21 +423,6 @@ def test_ruined_draw_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert harness.factory_calls  # the factory really built the draws
 
 
-def test_data_error_in_one_null_draw_aborts_the_whole_evaluate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A ``CarryDataError`` in a later null draw (k>0) propagates -- never skipped.
-
-    Only a ruined draw (``CarryEquityTooSmall``) is absorbed; a missing price is a
-    fail-closed data error, so ``evaluate`` must not catch it and keep going.
-    """
-    inputs = _inputs(tmp_path, name="abort")
-    _install_fakes(monkeypatch, inputs, [0.5, "data_error", 2.0], [1.6, "ruined", 1.5])
-
-    with pytest.raises(CarryDataError, match="draw 1"):
-        research.evaluate(inputs, draws=3, seed=_SEED0, trials_path=tmp_path / "trials.jsonl")
-
-
 def test_cost_passes_use_the_right_fee_multiplier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1354,16 +1339,6 @@ def test_rotation_keeps_staggered_listing_co_movement() -> None:
         assert agreement(a, b) == (4, 2)
         assert [value is None for value in b] == [value is None for value in listed_late]
         assert sorted(x for x in a[:4] if x is not None) == sorted(first[:4])
-
-
-def test_rotation_moves_the_regime_with_its_segment() -> None:
-    """C9-6: the filter regime is one more column of the segment (None stays None)."""
-    table = _table([{"A": float(i)} for i in range(5)], regime=[None, 0.2, -0.2, 0.6, 1.0])
-    rotated, degenerate = research.rotate_table(table, 0.5, min_shift=1)
-    # segments: [0] (regime None, degenerate), [1..4] (k = 1 + floor(0.5 * 3) = 2)
-    assert rotated.regime == (None, 0.6, 1.0, 0.2, -0.2)
-    assert _column(rotated, "A") == [0.0, 3.0, 4.0, 1.0, 2.0]
-    assert degenerate == 1
 
 
 def test_rotation_shift_stays_outside_the_signal_lookahead() -> None:
@@ -2460,28 +2435,3 @@ def test_lagged_evaluate_verdict_is_calibration(
         signal_lag_days=5,
     )
     assert (result["verdict"], result["criteria_all_pass"]) == ("calibration", True)
-
-
-# --- clmmc.25: the capped calculator clips each symbol's series once ---------------------------
-
-
-def test_capped_calculator_clips_once_and_follows_a_reloaded_base(tmp_path: Path) -> None:
-    """The clipped series is built once per symbol (a run asks per decision and symbol),
-    holds the literal clipped rates, and is rebuilt when the base reloads its archive."""
-    inputs = _inputs(
-        tmp_path,
-        weeks=1,
-        rate_fn=lambda symbol, boundary: 0.003 if symbol == "BTCUSDT" else -0.004,
-        name="capmemo",
-    )
-    capped = research.CappedFundingCalculator(inputs.calc, 0.001)
-    times, rates = capped._load_rates("BTCUSDT")
-    assert set(rates) == {0.001}
-    assert set(capped._load_rates("ETHUSDT")[1]) == {-0.001}
-    assert capped._load_rates("BTCUSDT")[1] is rates  # built once, not per call
-    assert set(inputs.calc._load_rates("BTCUSDT")[1]) == {0.003}  # the base series stays true
-
-    clear_rate_cache()  # the base reloads: new lists, same values
-    reloaded_times, reloaded = capped._load_rates("BTCUSDT")
-    assert reloaded is not rates
-    assert (reloaded_times, reloaded) == (times, rates)

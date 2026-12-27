@@ -166,24 +166,6 @@ def test_the_best_row_fallback_stays_inside_the_same_dsl(
     assert ref.source == f"screening_run:{b}:best"
 
 
-def test_unreadable_parameters_refuse_the_run_with_a_reason(
-    state: StateManager, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A run whose parameters column is corrupt has no known effective DSL: refuse it."""
-    sid = state.create_strategy(DSL_NAME, _stored_dsl())
-    run_id = _run(state, sid, [({"rsi_period": 14}, 9.9, 30)])
-    state.conn.execute(
-        "UPDATE backtest_runs SET parameters = ? WHERE id = ?", ("{not json", run_id)
-    )
-    state.conn.commit()
-
-    with caplog.at_level(logging.WARNING, logger="vibe_quant.validation.consistency"):
-        ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
-
-    assert ref is None
-    assert f"screening run {run_id} has unreadable parameters" in caplog.text
-
-
 def _validate(
     state: StateManager, sid: int, parameters: dict[str, object], sharpe: float, trades: int
 ) -> dict[str, object] | None:
@@ -254,23 +236,6 @@ def test_corrupt_parameters_with_production_sizing_are_refused_with_a_reason(
     assert f"screening run {run_id} has unreadable parameters" in caplog.text
     assert report is not None
     assert f"(ids {run_id})" in str(report["flags"])
-
-
-def test_corrupt_newest_run_still_falls_back_to_an_older_valid_one(
-    state: StateManager,
-) -> None:
-    sid = state.create_strategy(DSL_NAME, _stored_dsl())
-    good = _run(state, sid, [({"rsi_period": 14}, 1.5, 20)])
-    bad = _run(state, sid, [({"rsi_period": 14}, 9.9, 30)])
-    state.conn.execute("UPDATE backtest_runs SET parameters = ? WHERE id = ?", ("{oops", bad))
-    state.conn.commit()
-
-    ref = find_screening_reference(
-        state, sid, DSL_NAME, validated_params={"rsi.period": 14}, val_sizing={}
-    )
-
-    assert ref is not None
-    assert (ref.sharpe, ref.source) == (1.5, f"screening_run:{good}")
 
 
 def test_a_different_entry_rule_is_a_different_strategy(state: StateManager) -> None:

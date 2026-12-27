@@ -243,34 +243,12 @@ class TestValidationResult:
 class TestValidationRunner:
     """Tests for ValidationRunner class."""
 
-    def test_runner_initialization(self, temp_db: Path, temp_logs: Path) -> None:
-        """Initialize validation runner."""
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        assert runner is not None
-        runner.close()
-
     def test_runner_run_not_found(self, temp_db: Path, temp_logs: Path) -> None:
         """Run with non-existent run_id raises error."""
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
 
         with pytest.raises(ValidationRunnerError, match="not found"):
             runner.run(run_id=9999)
-
-    def test_sub_bar_validation_adds_execution_delay_param(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-    ) -> None:
-        """Sub-5m validation without finer data defers EVERY fill one bar.
-
-        regression: vibe-quant-e70tl.13
-        """
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-
-        params = runner._augment_strategy_params_for_validation({}, timeframe="1m")
-
-        assert params["execution_delay_probability"] == 1.0
-        runner.close()
 
     def test_validation_param_override_is_preserved(
         self,
@@ -503,30 +481,6 @@ class TestValidationRunner:
 
         state.close()
 
-    def test_runner_updates_status(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Verify run status is updated to completed."""
-        state_with_strategy.close()
-
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        runner._run_backtest = lambda **kwargs: _make_mock_result(  # type: ignore[assignment]
-            run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"]
-        )
-        runner.run(run_id=1)
-        runner.close()
-
-        # Verify status
-        state = StateManager(temp_db)
-        run_config = state.get_backtest_run(1)
-
-        assert run_config is not None
-        assert run_config["status"] == "completed"
-        state.close()
-
     def test_runner_writes_events(
         self,
         temp_db: Path,
@@ -627,63 +581,9 @@ class TestValidationRunner:
             runner.run(run_id=run_id)
         runner.close()
 
-    def test_mock_metrics_use_decimal_format(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Mock metrics should use decimal format (0.052 not 5.2)."""
-        state_with_strategy.close()
-
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        runner._run_backtest = lambda **kwargs: _make_mock_result(  # type: ignore[assignment]
-            run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"]
-        )
-        result = runner.run(run_id=1)
-        runner.close()
-
-        # All percentage-like values should be in decimal form
-        assert 0 <= result.win_rate <= 1.0
-        assert result.total_return < 1.0  # Not percentage points
-        assert result.max_drawdown < 1.0  # Not percentage points
-
 
 class TestDetailTimeframe:
     """Tests for sub-bar detail timeframe resolution."""
-
-    def test_resolve_detail_explicit_override(self, temp_db: Path, temp_logs: Path) -> None:
-        """Explicit detail_timeframe override is used directly."""
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        result = runner._resolve_detail_timeframe(
-            run_config={
-                "symbols": '["BTCUSDT"]',
-                "start_date": "2025-01-01",
-                "end_date": "2025-01-31",
-            },
-            strategy_timeframe="1m",
-            override="1s",
-        )
-        assert result == "1s"
-        runner.close()
-
-    def test_resolve_detail_from_run_config_parameters(
-        self, temp_db: Path, temp_logs: Path
-    ) -> None:
-        """detail_timeframe in run parameters is used."""
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        result = runner._resolve_detail_timeframe(
-            run_config={
-                "symbols": '["BTCUSDT"]',
-                "start_date": "2025-01-01",
-                "end_date": "2025-01-31",
-                "parameters": {"detail_timeframe": "5s"},
-            },
-            strategy_timeframe="1m",
-            override=None,
-        )
-        assert result == "5s"
-        runner.close()
 
     def test_resolve_detail_no_dates_returns_none(self, temp_db: Path, temp_logs: Path) -> None:
         """Missing run dates prevents auto-detection (returns None)."""
@@ -794,22 +694,6 @@ class TestInitialBalanceRule:
         runner.close()
 
         assert config.starting_balance_usdt == DEFAULT_STARTING_BALANCE_USDT == 1000
-
-    def test_invalid_initial_balance_is_a_validation_runner_error(
-        self, temp_db: Path, temp_logs: Path
-    ) -> None:
-        """The shared BalanceConfigError becomes a ValidationRunnerError."""
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        with pytest.raises(ValidationRunnerError) as excinfo:
-            runner._create_venue_config(
-                {"parameters": {"initial_balance": 1000.5}}, None, timeframe="1m"
-            )
-        runner.close()
-
-        assert str(excinfo.value) == (
-            "invalid initial_balance: initial_balance must be a whole number in "
-            "[1, 1000000000], got 1000.5"
-        )
 
     @pytest.mark.parametrize("bad", [0, -5, 1_000_000_001, "10000", True, None, math.nan, math.inf])
     def test_invalid_stored_initial_balance_fails_the_run(

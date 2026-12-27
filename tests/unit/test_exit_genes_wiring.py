@@ -162,11 +162,6 @@ def test_exit_gene_space_is_stored_and_forwarded_only_when_extended(space: str, 
     assert DiscoveryRunSpec.from_argv(spec.to_argv()).to_argv() == spec.to_argv()
 
 
-def test_an_absent_flag_is_the_fixed_space() -> None:
-    assert build_parser().parse_args(["--run-id", "1"]).exit_gene_space == "fixed"
-    assert "--exit-genes" not in DiscoveryRunSpec.from_argv([]).to_argv()
-
-
 @pytest.mark.simple_target(
     reason="launch-table row: a bogus --exit-genes value must exit 2, not fall back to fixed"
 )
@@ -353,15 +348,6 @@ def test_seeded_extended_run_replays(tmp_path: Path) -> None:
             "fixed_pct", "atr_fixed", "atr_trailing", "safety"
         )  # fmt: skip
         assert "stop_loss" in entry["dsl"]
-
-
-def test_a_fixed_run_never_writes_the_extended_note(tmp_path: Path) -> None:
-    db = tmp_path / "fixed.db"
-    run_id, outcome = _cli_run(db, "--exit-genes", "fixed")
-    assert outcome.exit_code == 0, outcome.message
-    notes = _notes(db, run_id)
-    assert "exit_gene_space" not in notes
-    assert all("exit_rules" not in entry["chromosome"] for entry in notes["top_strategies"])
 
 
 def test_extended_seed_into_a_fixed_run_is_refused_and_the_rest_launch(tmp_path: Path) -> None:

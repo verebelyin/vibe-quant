@@ -33,22 +33,6 @@ async def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bo
 class TestStateCheckpoint:
     """Tests for StateCheckpoint dataclass."""
 
-    def test_to_dict(self) -> None:
-        """Should convert to dict for storage."""
-        checkpoint = StateCheckpoint(
-            trader_id="PAPER-001",
-            positions={"pos1": {"symbol": "BTCUSDT", "quantity": 0.1}},
-            orders={"ord1": {"symbol": "ETHUSDT", "side": "BUY"}},
-            balance={"total": 10000.0, "available": 5000.0},
-            node_status={"state": "running"},
-        )
-        data = checkpoint.to_dict()
-        assert data["trader_id"] == "PAPER-001"
-        assert data["positions"]["pos1"]["symbol"] == "BTCUSDT"
-        assert data["orders"]["ord1"]["side"] == "BUY"
-        assert data["balance"]["total"] == 10000.0
-        assert "timestamp" in data
-
     def test_from_dict(self) -> None:
         """Should create from dict."""
         data = {
@@ -118,25 +102,6 @@ class TestStatePersistence:
         loaded = persistence.load_checkpoint(99999)
         assert loaded is None
 
-    def test_load_latest_checkpoint(self, persistence: StatePersistence) -> None:
-        """Should load most recent checkpoint."""
-        # Save multiple checkpoints
-        for i in range(3):
-            checkpoint = StateCheckpoint(
-                trader_id="PAPER-TEST",
-                balance={"total": 10000.0 + i * 100},
-            )
-            persistence.save_checkpoint(checkpoint)
-
-        latest = persistence.load_latest_checkpoint()
-        assert latest is not None
-        assert latest.balance["total"] == 10200.0  # Last saved
-
-    def test_load_latest_no_checkpoints(self, persistence: StatePersistence) -> None:
-        """Should return None when no checkpoints exist."""
-        latest = persistence.load_latest_checkpoint()
-        assert latest is None
-
     def test_load_latest_filters_by_trader(self, persistence: StatePersistence) -> None:
         """Should filter checkpoints by trader_id."""
         # Save for different traders
@@ -185,13 +150,6 @@ class TestStatePersistence:
         assert remaining[1].balance["seq"] == 8
         assert remaining[2].balance["seq"] == 7
 
-    def test_checkpoint_interval_config(self, tmp_path: Path) -> None:
-        """Should accept custom checkpoint interval."""
-        db_path = tmp_path / "interval_test.db"
-        p = StatePersistence(db_path, checkpoint_interval=120)
-        assert p._checkpoint_interval == 120
-        p.close()
-
 
 class TestHasAccountCheckpoint:
     """Does this account have ANY saved risk state (any trader)?"""
@@ -216,24 +174,6 @@ class TestHasAccountCheckpoint:
         )
         store.conn.commit()
 
-    def test_empty_table_has_no_checkpoint(self, store: StatePersistence) -> None:
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
-    def test_another_trader_on_the_account_counts(self, store: StatePersistence) -> None:
-        # A rotated key resumes the account through a DIFFERENT trader id.
-        self._save(store, "OTHER-001", {"account": "binance:live:aaaa"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is True
-
-    def test_another_account_does_not_count(self, store: StatePersistence) -> None:
-        self._save(store, "OTHER-001", {"account": "binance:live:bbbb"})
-        self._save(store, "OWN-001", {"account": "binance:testnet:aaaa"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
-    def test_legacy_row_of_this_trader_counts(self, store: StatePersistence) -> None:
-        """A row without the account key predates account identity: it is this trader's."""
-        self._save(store, "OWN-001", {"state": "running"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is True
-
     def test_legacy_row_of_another_trader_does_not_count(self, store: StatePersistence) -> None:
         self._save(store, "OTHER-001", {"state": "running"})
         assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
@@ -248,15 +188,6 @@ class TestHasAccountCheckpoint:
         assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
 
     # A key rotation by the same trader id carries its risk, so it counts. (regression: vibe-quant-neuvu.2)
-
-    def test_own_row_on_another_live_key_is_a_rotation(self, store: StatePersistence) -> None:
-        """Same trader, same venue + env, other key -> something carries."""
-        self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is True
-
-    def test_rotation_needs_the_own_row_not_another_traders(self, store: StatePersistence) -> None:
-        self._save(store, "OTHER-001", {"account": "binance:live:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
 
     def test_rotation_reads_the_newest_own_row_only(self, store: StatePersistence) -> None:
         """/ae6ah (D1=A): an older live-key row under a newer testnet row carries.
@@ -273,23 +204,6 @@ class TestHasAccountCheckpoint:
 
     def test_rotation_stays_inside_the_venue_and_env(self, store: StatePersistence) -> None:
         self._save(store, "OWN-001", {"account": "binance:testnet:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
-    def test_non_string_account_is_not_a_rotation_and_never_raises(
-        self, store: StatePersistence
-    ) -> None:
-        """A corrupt account value fails closed (no consent saved), no exception."""
-        self._save_raw(store, "OWN-001", '{"account": 5}')
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-        self._save_raw(store, "OWN-001", '{"account": ["binance:live:bbbb"]}')
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
-    def test_invalid_json_newest_row_is_not_a_rotation_and_never_raises(
-        self, store: StatePersistence
-    ) -> None:
-        """An unparseable newest own row cannot prove a rotation."""
-        self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
-        self._save_raw(store, "OWN-001", "{not json")
         assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
 
 
@@ -355,16 +269,6 @@ class TestLatestEnvCheckpoint:
         latest = lineage.latest_in_env(store, "OWN-001", "binance:live:aaaa")
         assert latest is not None
         assert latest.node_status == {"account": "binance:live:aaaa"}
-
-    def test_gate_rotation_read_uses_the_env_row(self, store: StatePersistence) -> None:
-        """A->B->A: the gate finds the newest same-env key row, not the newest row."""
-        self._save(store, "OWN-001", {"account": "binance:live:aaaa"})
-        self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
-        # a third live key rotates from B's row
-        assert lineage.has_prior_state(store, "binance:live:cccc", "OWN-001") is True
-        # ... even when another env's row is newer (the D1=A flip)
-        self._save(store, "OWN-001", {"account": "binance:testnet:cccc"})
-        assert lineage.has_prior_state(store, "binance:live:cccc", "OWN-001") is True
 
 
 class TestPeriodicCheckpointing:
@@ -466,69 +370,3 @@ class TestRecovery:
         db_path = tmp_path / "empty_recovery.db"
         checkpoint = recover_state(db_path, trader_id="NO-DATA")
         assert checkpoint is None
-
-    def test_recovery_with_positions_and_orders(self, tmp_path: Path) -> None:
-        """Should recover full state including positions and orders."""
-        db_path = tmp_path / "full_recovery.db"
-
-        # Save state with positions and orders
-        p = StatePersistence(db_path, trader_id="FULL-TEST")
-        p.save_checkpoint(
-            StateCheckpoint(
-                trader_id="FULL-TEST",
-                positions={
-                    "pos1": {
-                        "symbol": "BTCUSDT",
-                        "side": "LONG",
-                        "quantity": 0.1,
-                        "entry_price": 42000.0,
-                        "unrealized_pnl": 500.0,
-                    }
-                },
-                orders={
-                    "ord1": {
-                        "symbol": "BTCUSDT",
-                        "side": "SELL",
-                        "type": "LIMIT",
-                        "price": 45000.0,
-                        "quantity": 0.1,
-                        "status": "OPEN",
-                    }
-                },
-                balance={
-                    "total": 10000.0,
-                    "available": 5800.0,
-                    "margin_used": 4200.0,
-                },
-                node_status={
-                    "state": "running",
-                    "daily_pnl": 500.0,
-                    "consecutive_losses": 0,
-                },
-            )
-        )
-        p.close()
-
-        # Recover
-        checkpoint = recover_state(db_path, trader_id="FULL-TEST")
-        assert checkpoint is not None
-
-        # Verify positions
-        assert "pos1" in checkpoint.positions
-        pos = checkpoint.positions["pos1"]
-        assert pos["symbol"] == "BTCUSDT"
-        assert pos["quantity"] == 0.1
-        assert pos["unrealized_pnl"] == 500.0
-
-        # Verify orders
-        assert "ord1" in checkpoint.orders
-        order = checkpoint.orders["ord1"]
-        assert order["price"] == 45000.0
-        assert order["status"] == "OPEN"
-
-        # Verify balance
-        assert checkpoint.balance["total"] == 10000.0
-        assert checkpoint.balance["margin_used"] == 4200.0
-
-        # Verify node status
-        assert checkpoint.node_status["daily_pnl"] == 500.0

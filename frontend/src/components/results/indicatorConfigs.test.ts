@@ -25,16 +25,6 @@ describe("indicatorConfigsFromDsl", () => {
     ]);
   });
 
-  it("does not send the dict key: the serialized configs carry only value fields", () => {
-    const configs = indicatorConfigsFromDsl({
-      indicators: { adx_exit_0: { type: "ADX", period: 12 } },
-    });
-    expect(configs).toHaveLength(1);
-    expect(Object.keys(configs[0]!)).toStrictEqual(["type", "period"]);
-    expect(JSON.stringify(configs)).not.toContain("adx_exit_0");
-    expect(JSON.stringify(configs)).toBe('[{"type":"ADX","period":12}]');
-  });
-
   it("keeps the UI array format as the same array", () => {
     const indicators = [{ type: "RSI", period: 14 }];
     expect(indicatorConfigsFromDsl({ indicators })).toBe(indicators);

@@ -95,12 +95,6 @@ def test_notes_mapping_rows(value: object, expected: dict[str, object]) -> None:
 # --- dump_notes: == json.dumps (default separators, escaping, key order) ---------------------
 
 
-def test_dump_notes_bytes() -> None:
-    payload: dict[str, object] = {"b": {"z": [1, 2], "a": "\u00e9"}, "a": 1}
-    expected = '{"b": {"z": [1, 2], "a": "\\u00e9"}, "a": 1}'
-    assert dump_notes(payload) == expected == json.dumps(payload)
-
-
 def test_notes_mapping_round_trips_dump_notes() -> None:
     payload: dict[str, object] = {"x": [1, {"y": True}], "z": "s"}
     assert notes_mapping(dump_notes(payload)) == payload

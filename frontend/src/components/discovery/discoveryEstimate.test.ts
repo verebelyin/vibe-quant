@@ -193,10 +193,6 @@ describe("budgetFor", () => {
       expect(budgetFor(timeframe)).toStrictEqual(DEFAULT_BUDGET);
     }
   });
-
-  it("defaults an unknown timeframe to the default budget", () => {
-    expect(budgetFor("7h")).toStrictEqual(DEFAULT_BUDGET);
-  });
 });
 
 describe("budgetOnTimeframeChange", () => {

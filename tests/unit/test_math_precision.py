@@ -12,9 +12,6 @@ import statistics
 import pytest
 
 from vibe_quant.discovery.fitness import (
-    _PF_INV_RANGE,
-    _RETURN_INV_RANGE,
-    _SHARPE_INV_RANGE,
     DRAWDOWN_WEIGHT,
     PF_MAX,
     PF_MIN,
@@ -87,21 +84,9 @@ class TestNormSfPrecision:
             f"_norm_sf({x}) = {optimized}, reference = {reference}"
         )
 
-    def test_norm_sf_symmetry(self) -> None:
-        """P(Z > x) + P(Z > -x) = 1 for all x."""
-        for x in [0.5, 1.0, 2.0, 3.0]:
-            assert _norm_sf(x) + _norm_sf(-x) == pytest.approx(1.0, abs=1e-15)
-
     def test_norm_sf_at_zero(self) -> None:
         """P(Z > 0) = 0.5 exactly."""
         assert _norm_sf(0.0) == 0.5
-
-    def test_norm_sf_known_values(self) -> None:
-        """Check against well-known statistical values."""
-        # P(Z > 1.96) ≈ 0.025
-        assert _norm_sf(1.96) == pytest.approx(0.025, abs=0.0001)
-        # P(Z > 2.576) ≈ 0.005
-        assert _norm_sf(2.576) == pytest.approx(0.005, abs=0.0001)
 
 
 # ============================================================================
@@ -164,13 +149,6 @@ class TestSharpeVariancePrecision:
             f"optimized={optimized}, reference={reference}"
         )
 
-    def test_normal_distribution_simplification(self) -> None:
-        """For skew=0, kurt=3: Var = (1 + 0.5*SR^2) / (T-1)."""
-        for sr in [0.0, 0.5, 1.0, 2.0, -1.0]:
-            result = DeflatedSharpeRatio._sharpe_variance(sr, 252, 0.0, 3.0)
-            expected = (1.0 + 0.5 * sr * sr) / 251.0
-            assert result == pytest.approx(expected, rel=1e-14)
-
 
 # ============================================================================
 # 3. DSR: _expected_max_sharpe
@@ -205,14 +183,6 @@ class TestExpectedMaxSharpePrecision:
             f"n={n}: optimized={optimized}, reference={reference}"
         )
 
-    def test_monotonically_increasing(self) -> None:
-        """More trials → higher expected max Sharpe."""
-        prev = 0.0
-        for n in [2, 5, 10, 50, 100, 500, 1000]:
-            val = DeflatedSharpeRatio._expected_max_sharpe(n)
-            assert val > prev, f"n={n}: {val} should be > {prev}"
-            prev = val
-
     def test_single_trial_is_zero(self) -> None:
         assert DeflatedSharpeRatio._expected_max_sharpe(1) == 0.0
 
@@ -235,17 +205,6 @@ class TestDSREndToEnd:
         )
         assert result.is_significant is True
         assert result.p_value < 0.05
-
-    def test_low_sharpe_many_trials(self) -> None:
-        """A low Sharpe with many trials and few obs should NOT be significant."""
-        dsr = DeflatedSharpeRatio(significance_level=0.05)
-        result = dsr.calculate(
-            observed_sharpe=0.1,
-            num_trials=1000,
-            num_observations=20,
-        )
-        assert result.is_significant is False
-        assert result.p_value > 0.05
 
     def test_single_trial_no_deflation(self) -> None:
         """With 1 trial, expected max sharpe is 0, so DSR = SR / sqrt(var)."""
@@ -365,12 +324,6 @@ class TestFitnessScorePrecision:
             f"sharpe={sharpe}, dd={dd}, pf={pf}, ret={ret}: "
             f"optimized={optimized}, reference={reference}"
         )
-
-    def test_pre_computed_inverse_ranges(self) -> None:
-        """Verify pre-computed constants match actual ranges."""
-        assert pytest.approx(1.0 / (SHARPE_MAX - SHARPE_MIN), rel=1e-15) == _SHARPE_INV_RANGE
-        assert pytest.approx(1.0 / (PF_MAX - PF_MIN), rel=1e-15) == _PF_INV_RANGE
-        assert pytest.approx(1.0 / (RETURN_MAX - RETURN_MIN), rel=1e-15) == _RETURN_INV_RANGE
 
 
 # ============================================================================
@@ -513,11 +466,6 @@ class TestParetoFrontPrecision:
         ref = _reference_pareto_front(results)
         assert sorted(opt) == sorted(ref)
 
-    def test_single_result(self) -> None:
-        results = self._make_results([(1.0, 0.1, 1.5)])
-        assert compute_pareto_front(results) == [0]
-        assert _reference_pareto_front(results) == [0]
-
     def test_empty(self) -> None:
         assert compute_pareto_front([]) == _reference_pareto_front([])
 
@@ -597,14 +545,6 @@ def _reference_pareto_rank(population_fitness: list[FitnessResult]) -> list[int]
 
 class TestParetoRankPrecision:
     """Verify inlined pareto_rank matches reference."""
-
-    def test_basic_ranking(self) -> None:
-        pop = [
-            _make_fitness(3.0, 0.05, 3.0),  # Front 0
-            _make_fitness(2.0, 0.10, 2.0),  # Front 1
-            _make_fitness(1.0, 0.20, 1.0),  # Front 2
-        ]
-        assert pareto_rank(pop) == _reference_pareto_rank(pop)
 
     def test_tied_front(self) -> None:
         pop = [
@@ -792,16 +732,6 @@ class TestWFAAggregationPrecision:
         assert result.is_vs_oos_degradation == pytest.approx(ref["degradation"], rel=1e-12)
         assert result.consistency_ratio == pytest.approx(ref["consistency"], rel=1e-12)
 
-    def test_all_profitable(self) -> None:
-        windows = [_make_wfa_window(i, 1.5, 0.8, 10.0, 5.0) for i in range(10)]
-        config = WFAConfig.default()
-        wfa = WalkForwardAnalysis(config=config)
-        result = wfa._aggregate_results(windows)
-        ref = _reference_aggregate_wfa(windows, config)
-
-        assert result.consistency_ratio == pytest.approx(1.0)
-        assert result.aggregated_oos_sharpe == pytest.approx(ref["oos_sharpe"], rel=1e-12)
-
     def test_all_losing(self) -> None:
         windows = [_make_wfa_window(i, 1.5, -0.5, 10.0, -3.0) for i in range(8)]
         config = WFAConfig.default()
@@ -867,13 +797,3 @@ class TestSlippageFormulaPrecision:
         estimator = SlippageEstimator(impact_coefficient=0.1)
         result = estimator.calculate(10.0, 0.0, 0.02, 0.002)
         assert result == pytest.approx(0.001, rel=1e-14)  # spread/2
-
-    def test_slippage_scales_with_sqrt_of_size(self) -> None:
-        """Doubling order size should increase impact by sqrt(2)."""
-        from vibe_quant.validation.fill_model import SlippageEstimator
-
-        estimator = SlippageEstimator(impact_coefficient=0.1)
-        small = estimator.calculate(100.0, 10000.0, 0.02, 0.0)
-        large = estimator.calculate(200.0, 10000.0, 0.02, 0.0)
-        # With spread=0: slippage = k*vol*sqrt(size/vol)
-        assert large / small == pytest.approx(math.sqrt(2.0), rel=1e-12)

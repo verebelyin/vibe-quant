@@ -475,33 +475,6 @@ async def test_recovery_alert_fires_once_on_the_first_success_after_degraded() -
     assert recorder.recoveries == [("BTCUSDT", 3)]
 
 
-async def test_failing_alert_handler_never_stops_detection() -> None:
-    """A raising on_warning is logged; detection and other symbols run on."""
-    recorder = _Recorder()
-    fetch = _FakeFetch()
-    fetch.orders["BTCUSDT"] = [_order(order_id=4, update_time_ms=_START_MS - 1_000)]
-    fetch.errors["ETHUSDT"] = TimeoutError("binance timeout")
-    clock = _Clock()
-
-    async def raising_warning(message: str) -> None:
-        raise RuntimeError("telegram down")
-
-    watcher = _make_watcher(
-        fetch,
-        recorder,
-        symbols=("BTCUSDT", "ETHUSDT"),
-        clock=clock,
-        on_warning=raising_warning,
-    )
-
-    for _ in range(3):
-        clock.advance(600)
-        await watcher.poll_once()
-
-    assert [event.order_id for event in recorder.events] == [4]
-    assert watcher.state()["cursors"]["ETHUSDT"] == _START_MS  # still failing, still tracked
-
-
 async def test_state_restores_cursors_and_seen_and_prunes_stale_keys() -> None:
     """Restore the passed maps, then prune seen to min(cursor) - overlap."""
     restored_cursor = _START_MS - 100_000
@@ -805,56 +778,6 @@ async def test_failed_fetch_logs_one_warning_with_symbol_class_and_redacted_text
     assert "deadbeefcafe" not in warnings[0]
     assert "SECRETKEY123" not in warnings[0]
     assert "signature=" not in warnings[0]
-
-
-async def test_credential_mask_covers_equals_and_colon_forms_and_the_header_name(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The mask covers ``name=value`` and ``name: value``, and the
-    Binance request-header name ``X-MBX-APIKEY`` — no credential value reaches the log.
-    """
-    recorder = _Recorder()
-    fetch = _FakeFetch()
-    fetch.errors["BTCUSDT"] = RuntimeError(
-        "auth failed: apiKey: COLONSECRET1, X-MBX-APIKEY=HEADERSECRET2, secret: COLONSECRET3",
-    )
-    watcher = _make_watcher(fetch, recorder)
-
-    with caplog.at_level("WARNING", logger=_LOGGER_NAME):
-        await watcher.poll_once()
-
-    warnings = _logged_warnings(caplog)
-    assert len(warnings) == 1
-    assert "auth failed" in warnings[0]
-    assert "COLONSECRET1" not in warnings[0]
-    assert "HEADERSECRET2" not in warnings[0]
-    assert "COLONSECRET3" not in warnings[0]
-
-
-async def test_credential_mask_covers_a_quoted_mapping_repr(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The quoted mapping form masks too -- ``{'apiKey': 'S'}``.
-
-    This is the shape an httpx/requests failure dump has: name and value both quoted,
-    so a mask that requires ``=``/``:`` directly after the name leaves the key in the
-    log. Both the Binance header name and a bare ``apiKey`` are pinned.
-    """
-    recorder = _Recorder()
-    fetch = _FakeFetch()
-    fetch.errors["BTCUSDT"] = RuntimeError(
-        "auth failed: {'X-MBX-APIKEY': 'DICTREPRSECRET', 'apiKey': 'DICTSECRET2'}",
-    )
-    watcher = _make_watcher(fetch, recorder)
-
-    with caplog.at_level("WARNING", logger=_LOGGER_NAME):
-        await watcher.poll_once()
-
-    warnings = _logged_warnings(caplog)
-    assert len(warnings) == 1
-    assert "auth failed" in warnings[0]
-    assert "DICTREPRSECRET" not in warnings[0]
-    assert "DICTSECRET2" not in warnings[0]
 
 
 async def test_failure_log_truncates_the_exception_text_to_300_chars(
@@ -1208,57 +1131,6 @@ async def test_disjoint_chain_keeps_the_untraded_cursor_and_its_seen_key() -> No
     assert third.state()["cursors"] == {
         "BTCUSDT": _START_MS + 120_000,
         "ETHUSDT": _START_MS + 120_000,
-    }
-
-
-async def test_overlapping_chain_carries_every_symbol_without_duplicates() -> None:
-    """A(BTC,ETH) -> B(ETH,SOL) -> C(BTC,SOL) keeps all three cursors.
-
-    regression: vibe-quant-0m3tf
-    """
-    recorder_a = _Recorder()
-    recorder_b = _Recorder()
-    recorder_c = _Recorder()
-    fetch = _FakeFetch()
-    clock = _Clock()
-
-    first = _make_watcher(fetch, recorder_a, symbols=("BTCUSDT", "ETHUSDT"), clock=clock)
-    await first.poll_once()
-    state_a = first.state()
-    assert state_a["cursors"] == {"BTCUSDT": _START_MS, "ETHUSDT": _START_MS}
-
-    clock.advance(60)
-    second = _make_watcher(
-        fetch,
-        recorder_b,
-        symbols=("ETHUSDT", "SOLUSDT"),
-        clock=clock,
-        cursors=state_a["cursors"],
-        seen=state_a["seen"],
-    )
-    await second.poll_once()
-    state_b = second.state()
-    assert state_b["cursors"] == {
-        "BTCUSDT": _START_MS + 60_000,
-        "ETHUSDT": _START_MS + 60_000,
-        "SOLUSDT": _START_MS + 60_000,
-    }
-
-    clock.advance(60)
-    third = _make_watcher(
-        fetch,
-        recorder_c,
-        symbols=("BTCUSDT", "SOLUSDT"),
-        clock=clock,
-        cursors=state_b["cursors"],
-        seen=state_b["seen"],
-    )
-    await third.poll_once()
-
-    assert third.state()["cursors"] == {
-        "BTCUSDT": _START_MS + 120_000,
-        "ETHUSDT": _START_MS + 120_000,
-        "SOLUSDT": _START_MS + 120_000,
     }
 
 

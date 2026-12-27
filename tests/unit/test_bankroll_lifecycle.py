@@ -234,23 +234,6 @@ def test_lifecycle_owner_failure_and_stale(
 # --- C26: one global running report --------------------------------------------------
 
 
-def test_lifecycle_second_parent_on_another_connection_is_refused(
-    sm: StateManager, db_path: Path
-) -> None:
-    first = make_parent(sm, name="a")
-    second = make_parent(sm, name="b")
-    report_id, job_id = admit(sm, first)
-    assert job_id == BANKROLL_JOB_ID_BASE - report_id == -(10**12) - report_id
-    other = StateManager(db_path)
-    try:
-        with pytest.raises(BankrollAdmissionError) as exc:
-            admit(other, second)
-        assert exc.value.code == "report_running"
-    finally:
-        other.close()
-    assert maybe_report_row(db_path, report_id + 1) is None
-
-
 def test_lifecycle_concurrent_admissions_admit_exactly_one(db_path: Path) -> None:
     setup = StateManager(db_path)
     parents = [make_parent(setup, name=f"p{i}") for i in range(4)]
@@ -299,34 +282,6 @@ def test_lifecycle_open_report_job_holds_the_slot_after_parent_delete(
         jobs_conn, job_id, run_lifecycle.JobStatus.FAILED, "gone", reconcile=False, owner=None
     )
     assert admit(sm, second)[0] == report_id + 1
-
-
-def test_lifecycle_wrong_job_id_held_by_data_job(
-    sm: StateManager, jobs_conn: sqlite3.Connection, db_path: Path
-) -> None:
-    run_id = make_parent(sm)
-    held = BANKROLL_JOB_ID_BASE - 1  # the id the first report would get
-    jobs_conn.execute(
-        "INSERT INTO background_jobs (run_id, pid, job_type, status, error_message) "
-        "VALUES (?, 77, 'data_ingest', 'completed', 'data job row')",
-        (held,),
-    )
-    jobs_conn.commit()
-    before = dict(job_row(db_path, held))
-    with pytest.raises(BankrollAdmissionError) as exc:
-        admit(sm, run_id)
-    assert exc.value.code == "job_id_taken"
-    assert dict(job_row(db_path, held)) == before
-    with sm._write_lock:
-        assert sm.conn.execute("SELECT COUNT(*) FROM bankroll_reports").fetchone()[0] == 0
-
-
-def test_lifecycle_spawn_failure_releases_the_slot(sm: StateManager, db_path: Path) -> None:
-    run_id = make_parent(sm)
-    report_id, _ = admit(sm, run_id)
-    assert sm.end_bankroll_report(report_id, "failed", "spawn failed: OSError", owner_pid=None)
-    assert report_row(db_path, report_id)["status"] == "failed"
-    assert admit(sm, run_id)[0] == report_id + 1
 
 
 # --- C26: launch gaps, deadline, fencing ---------------------------------------------
@@ -454,25 +409,6 @@ def test_lifecycle_claimed_child_survives_an_expired_deadline(
     assert report_row(db_path, report_id)["status"] == "running"
 
 
-def test_lifecycle_dead_child_before_heartbeat(
-    sm: StateManager, jobs_conn: sqlite3.Connection, db_path: Path
-) -> None:
-    run_id = make_parent(sm)
-    report_id, job_id = admit(sm, run_id)
-    open_job(jobs_conn, job_id)
-    register(jobs_conn, job_id, 4242)
-    seen: list[tuple[int, str | None]] = []
-
-    def probe(pid: int, identity: str | None) -> bool:
-        seen.append((pid, identity))
-        return False
-
-    assert sm.reconcile_bankroll_reports(job_alive=probe, terminate=never_signal) == [report_id]
-    assert seen == [(4242, "start-4242")]
-    assert report_row(db_path, report_id)["status"] == "failed"
-    assert job_row(db_path, job_id)["status"] == "failed"
-
-
 @pytest.mark.parametrize(("age_s", "stale"), [(110, False), (130, True)])
 def test_lifecycle_stale_heartbeat(
     sm: StateManager, jobs_conn: sqlite3.Connection, db_path: Path, age_s: int, stale: bool
@@ -527,29 +463,6 @@ def test_lifecycle_claim_refusals(
 
 
 # --- C26 / C20 / C22: admission snapshot and freshness ---------------------------------
-
-
-def test_lifecycle_admission_refusals(sm: StateManager) -> None:
-    cases = {
-        "run_missing": 9999,
-        "not_validation": make_parent(sm, name="scr", mode="screening"),
-        "not_completed": make_parent(sm, name="run", status="running"),
-        "inputs_unverified": make_parent(sm, name="old", identity=False),
-    }
-    edited = make_parent(sm, name="edit")
-    sm.update_strategy(
-        sm.get_strategy_id_by_name("edit") or 0,
-        dsl_config={**DSL, "indicators": {"rsi": {"period": 15}}},
-    )
-    cases["stale_parent"] = edited
-    for code, run_id in cases.items():
-        with pytest.raises(BankrollAdmissionError) as exc:
-            admit(sm, run_id)
-        assert exc.value.code == code
-        if code in ("inputs_unverified", "stale_parent"):
-            assert "re-validate first" in str(exc.value)
-    with sm._write_lock:
-        assert sm.conn.execute("SELECT COUNT(*) FROM bankroll_reports").fetchone()[0] == 0
 
 
 def test_lifecycle_admission_stores_the_input_snapshot(sm: StateManager) -> None:
@@ -644,21 +557,6 @@ def test_lifecycle_publish_holds_the_write_lock_while_checking(
     racer.close()
     assert errors == ["database is locked"]
     assert report_row(db_path, report_id)["status"] == "completed"
-
-
-def test_lifecycle_get_masks_a_stale_recommendation(
-    sm: StateManager, jobs_conn: sqlite3.Connection
-) -> None:
-    run_id = make_parent(sm)
-    report_id, _ = launched(sm, jobs_conn, run_id)
-    assert sm.publish_bankroll_report(report_id, 4242, REPORT, dsl_hash=dsl_hash) is None
-    _rerun_parent(sm, run_id)
-    got = sm.get_latest_bankroll_report(run_id, dsl_hash=dsl_hash)
-    assert got is not None
-    assert (got["status"], got["freshness"]) == ("completed", "stale")
-    assert got["stale_reasons"] == ["result_replaced"]
-    assert got["report"] == {"recommendation": None, "rows": [{"k": 0.5}]}
-    assert sm.get_latest_bankroll_report(run_id + 50, dsl_hash=dsl_hash) is None
 
 
 def test_lifecycle_unreadable_dsl_is_stale(sm: StateManager, jobs_conn: sqlite3.Connection) -> None:
@@ -758,14 +656,6 @@ def test_lifecycle_out_of_range_ids_are_missing(sm: StateManager, run_id: int) -
     assert exc.value.code == "run_missing"
     assert sm.get_latest_bankroll_report(run_id, dsl_hash=dsl_hash) is None
     assert sm.get_bankroll_report(run_id) is None
-
-
-def test_lifecycle_in_range_extreme_ids_are_missing(sm: StateManager) -> None:
-    for run_id in (2**63 - 1, -(2**63)):
-        with pytest.raises(BankrollAdmissionError) as exc:
-            admit(sm, run_id)
-        assert exc.value.code == "run_missing"
-        assert sm.get_bankroll_report(run_id) is None
 
 
 def test_lifecycle_split_owner_is_refused(

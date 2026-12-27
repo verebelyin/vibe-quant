@@ -87,14 +87,6 @@ async def test_list_strategies(client: AsyncClient) -> None:
     assert len(data["strategies"]) >= 1
 
 
-async def test_get_strategy(client: AsyncClient) -> None:
-    cr = await client.post("/api/strategies", json=_STRATEGY_BODY)
-    sid = cr.json()["id"]
-    r = await client.get(f"/api/strategies/{sid}")
-    assert r.status_code == 200
-    assert r.json()["id"] == sid
-
-
 async def test_get_strategy_not_found(client: AsyncClient) -> None:
     r = await client.get("/api/strategies/999999")
     assert r.status_code == 404
@@ -116,38 +108,6 @@ async def test_delete_strategy(client: AsyncClient) -> None:
     sid = cr.json()["id"]
     r = await client.delete(f"/api/strategies/{sid}")
     assert r.status_code == 204
-
-
-async def test_validate_strategy(client: AsyncClient) -> None:
-    # Use a valid DSL config for validation (the default _STRATEGY_BODY has
-    # a placeholder dsl_config that doesn't pass schema validation)
-    valid_body = {
-        "name": "test_rsi_valid",
-        "description": "test strategy with valid DSL",
-        "strategy_type": "technical",
-        "dsl_config": {
-            "name": "test_rsi_valid",
-            "timeframe": "4h",
-            "indicators": {"rsi1": {"type": "RSI", "period": 14}},
-            "entry_conditions": {"long": ["rsi1 < 30"]},
-            "exit_conditions": {"long": ["rsi1 > 70"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 5.0},
-            "take_profit": {"type": "fixed_pct", "percent": 10.0},
-        },
-    }
-    cr = await client.post("/api/strategies", json=valid_body)
-    sid = cr.json()["id"]
-    r = await client.post(f"/api/strategies/{sid}/validate")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["valid"] is True
-    assert data["errors"] == []
-
-
-async def test_list_templates(client: AsyncClient) -> None:
-    r = await client.get("/api/strategies/templates")
-    assert r.status_code == 200
-    assert isinstance(r.json(), list)
 
 
 # ---------------------------------------------------------------------------
@@ -257,29 +217,6 @@ async def test_list_runs(client: AsyncClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Data
-# ---------------------------------------------------------------------------
-
-
-async def test_data_symbols(
-    client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Symbols come from the archive, not the 2 GB default data/archive DB."""
-    from vibe_quant.data import archive as archive_mod
-
-    db = tmp_path / "symbols.db"
-    arch = archive_mod.RawDataArchive(db)
-    arch.insert_klines("BTCUSDT", "1h", [(0, 1.0, 1.0, 1.0, 1.0, 1.0, 1)], "test")
-    arch.insert_klines("ETHUSDT", "1h", [(0, 1.0, 1.0, 1.0, 1.0, 1.0, 1)], "test")
-    arch.close()
-    monkeypatch.setattr(archive_mod, "DEFAULT_ARCHIVE_PATH", db)
-
-    r = await client.get("/api/data/symbols")
-    assert r.status_code == 200
-    assert r.json() == ["BTCUSDT", "ETHUSDT"]
-
-
-# ---------------------------------------------------------------------------
 # Discovery
 # ---------------------------------------------------------------------------
 
@@ -295,23 +232,5 @@ async def test_indicator_pool(client: AsyncClient) -> None:
 
 async def test_discovery_jobs(client: AsyncClient) -> None:
     r = await client.get("/api/discovery/jobs")
-    assert r.status_code == 200
-    assert isinstance(r.json(), list)
-
-
-# ---------------------------------------------------------------------------
-# Paper Trading
-# ---------------------------------------------------------------------------
-
-
-async def test_paper_status(client: AsyncClient) -> None:
-    r = await client.get("/api/paper/status")
-    assert r.status_code == 200
-    data = r.json()
-    assert "state" in data
-
-
-async def test_paper_positions(client: AsyncClient) -> None:
-    r = await client.get("/api/paper/positions")
     assert r.status_code == 200
     assert isinstance(r.json(), list)

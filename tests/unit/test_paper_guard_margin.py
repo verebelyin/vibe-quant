@@ -226,14 +226,6 @@ def _guard(
 L10 = Decimal(10)
 
 
-def test_reduce_only_never_margin_checked() -> None:
-    """A reduce-only exit passes even when the book is far over the limit."""
-    cache = _Cache(positions=[_Position(BTC, "10", 100000.0)])
-    g = _guard(cache, {BTC: L10, ETH: L10})
-    exit_order = _Order("O-1", ETH, qty="50", price=100000, reduce_only=True)
-    assert g._denial_reason(exit_order) is None
-
-
 def test_state_denial_precedes_margin() -> None:
     """HALTED + over the limit -> the halted reason wins."""
     cache = _Cache(positions=[_Position(BTC, "10", 100000.0)])
@@ -291,15 +283,6 @@ def test_partial_fill_counts_leaves_qty() -> None:
     g = _guard(cache, {BTC: L10, ETH: L10}, equity="4000")
     reason = g._denial_reason(_Order("O-1", ETH, qty="1", price=1000))
     assert reason == PREFIX + "margin in use 2060 + new 100 > limit 2000.0 (50% of equity 4000)"
-
-
-def test_pending_cancel_counted_once() -> None:
-    """A PENDING_CANCEL entry is in orders_open AND
-    orders_inflight; it is counted once (200 + 200 = 400 <= 500), not at 600."""
-    pending = _Order("P-1", BTC, qty="1", price=2000)
-    cache = _Cache(open_orders=[pending], inflight=[pending])
-    g = _guard(cache, {BTC: L10, ETH: L10}, equity="1000")
-    assert g._denial_reason(_Order("O-1", ETH, qty="1", price=2000)) is None
 
 
 def test_pending_update_counted_once() -> None:

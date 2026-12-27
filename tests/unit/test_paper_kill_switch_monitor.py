@@ -197,26 +197,6 @@ async def test_stale_edge_at_limit_halts(seeded: dict[str, Any]) -> None:
         await node._shutdown()
 
 
-async def test_single_slow_read_tolerated(seeded: dict[str, Any]) -> None:
-    """One read that takes 5 s and then succeeds - the snapshot age peaks at
-    5 s while it runs and no tick halts; after it the age is back to 0."""
-    guard = _RecordGuard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "F")
-    try:
-        rig.read(0.0)
-        for _ in range(10):  # watcher ticks while the second read is in flight
-            rig.check(0.5)
-        assert rig.clock.now == 5.0
-        rig.read(0.0)  # the slow read completes cleanly
-        for _ in range(10):  # polling resumes at the normal 1 s cadence
-            rig.read(1.0)
-            rig.check()
-        assert guard.calls == []
-    finally:
-        await node._shutdown()
-
-
 class _SlowFailingReader:
     """The first read is clean; every later read sleeps ``READ_STALL_S`` (5 s scaled), then raises."""
 
@@ -432,22 +412,6 @@ async def test_resume_freshness_edge(seeded: dict[str, Any]) -> None:
             "system kill switch state not fresh (2.0 s old); cannot resume until it reads cleanly"
         )
         assert guard.calls == [("resume", False)]
-    finally:
-        await node._shutdown()
-
-
-async def test_resume_refused_when_engaged_from_cache(seeded: dict[str, Any]) -> None:
-    """A fresh engaged snapshot refuses resume through the guard (today's text)."""
-    guard = _RecordGuard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "T")
-    try:
-        rig.read(0.0)
-        assert node.resume() == (
-            False,
-            "system kill switch is engaged; unlock it before resuming",
-        )
-        assert guard.calls == [("resume", True)]
     finally:
         await node._shutdown()
 

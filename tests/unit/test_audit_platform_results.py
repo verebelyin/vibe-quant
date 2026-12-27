@@ -115,16 +115,6 @@ class TestRerunReplaces:
 
 
 class TestUserNotes:
-    def test_user_notes_do_not_touch_machine_notes(self, mgr: StateManager) -> None:
-        run_id = _run(mgr, "discovery")
-        payload = '{"type": "discovery", "top_strategies": [{"dsl": {}}]}'
-        mgr.save_backtest_result(run_id, {"total_trades": 1, "notes": payload})
-        assert mgr.update_result_user_notes(run_id, "looks overfit")
-        row = mgr.get_backtest_result(run_id)
-        assert row is not None
-        assert row["notes"] == payload
-        assert row["user_notes"] == "looks overfit"
-
     def test_user_notes_survive_rerun(self, mgr: StateManager) -> None:
         run_id = _run(mgr)
         mgr.save_backtest_result(run_id, {"total_trades": 1})

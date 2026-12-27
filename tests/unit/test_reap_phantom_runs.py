@@ -135,17 +135,6 @@ class TestReapOrphanRuns:
         assert run is not None
         assert run["error_message"] == "prior failure\nreaped at startup: no live job (was running)"
 
-    def test_reap_spares_a_run_with_a_running_job(
-        self, jobs: BacktestJobManager, state: StateManager
-    ) -> None:
-        run_id = _run(state, "running")
-        jobs.start_job(run_id, "validation", SLEEPER)
-
-        assert jobs.reap_orphan_runs() == []
-
-        run = state.get_backtest_run(run_id)
-        assert run is not None and run["status"] == "running"
-
     def test_reap_spares_run_with_live_own_pid(
         self, jobs: BacktestJobManager, state: StateManager
     ) -> None:

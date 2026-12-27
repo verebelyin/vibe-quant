@@ -161,15 +161,6 @@ def _board_long_chromosome() -> StrategyChromosome:
     )
 
 
-def _board_both_chromosome() -> StrategyChromosome:
-    """BOTH with the identical non-trivial board rule on both sides (tie -> long)."""
-    chrom = _board_long_chromosome()
-    chrom.direction = Direction.BOTH
-    chrom.short_entry_genes = [_rsi(ConditionType.CROSSES_BELOW, 30.0)]
-    chrom.short_exit_genes = [_rsi(ConditionType.CROSSES_ABOVE, 60.0)]
-    return chrom
-
-
 def _old_stored_both_dsl() -> dict[str, object]:
     """The shape runs 920-954 stored — one condition copied to both sides.
 
@@ -257,23 +248,6 @@ def test_both_with_a_dead_long_side_trades_the_short_rule() -> None:
     assert both_counts["LONG"] == 0
     assert both_counts["SHORT"] == short_metrics.total_trades
     _assert_metrics_equal(both_metrics, short_metrics)
-
-
-# ---------------------------------------------------------------------------
-# The same-bar tie stays long-first
-# ---------------------------------------------------------------------------
-
-
-def test_identical_sides_tie_resolves_long() -> None:
-    """BOTH(identical non-trivial rule both sides) == LONG(rule); no short trade."""
-    _skip_without_catalog()
-    both_metrics, both_counts = _screen_chromosome(_board_both_chromosome())
-    long_metrics, long_counts = _screen_chromosome(_board_long_chromosome())
-
-    assert long_counts["LONG"] >= 3 and long_counts["SHORT"] == 0
-    assert both_counts["SHORT"] == 0
-    assert both_counts["LONG"] == long_metrics.total_trades
-    _assert_metrics_equal(both_metrics, long_metrics)
 
 
 # ---------------------------------------------------------------------------

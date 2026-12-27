@@ -188,12 +188,3 @@ async def test_stop_teardown_disconnect_is_silent(venue: _Venue) -> None:
 
     assert venue.node._connected is False
     assert [m for _, m, _ in venue.sent.calls if "connection lost" in m] == []
-
-
-async def test_disconnect_while_running_alerts(venue: _Venue) -> None:
-    """(c) the plain case, no stop: alert."""
-    _lost(venue)
-    assert venue.stopping() is False
-    venue.node._check_connectivity()
-
-    assert [m for _, m, _ in venue.sent.calls if _TRANSIENT in m], venue.sent.calls

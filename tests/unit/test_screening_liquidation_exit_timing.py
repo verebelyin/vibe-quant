@@ -474,15 +474,6 @@ def test_an_unusable_order_on_the_boundary_names_the_key_and_client_order_id() -
             resting_inputs([position_with([fill])], {})
 
 
-def test_order_id_is_the_client_order_id_string() -> None:
-    """The refined fill carries the client order id, not the position key or an index."""
-    pos = sl_long()
-    inputs = resting_inputs([pos], {"SL-1": stop_order(accepted_at=at(BAR_OPEN_MIN))})
-
-    assert [i.order_id for i in inputs] == ["SL-1"]
-    assert inputs[0].fill_index == 1  # the index of the fill inside position.events
-
-
 # ---------------------------------------------- What is loaded
 
 

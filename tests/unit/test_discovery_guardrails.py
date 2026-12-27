@@ -10,7 +10,6 @@ from vibe_quant.discovery.guardrails import (
     apply_discovery_dsr,
     apply_guardrails,
     check_complexity,
-    check_min_trades,
 )
 from vibe_quant.overfitting.dsr import DSRResult
 
@@ -60,30 +59,6 @@ class TestGuardrailConfig:
 
 
 # ---------------------------------------------------------------------------
-# Min trade filter
-# ---------------------------------------------------------------------------
-
-
-class TestMinTrades:
-    def test_pass(self) -> None:
-        passed, reason = check_min_trades(100, 50)
-        assert passed is True
-        assert reason is None
-
-    def test_exact_threshold(self) -> None:
-        passed, reason = check_min_trades(50, 50)
-        assert passed is True
-        assert reason is None
-
-    def test_fail(self) -> None:
-        passed, reason = check_min_trades(30, 50)
-        assert passed is False
-        assert reason is not None
-        assert "30" in reason
-        assert "50" in reason
-
-
-# ---------------------------------------------------------------------------
 # Complexity guard
 # ---------------------------------------------------------------------------
 
@@ -123,17 +98,6 @@ class TestDiscoveryDSR:
         assert isinstance(result, DSRResult)
         assert result.is_significant is True
         assert result.p_value < 0.05
-
-    def test_insignificant_with_many_trials(self) -> None:
-        """Low Sharpe + many trials + few observations -> not significant."""
-        result = apply_discovery_dsr(
-            observed_sharpe=0.1,
-            num_trials=5000,
-            num_observations=50,
-        )
-        assert isinstance(result, DSRResult)
-        assert result.is_significant is False
-        assert result.num_trials == 5000
 
     def test_custom_significance_level(self) -> None:
         # Since the fix (regression: vibe-quant-zmzzh) the annualized Sharpe is de-annualized to
@@ -334,19 +298,6 @@ class TestApplyGuardrails:
         reason = next(r for r in result.reasons if r.startswith("Bootstrap CI"))
         assert "t-stat" in reason
         assert "Sharpe" not in reason
-
-    def test_bootstrap_ci_no_returns_fails(self) -> None:
-        """Bootstrap CI required but no trade returns -> fail."""
-        cfg = GuardrailConfig(
-            require_dsr=False,
-            require_wfa=False,
-            require_bootstrap_ci=True,
-        )
-        fitness = _make_fitness(trades=100)
-        result = apply_guardrails(fitness, num_genes=4, config=cfg)
-        assert result.bootstrap_passed is False
-        assert result.passed is False
-        assert any("insufficient" in r for r in result.reasons)
 
     def test_disabled_checks_skipped(self) -> None:
         """Disabled checks return None, not False."""

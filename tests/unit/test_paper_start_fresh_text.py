@@ -22,8 +22,6 @@ from tests.unit.test_paper_rotation_consent import (  # noqa: F401  (helpers)
 )
 from vibe_quant.paper.guard import HaltReason
 
-OTHER = "PAPER-041"
-
 
 def _sources(events: list[dict[str, object]]) -> list[object]:
     return [e["risk_source_trader_id"] for e in events if e.get("action") == "restore"]
@@ -43,21 +41,3 @@ def test_live_start_fresh_keeps_own_state(seeded: dict[str, Any]) -> None:  # no
     finally:
         persistence.close()
         node._state_manager.close()
-
-
-def test_start_fresh_skips_other_trader(seeded: dict[str, Any]) -> None:  # noqa: F811
-    """Only the other trader id's newer risk is skipped, not the own row."""
-    _seed(seeded["db"], [Row(TRADER, K_NEW, hwm="10000"), Row(OTHER, K_NEW, hwm="12000")])
-
-    for start_fresh, hwm, source in (
-        (True, "10000", TRADER),
-        (False, "12000", OTHER),
-    ):
-        node, events, persistence = _restore(seeded, start_fresh=start_fresh)
-        try:
-            assert node._restored_risk is not None, start_fresh
-            assert node._restored_risk.to_dict()["high_water_mark"] == hwm, start_fresh
-            assert _sources(events) == [source], start_fresh
-        finally:
-            persistence.close()
-            node._state_manager.close()

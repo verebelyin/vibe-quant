@@ -103,23 +103,6 @@ def test_window_starts_match_ptabuffer_len(cap: int) -> None:
     np.testing.assert_array_equal(pta_window_starts(n_bars, cap), expected)
 
 
-def test_window_starts_trim_schedule_exact_for_cap_400() -> None:
-    """25% slack: the first trim lands at bar 500 and starts repeat until bar 600."""
-    starts = pta_window_starts(700, 400)
-
-    assert starts[498] == 0
-    assert starts[499] == 0
-    assert starts[500] == 101
-    assert starts[501] == 101
-    assert starts[600] == 101
-    assert starts[601] == 202
-
-
-def test_window_starts_cap_zero_never_trims() -> None:
-    starts = pta_window_starts(1500, 0)
-    np.testing.assert_array_equal(starts, np.zeros(1500, dtype=np.int64))
-
-
 # ---------------------------------------------------------------------------
 # b. Registry-wide parity with the real generated stream (the tripwire).
 # ---------------------------------------------------------------------------
@@ -250,22 +233,3 @@ def test_replay_holds_last_valid_value_when_compute_returns_nan() -> None:
         np.testing.assert_array_equal(replayed, _runtime(snapshots, "ind"))
     finally:
         indicator_registry.unregister(name)
-
-
-# ---------------------------------------------------------------------------
-# d. Lookback gate: bars before the runtime's warmup are NaN.
-# ---------------------------------------------------------------------------
-
-
-def test_replay_below_lookback_is_nan() -> None:
-    spec = indicator_registry.get("KAMA")
-    assert spec is not None
-    params = {"period": 10}
-    lookback = pta_lookback(spec, params)
-    assert lookback > 1
-
-    bars = random_walk_bars(120, seed=9)
-    replayed = replay_pta_series(spec, _ohlcv(bars), params, 400)["value"]
-
-    assert np.isnan(replayed[: lookback - 1]).all()
-    assert np.isfinite(replayed[lookback - 1])

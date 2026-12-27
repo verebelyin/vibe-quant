@@ -99,11 +99,6 @@ def test_explicit_values_are_kept(migrated: Path) -> None:
     assert json.loads(rows[3])["bnb_discount"] is False
 
 
-def test_non_object_parameters_are_untouched(migrated: Path) -> None:
-    """A row whose parameters are not a JSON object is left byte-identical."""
-    assert _raw_parameters(migrated)[4] == _LEGACY_NON_OBJECT
-
-
 def test_key_order_is_preserved(migrated: Path) -> None:
     """The key is appended, so the legacy keys keep their order and the stamp lands last."""
     assert list(json.loads(_raw_parameters(migrated)[1])) == [

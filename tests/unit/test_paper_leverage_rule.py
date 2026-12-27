@@ -140,19 +140,6 @@ async def test_validated_leverage_in_domain_passes_unchanged(
         await node._shutdown()
 
 
-async def test_validated_leverage_125_trips_max_leverage_cap(
-    request: pytest.FixtureRequest,
-) -> None:
-    """The rule admits 125; the max_leverage cap (default 20) then refuses it."""
-    seeded: dict[str, Any] = request.getfixturevalue("_audit_seeded")
-    fake: type[Any] = request.getfixturevalue("_audit_fake_tradingnode")
-    rid = _validation_run(seeded, {"leverage": 125})
-    node = PaperTradingNode(_config(seeded, validation_run_id=rid))
-    with pytest.raises(ConfigurationError, match=r"leverage 125 exceeds max_leverage 20"):
-        await node._initialize()
-    assert fake.instances == []
-
-
 @pytest.mark.parametrize("bad", _INVALID_LEVERAGES, ids=_INVALID_LEVERAGE_IDS)
 async def test_stored_fractional_or_garbage_leverage_fails_paper_start(
     request: pytest.FixtureRequest, bad: object

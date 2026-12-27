@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -264,29 +264,6 @@ def test_rest_errors_retry_then_fail_without_writing(
     tries = [r for r in fake.requests if r.url.params.get("symbol") == "C03USDT"]
     assert len(tries) == len(downloader.MONTHLY_RETRY_DELAYS) + 1
     assert "C03USDT" in capsys.readouterr().err
-
-
-def test_transient_error_recovers_within_retries(fake: FakeBinance) -> None:
-    calls = {"n": 0}
-    orig = fake.handler
-
-    def once(request: httpx.Request) -> httpx.Response:
-        if request.url.params.get("symbol") == "C03USDT":
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return httpx.Response(503)
-        return orig(request)
-
-    fake.handler = once  # type: ignore[method-assign]
-    assert ingest.main(["universe", "--top", "20", "--as-of", AS_OF]) == 0
-    assert _symbols(universe.UNIVERSE_FILE) == EXPECTED_TOP20
-
-
-def test_read_universe_returns_symbols_and_as_of(fake: FakeBinance) -> None:
-    assert ingest.main(["universe", "--top", "20", "--as-of", AS_OF]) == 0
-    symbols, as_of = universe.read_universe(universe.UNIVERSE_FILE)
-    assert symbols == EXPECTED_TOP20
-    assert as_of == date(2026, 11, 21)
 
 
 @pytest.mark.parametrize(

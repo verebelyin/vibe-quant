@@ -112,22 +112,6 @@ async def test_summary_carries_raw_and_display(
     assert state.get_backtest_result(run_id) == before
 
 
-async def test_summary_twin_is_null_for_a_non_finite_raw_value(
-    api: tuple[AsyncClient, StateManager, BacktestJobManager],
-) -> None:
-    """R7 (NaN raw): the row stores NaN, the response carries null, not null-shaped noise."""
-    ac, state, _jobs = api
-    run_id = _run_with_result(state, sharpe=math.nan, sortino=0.0)
-
-    r = await ac.get(f"/api/results/runs/{run_id}")
-
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["sharpe_display"] is None
-    # A finite sibling still converts: the twin rule is per field.
-    assert body["sortino_display"] == 0.0
-
-
 async def test_compare_rows_carry_the_twins(
     api: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:

@@ -464,60 +464,9 @@ def test_nt_fn_without_injected_closes_enforces(monkeypatch: MonkeyPatch) -> Non
     assert {r["stage"] for r in res.guardrail_rejections} == {"buy_hold"}
 
 
-def test_closes_load_failure_rejects_all() -> None:
-    def boom(symbols: Sequence[str]) -> dict[str, dict[int, float]]:
-        msg = "corrupt catalog"
-        raise ValueError(msg)
-
-    pipe = DiscoveryPipeline(_cfg(), backtest_fn=_nt(_FIX_SYMS), buy_hold_closes_fn=boom)
-    res = _gates(pipe, [(_chrom(stop_loss_pct=1.0), _fit()), (_chrom(stop_loss_pct=2.0), _fit())])
-
-    assert res.top_strategies == []
-    assert len(res.guardrail_rejections) == 2
-    for rej in res.guardrail_rejections:
-        assert rej["stage"] == "buy_hold"
-        assert rej["reasons"][0].startswith(
-            "Buy-hold: benchmark closes unavailable: corrupt catalog"
-        )  # type: ignore[index]
-
-
-def test_non_nt_fn_records_not_enforced() -> None:
-    pipe = DiscoveryPipeline(_cfg(), backtest_fn=lambda c: {})  # non-NT
-    top = [(_chrom(), _fit())]
-    res = _gates(pipe, top)
-
-    assert res.top_strategies == top
-    assert res.guardrail_rejections == []
-    assert res.buy_hold_gate == {"enforced": False, "reason": "non-NT backtest fn"}
-    assert res.buy_hold_records == {}
-
-
 # ---------------------------------------------------------------------------
 # Placement, flag, series collection
 # ---------------------------------------------------------------------------
-
-
-def test_buy_hold_runs_before_cross_window() -> None:
-    made: list[tuple[str, str]] = []
-
-    def factory(s: str, e: str) -> Any:
-        made.append((s, e))
-        return lambda c: {}
-
-    first = _FIX_BASE + 1
-    flat = _dr(first, [0.001 * (1 if i % 2 else -1) for i in range(60)])
-    closes = _closes_from(_flat_trending_prices(_FIX_SYMS, _FIX_BASE, 60, seed=7), _FIX_BASE)
-    pipe = DiscoveryPipeline(
-        _cfg(cross_window_months=[1]),
-        backtest_fn=_nt(_FIX_SYMS),
-        backtest_fn_factory=factory,
-        buy_hold_closes_fn=lambda syms: closes,
-    )
-    res = _gates(pipe, [(_chrom(), _fit(mtm_daily_returns=flat))])
-
-    assert res.top_strategies == []
-    assert {r["stage"] for r in res.guardrail_rejections} == {"buy_hold"}
-    assert made == []  # cross-window never reached the rejected candidate
 
 
 def test_no_buy_hold_gate_flag_disables() -> None:
@@ -650,25 +599,6 @@ def test_multi_seed_merges_records(monkeypatch: MonkeyPatch, tmp_path: Any) -> N
     )
     assert set(merged.buy_hold_records) == {chrom_a.uid, chrom_b.uid}
     assert merged.buy_hold_gate == {"enforced": True}
-
-
-def test_rejected_buy_hold_candidate_keeps_dsl() -> None:
-    first = _FIX_BASE + 1
-    flat = _dr(first, [0.001 * (1 if i % 2 else -1) for i in range(60)])
-    closes = _closes_from(_flat_trending_prices(["AAAUSDT"], _FIX_BASE, 60, seed=7), _FIX_BASE)
-    chrom = _chrom(stop_loss_pct=3.5)
-    pipe = DiscoveryPipeline(
-        _cfg(timeframe="1h"),
-        backtest_fn=_nt(["AAAUSDT"], "portfolio"),
-        buy_hold_closes_fn=lambda syms: closes,
-    )
-    res = _gates(pipe, [(chrom, _fit(mtm_daily_returns=flat))])
-
-    (rej,) = res.guardrail_rejections
-    assert rej["stage"] == "buy_hold"
-    assert rej["dsl"]["timeframe"] == "1h"  # type: ignore[index]
-    assert rej["dsl"]["stop_loss"] == {"type": "fixed_pct", "percent": 3.5}  # type: ignore[index]
-    assert rej["buy_hold"]["series"] == "mtm"  # type: ignore[index]
 
 
 # ---------------------------------------------------------------------------

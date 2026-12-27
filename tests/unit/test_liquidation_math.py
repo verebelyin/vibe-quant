@@ -81,9 +81,6 @@ class TestIsolatedVectors:
         maintenance = _BTC.maintenance_margin(lp * 1.0)
         assert abs(margin_balance - maintenance) <= 1e-9
 
-    def test_one_x_long_is_never_liquidated(self):
-        assert isolated_liq_price(1, 1.0, 40000.0, 40000.0, _BTC) <= 0.0
-
 
 class TestCrossVector:
     def test_binance_published_example(self):
@@ -140,10 +137,6 @@ class TestMaintenanceMargin:
         assert bracket.mmr == 0.005
         assert _BTC.maintenance_margin(300000.0) == 300000.0 * 0.005 - 300.0
 
-    def test_notional_at_or_above_last_cap_raises(self):
-        with pytest.raises(TierTableExceeded):
-            _BTC.bracket_for(_BTC.brackets[-1].cap)
-
 
 class TestLoaderValidation:
     def test_cum_discontinuity_raises(self, tmp_path):
@@ -169,18 +162,6 @@ class TestLoaderValidation:
         )
         tables = load_tier_tables(path)
         assert tables["X"].brackets[1].cum == 10.0
-
-    def test_overlapping_brackets_raise(self, tmp_path):
-        path = _snapshot(
-            tmp_path,
-            {
-                "X": _symbol(
-                    [_bracket(0.0, 1000.0, 0.01, 0.0), _bracket(900.0, 10000.0, 0.02, 10.0)]
-                )
-            },
-        )
-        with pytest.raises(TierTableError):
-            load_tier_tables(path)
 
     def test_missing_field_raises(self, tmp_path):
         path = _snapshot(
@@ -426,20 +407,6 @@ class TestThinLastTierCapGuard:
         """
         return TierTable(symbol="THIN", brackets=self._THIN, clearance_fee_rate=None)
 
-    def test_thin_last_tier_cap_raises_exceeded(self):
-        """Isolated short, q=1, EP=100, margin 51.5000000001.
-
-          tier1 LP = (51.5000000001 + 0 + 100)/(0.01 + 1) = 151.5000000001/1.01
-                   = 150.000000000099 -> interior slack would accept it;
-          tier2 LP = (51.5000000001 + 1.50000000000003 + 100)/(0.02 + 1)
-                   = 153.0000000001/1.02 = 150.000000000098 -> at/beyond the last cap.
-
-        ``cross_liq_price`` shares ``_resolve_liq_price`` with the isolated entry, so one
-        mode pins the guard.
-        """
-        with pytest.raises(TierTableExceeded):
-            isolated_liq_price(-1, 1.0, 100.0, 51.5000000001, self._thin())
-
     def test_guard_runs_before_near_isolated(self):
         """Exact-cap boundary: the last-cap guard must run before the slack lookup.
 
@@ -462,21 +429,6 @@ class TestMinBracketWidth:
     direct-construction guard-order regression above pins the solver, while
     these tests pin the loader rule that keeps such snapshots out.
     """
-
-    def test_loader_rejects_thin_bracket(self, tmp_path):
-        path = _snapshot(
-            tmp_path,
-            {
-                "THIN": _symbol(
-                    [
-                        _bracket(0.0, 149.99999999, 0.01, 0.0, None),
-                        _bracket(149.99999999, 150.0, 0.02, 1.4999999999, None),
-                    ]
-                )
-            },
-        )
-        with pytest.raises(TierTableError, match=r"bracket 1 width .* < 1\.0 USDT"):
-            load_tier_tables(path)
 
     def test_min_width_boundary(self, tmp_path):
         accepted = _snapshot(

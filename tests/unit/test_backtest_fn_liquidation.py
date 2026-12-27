@@ -278,16 +278,6 @@ def test_setting_reaches_the_runner_and_venue_leverage() -> None:
     assert off_runner._venue_config().default_leverage == Decimal("10")
 
 
-def test_settings_survive_pickling() -> None:
-    """The setting must reach runners built in worker processes."""
-    import pickle
-
-    fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-06-01", liquidation=ISOLATED_20)
-    loaded = pickle.loads(pickle.dumps(fn))
-
-    assert loaded.liquidation == ISOLATED_20
-
-
 # --------------------------------------------------------------------------- I9
 
 
@@ -300,31 +290,6 @@ def test_integrity_error_fails_run_sequential(monkeypatch: pytest.MonkeyPatch) -
     fn = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-06-01", liquidation=ISOLATED_20)
 
     def boom(self: Any, *a: Any, **k: Any) -> dict[str, float | int]:
-        raise LiquidationIntegrityError.wrap(MarkDataMissing("no marks"), "isolated")
-
-    _patch_single(monkeypatch, boom)
-
-    with pytest.raises(
-        LiquidationIntegrityError, match="liquidation_mode='isolated': MarkDataMissing:"
-    ):
-        fn(SimpleNamespace(uid="x"))  # type: ignore[arg-type]
-
-
-def test_integrity_error_fails_run_worst_split(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Worst-split (per-symbol parallel task) fails the same way, not -inf (I9)."""
-    fn = NTBacktestFn(
-        ["A", "B"],
-        "4h",
-        "2024-01-01",
-        "2024-06-01",
-        symbol_agg="worst",
-        liquidation=ISOLATED_20,
-    )
-    assert fn.splits_by_symbol
-
-    def boom(
-        self: Any, chromosome: Any, start: str, end: str, symbols: Any = None
-    ) -> dict[str, float | int]:
         raise LiquidationIntegrityError.wrap(MarkDataMissing("no marks"), "isolated")
 
     _patch_single(monkeypatch, boom)

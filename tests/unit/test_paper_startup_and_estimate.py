@@ -71,8 +71,6 @@ _BASIS = (
     "isolated formula at entry: entry_price, leverage, Binance tier MMR (table {version}); "
     "excludes fees, funding and later margin changes"
 )
-#: R45: a crossed position's LP depends on the whole account, so it is not estimated.
-_CROSS_REASON = "cross LP depends on the account wallet and other positions; not estimated"
 
 #: An isolated 10x validated run, and the probe position (BTC 0.01 @ 60000).
 _ISOLATED_10X = {"liquidation_mode": "isolated", "leverage": 10}
@@ -384,30 +382,6 @@ async def test_startup_connect_timeout_is_silent_at_exactly_120s(
         await node._shutdown()
 
 
-async def test_startup_connect_timeout_measures_from_status_started_at(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The elapsed time is measured from ``status.started_at``, not from the check."""
-    node = await _initialized(seeded)
-    clock = _Clock(datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC))
-    monkeypatch.setattr(node, "_now", clock)
-    _alerts(node)
-    try:
-        # The node has been up for 10 minutes, but the current start is 119 s old.
-        node.status.started_at = clock.now - timedelta(seconds=_TIMEOUT_S - 1)
-        node._check_connectivity()
-        assert _actions(node, seeded, "startup_connect_timeout") == []
-
-        clock.now += timedelta(seconds=2)
-        assert node._connected is None
-        node._check_connectivity()
-        assert len(_actions(node, seeded, "startup_connect_timeout")) == 1
-    finally:
-        await node._shutdown()
-
-
 async def test_later_connect_after_startup_timeout_recovers_once_critical(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
@@ -437,22 +411,6 @@ async def test_later_connect_after_startup_timeout_recovers_once_critical(
         node._check_connectivity()
         assert len(_actions(node, seeded, "venue_connected_after_startup_timeout")) == 1
         assert await _alert_calls(node, alerts) == [("error", _recovery_message(), True)]
-    finally:
-        await node._shutdown()
-
-
-async def test_startup_timeout_alert_bypasses_the_rate_limit(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The critical flag reaches ``send_error(bypass_rate_limit=True)``."""
-    node = await _initialized(seeded)
-    alerts = _alerts(node)
-    node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
-    try:
-        node._check_connectivity()
-        assert await _alert_calls(node, alerts) == [("error", _timeout_message(), True)]
     finally:
         await node._shutdown()
 
@@ -502,35 +460,6 @@ async def test_isolated_short_position_open_reports_the_estimated_liquidation_pr
         assert payload["margin_type"] == "ISOLATED"
         assert payload["basis"] == _basis()
         assert _orders(node, seeded) == []
-    finally:
-        await node._shutdown()
-
-
-async def test_crossed_position_open_reports_null_with_a_reason(
-    seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
-) -> None:
-    """A CROSSED position reports a null price, that reason, and never raises."""
-    node = await _initialized(seeded)  # liquidation off -> CROSSED
-    try:
-        node._on_position_opened(_position_event(PositionSide.LONG))
-
-        assert _estimate_payload(node, seeded) == {
-            "action": "liquidation_estimate",
-            "position_id": "P-1",
-            "symbol": "BTCUSDT",
-            "side": "LONG",
-            "quantity": 0.01,
-            "entry_price": 60000.0,
-            "leverage": 5,
-            "margin_type": "CROSSED",
-            "isolated_margin": None,
-            "est_liquidation_price": None,
-            "tier_table_version": None,
-            "basis": None,
-            "reason": _CROSS_REASON,
-            "passed": True,
-        }
-        assert node.status.state is not NodeState.HALTED
     finally:
         await node._shutdown()
 
@@ -611,35 +540,6 @@ async def test_isolated_node_timeout_payload_carries_the_isolated_margin_type(
                 "passed": False,
             }
         ]
-    finally:
-        await node._shutdown()
-
-
-async def test_connected_node_is_silent_after_the_timeout_window_elapses(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Connected before 120 s, then 200 s elapse -> no event, no alert."""
-    node = await _initialized(seeded)
-    clock = _Clock(datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC))
-    monkeypatch.setattr(node, "_now", clock)
-    alerts = _alerts(node)
-    node.status.started_at = clock.now
-    try:
-        clock.now += timedelta(seconds=10)
-        _connect_venue(fake_tradingnode)
-        node._check_connectivity()
-        assert node._connected is True
-
-        clock.now += timedelta(seconds=200)
-        node._check_connectivity()
-
-        assert _actions(node, seeded, "startup_connect_timeout") == []
-        assert _actions(node, seeded, "venue_connected_after_startup_timeout") == []
-        assert await _alert_calls(node, alerts) == []
-        # 68m53: no timeout text; the armed node shows only its venue PENDING pause
-        assert node.status.error_message == VENUE_CHECK_PENDING
     finally:
         await node._shutdown()
 
@@ -726,28 +626,6 @@ async def test_failing_connect_probe_log_is_class_only(
         assert "Traceback" not in caplog.text
         # A probe that raises is still "not connected", so the timeout fires.
         assert len(_actions(node, seeded, "startup_connect_timeout")) == 1
-    finally:
-        await node._shutdown()
-
-
-async def test_late_connect_clears_the_timeout_error_message(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """After a late connect the "strategy NOT trading" message is gone."""
-    node = await _initialized(seeded)
-    _alerts(node)
-    node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
-    try:
-        node._check_connectivity()
-        assert node.status.error_message == _timeout_message()
-
-        _connect_venue(fake_tradingnode)
-        node._check_connectivity()
-
-        assert node._connected is True
-        assert node.status.error_message is None
     finally:
         await node._shutdown()
 

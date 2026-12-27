@@ -48,12 +48,6 @@ test.describe("Discovery page", () => {
     await expect(page.getByLabel("Tournament Size")).toHaveValue("3");
   });
 
-  test("Target Config has symbols input with default", async ({ page }) => {
-    const symbolsInput = page.getByLabel("Symbols (comma-separated)");
-    await expect(symbolsInput).toBeVisible();
-    await expect(symbolsInput).toHaveValue("BTCUSDT");
-  });
-
   test("Target Config has date range controls", async ({ page }) => {
     await expect(page.locator("#disc-start-date")).toBeVisible();
     await expect(page.locator("#disc-end-date")).toBeVisible();

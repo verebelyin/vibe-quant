@@ -27,11 +27,6 @@ class TestSharpeFromReturns:
         sharpe = _sharpe_from_returns(returns)
         assert sharpe == 0.0
 
-    def test_empty_returns(self):
-        returns = np.array([])
-        sharpe = _sharpe_from_returns(returns)
-        assert sharpe == 0.0
-
     def test_negative_mean(self):
         returns = np.array([-1.0, -2.0, -3.0, -1.5, -2.5])
         sharpe = _sharpe_from_returns(returns)

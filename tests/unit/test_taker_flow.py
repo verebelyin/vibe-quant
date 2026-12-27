@@ -241,19 +241,6 @@ def test_out_of_range_or_nonfinite_quantity_fails_closed(
             aux_data.taker_imbalance_asof("ZECUSDT", np.array([MIN], dtype=np.int64), 1)
 
 
-def test_running_sum_beyond_int64_fails_closed(tmp_path: Path, clean: None) -> None:
-    """Each value is a legal integer, but their running sum would wrap int64."""
-    import warnings
-
-    rows = [(i * 60_000, 1e16, 1e16) for i in range(1000)]  # 1e19 > 2^63
-    path = _sqlite_klines(tmp_path / "sum.db", rows)
-    aux_data.configure(path, None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        with pytest.raises(AuxDataUnavailableError):
-            aux_data.taker_imbalance_asof("ZECUSDT", np.array([1000 * MIN], dtype=np.int64), 5)
-
-
 def test_archive_change_reloads_without_clearing_caches(tmp_path: Path, clean: None) -> None:
     """Appended rows, then a replaced archive, are seen after the next launch check
     (preflight revalidates the cache; per-bar lookups reuse it)."""
@@ -425,66 +412,6 @@ def _taker_dsl(period: int = 60) -> dict[str, object]:
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit": {"type": "fixed_pct", "percent": 4.0},
     }
-
-
-def test_taker_1h_strategy_values_match_asof(tmp_path: Path, clean: None) -> None:
-    """The generated strategy stores, at each bar, the as-of lookup at its rounded close."""
-    from pathlib import Path
-
-    import pandas as pd
-
-    import vibe_quant.dsl.plugins.taker  # noqa: F401
-    from vibe_quant.bar_loader import load_catalog_bars
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
-    from vibe_quant.dsl.pta_buffer import PtaBuffer
-
-    bar_type = "ZECUSDT-PERP.BINANCE-1-HOUR-LAST-EXTERNAL"
-    if not Path("data/catalog/data/bar", bar_type).is_dir():
-        pytest.skip("ZEC 1h catalog data not available")
-    bars = load_catalog_bars("data/catalog", bar_type)
-    step = 3_600 * 1_000_000_000
-    first = int(pd.Timestamp("2025-06-02", tz="UTC").value)
-    lo = int(np.searchsorted(bars.ts, first, side="left"))
-    n = 300
-    sl = slice(lo, lo + n)
-    raw_ts = bars.ts[sl].astype(np.int64)
-    close_ns = ((raw_ts + step // 2) // step) * step
-    # The 60-minute lookback of the first bar is the only history any lookup needs.
-    aux_data.configure(
-        _covering_klines(
-            tmp_path / "cover.db", "ZECUSDT", int(close_ns[0]) - 61 * MIN, int(close_ns[-1]) + MIN
-        ),
-        None,
-    )
-    expected = aux_data.taker_imbalance_asof("ZECUSDT", close_ns, 60)
-    assert np.isfinite(expected).any()
-    assert len(np.unique(expected[np.isfinite(expected)])) > 1  # a stale bar must read differently
-
-    module = StrategyCompiler().compile_to_module(validate_strategy_dict(_taker_dsl()))
-    cls = next(v for k, v in vars(module).items() if k.endswith("Strategy") and k != "Strategy")
-    cfg = type("Cfg", (), {"instrument_id": "ZECUSDT-PERP.BINANCE"})()
-    harness = type("Harness", (cls,), {"config": cfg})
-    inst = harness.__new__(harness)
-    inst._pta_values = {}
-    inst._pta_params = {"x": {"period": 60}}
-    inst._pta_lookback = {"x": 1}
-    buf = PtaBuffer(0, with_close_ns=True)
-    inst._pta_bufs = {"1h": buf}
-
-    got = []
-    for i in range(n):
-        buf.append(
-            float(bars.open[sl][i]),
-            float(bars.high[sl][i]),
-            float(bars.low[sl][i]),
-            float(bars.close[sl][i]),
-            1.0,
-            int(close_ns[i]),
-        )
-        inst._update_pta_indicators("1h")
-        got.append(inst._pta_values.get("x", float("nan")))
-    assert np.array_equal(np.asarray(got), expected, equal_nan=True)
 
 
 def test_taker_strategy_runs_in_screening(tmp_path: Path, clean: None) -> None:

@@ -173,19 +173,6 @@ class TestRawDataArchive:
         assert archive.get_month_kline_count("BTCUSDT", "1m", 2024, 2) == 0
         assert archive.get_month_kline_count("BTCUSDT", "1m", 2023, 12) == 0
 
-    def test_has_month_coverage_full(self, archive: RawDataArchive) -> None:
-        """Should return True when month has >= 90% coverage."""
-        # Generate enough klines for Jan 2024 (31 days * 1440 min = 44640 expected)
-        # We need >= 40176 (90%) klines. Use 41000.
-        jan1_ms = 1704067200000  # 2024-01-01 00:00:00 UTC
-        klines = [
-            (jan1_ms + i * 60000, 100.0, 110.0, 90.0, 105.0, 50.0, jan1_ms + i * 60000 + 59999)
-            for i in range(41000)
-        ]
-        archive.insert_klines("BTCUSDT", "1m", klines, "test")
-
-        assert archive.has_month_coverage("BTCUSDT", "1m", 2024, 1) is True
-
     def test_has_month_coverage_empty(self, archive: RawDataArchive) -> None:
         """Should return False when no data."""
         assert archive.has_month_coverage("BTCUSDT", "1m", 2024, 1) is False

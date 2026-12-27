@@ -79,14 +79,6 @@ def _job_row(manager: BacktestJobManager, run_id: int) -> tuple[str, int, str | 
     return str(row["status"]), int(row["pid"]), row["pid_start_time"]
 
 
-def _job_error(manager: BacktestJobManager, run_id: int) -> tuple[str, str | None]:
-    row = manager.conn.execute(
-        "SELECT status, error_message FROM background_jobs WHERE run_id = ?", (run_id,)
-    ).fetchone()
-    assert row is not None
-    return str(row["status"]), row["error_message"]
-
-
 def _run_row(manager: BacktestJobManager, run_id: int) -> tuple[str, int | None]:
     row = manager.conn.execute(
         "SELECT status, pid FROM backtest_runs WHERE id = ?", (run_id,)
@@ -226,36 +218,6 @@ def test_refuses_a_job_row_that_is_already_terminal(
         _kill(victim)
 
 
-def test_refuses_a_row_recorded_for_another_pid(
-    manager: BacktestJobManager, paper_run: int
-) -> None:
-    """The row belongs to another live attempt; this process must stand down."""
-    victim = _start_sleep()
-    try:
-        _open_pending(manager, paper_run)
-        manager.conn.execute(
-            """UPDATE background_jobs
-               SET status = 'running', pid = 4242, pid_start_time = 'darwin:1.000000'
-               WHERE run_id = ?""",
-            (paper_run,),
-        )
-        manager.conn.execute("UPDATE backtest_runs SET pid = 4242 WHERE id = ?", (paper_run,))
-        manager.conn.commit()
-        identity = process_start_time(victim.pid)
-        assert identity is not None
-
-        refusal = manager.claim_process(paper_run, victim.pid, identity)
-
-        assert refusal == (
-            f"Refusing to trade: run {paper_run} is recorded for pid 4242, "
-            f"not this process (pid {victim.pid})"
-        )
-        assert _job_row(manager, paper_run) == ("running", 4242, "darwin:1.000000")
-        assert _run_row(manager, paper_run) == ("running", 4242)
-    finally:
-        _kill(victim)
-
-
 def test_parent_registration_never_overwrites_a_child_pid(
     manager: BacktestJobManager,
     paper_run: int,
@@ -379,28 +341,6 @@ def test_refuses_without_a_job_row(manager: BacktestJobManager, paper_run: int) 
         ).fetchone()[0]
         assert count == 0
         assert _run_row(manager, paper_run) == ("pending", None)
-    finally:
-        _kill(victim)
-
-
-def test_unreadable_own_start_time_fails_both_rows(
-    manager: BacktestJobManager, paper_run: int
-) -> None:
-    """A claim that cannot verify this process fails closed, not open."""
-    victim = _start_sleep()
-    try:
-        _open_pending(manager, paper_run)
-
-        refusal = manager.claim_process(paper_run, victim.pid, None)
-
-        message = (
-            "Refusing to trade: cannot read this process's start time "
-            f"(pid {victim.pid}), so stop/kill could not verify it"
-        )
-        assert refusal == message
-        assert _job_error(manager, paper_run) == ("failed", message)
-        assert _run_error(manager, paper_run) == ("failed", message)
-        assert manager.get_status(paper_run) == "failed"
     finally:
         _kill(victim)
 

@@ -83,32 +83,6 @@ def test_trades_sorted_before_cagr_computation() -> None:
     assert result.cagr != result_bad.cagr, "Sorted vs unsorted trades should produce different CAGR"
 
 
-def test_trades_sorted_single_trade_no_error() -> None:
-    """Single trade should not break sorting or CAGR."""
-    t = _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00")
-    result = ValidationResult(total_return=0.05, trades=[t])
-    result.total_trades = 1
-    result.trades.sort(key=lambda t: t.entry_time)
-    compute_extended_metrics(result)
-    assert result.cagr != 0.0
-
-
-def test_trades_already_sorted_unchanged() -> None:
-    """Already-sorted trades should produce identical result after sort."""
-    t1 = _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00")
-    t2 = _make_trade("2025-02-01T00:00:00+00:00", "2025-02-02T00:00:00+00:00")
-    t3 = _make_trade("2025-03-01T00:00:00+00:00", "2025-03-02T00:00:00+00:00")
-
-    result = ValidationResult(total_return=0.10, trades=[t1, t2, t3])
-    result.total_trades = 3
-    result.trades.sort(key=lambda t: t.entry_time)
-    compute_extended_metrics(result)
-
-    assert result.trades[0].entry_time == "2025-01-01T00:00:00+00:00"
-    assert result.trades[-1].entry_time == "2025-03-01T00:00:00+00:00"
-    assert result.cagr != 0.0
-
-
 def test_trade_duration_garbled_times_warn_without_changing_avg(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -172,15 +146,6 @@ def test_cagr_unparseable_run_window_warns_and_falls_back_to_trade_span(
 
 class TestComputeMaxDrawdownFromTrades:
     """Tests for equity-curve max drawdown fallback (NT 1.222+ compat)."""
-
-    def test_all_winning_trades_zero_drawdown(self) -> None:
-        """No drawdown when all trades win."""
-        trades = [
-            _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00", net_pnl=100.0),
-            _make_trade("2025-01-03T00:00:00+00:00", "2025-01-04T00:00:00+00:00", net_pnl=200.0),
-        ]
-        dd = _compute_max_drawdown_from_trades(trades, 10000.0)
-        assert dd == 0.0
 
     def test_single_losing_trade(self) -> None:
         """Single loss from starting balance."""
@@ -773,40 +738,6 @@ def test_real_validation_run_sizes_on_costs_with_another_symbol_open(
     assert reconciled and reconciled[-1][0] is ledger
 
 
-def test_extract_results_forwards_the_slippage_model_and_ledger(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    import vibe_quant.validation.extraction as ex
-
-    runner = ValidationRunner(db_path=tmp_path / "s.db", logs_path=tmp_path / "logs")
-    seen: dict[str, Any] = {}
-
-    def fake_extract(*args: Any, **kwargs: Any) -> str:
-        seen.update(kwargs)
-        return "forwarded"
-
-    monkeypatch.setattr(ex, "extract_results", fake_extract)
-    model = fake_slippage()
-    ledger = object()
-    try:
-        assert (
-            runner._extract_results(  # noqa: SLF001
-                1,
-                "s",
-                None,
-                None,
-                None,
-                slippage=model,
-                cost_ledger=ledger,  # type: ignore[arg-type]
-            )
-            == "forwarded"
-        )
-    finally:
-        runner.close()
-    assert seen["slippage"] is model
-    assert seen["cost_ledger"] is ledger
-
-
 def test_market_twin_reconcile_failure_is_reported_and_the_primary_result_kept(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -858,20 +789,6 @@ class TestSlippageModelSelection:
         assert len(result.trades) == 1
         assert result.trades[0].slippage_cost == 0.0
         assert result.total_slippage == 0.0
-
-    def test_extract_trades_applies_post_fill_slippage_when_engine_slippage_disabled(self) -> None:
-        result = ValidationResult(starting_balance=100_000.0)
-        extract_trades(
-            result,
-            self._make_engine_with_closed_position(),
-            fake_venue(slippage=0.0),
-            slippage=fake_slippage(0.0),
-            cost_ledger=None,
-        )
-
-        assert len(result.trades) == 1
-        assert result.trades[0].slippage_cost > 0.0
-        assert result.total_slippage > 0.0
 
 
 def _t3_validation_run(

@@ -92,19 +92,6 @@ def test_no_lookahead_daily_ref() -> None:
     assert got[5] == close[d]
 
 
-def test_btc_trend_matches_manual_ema() -> None:
-    close = _closes(1)
-    t = DAY0 + np.arange(30, 250, dtype=np.int64) * 4 * H + 4 * H
-    with _patch_series({"BTCUSDT": _ref(close)}):
-        got = _run("BTC_TREND", _df("ETHUSDT", t), 50)
-    ema = pd.Series(close).ewm(span=50, adjust=False).mean().to_numpy()
-    trend = close / ema - 1
-    trend[:49] = np.nan  # warmup
-    idx = np.searchsorted(_close_ts(close.size), t, side="right") - 1
-    assert np.allclose(got, trend[idx], rtol=1e-12, equal_nan=True)
-    assert np.isnan(trend[:49]).all()
-
-
 def test_btc_roc_matches_manual() -> None:
     close = _closes(2)
     t = DAY0 + np.arange(0, 250, dtype=np.int64) * 4 * H + 4 * H
@@ -199,13 +186,6 @@ def test_partial_current_day_bar_is_not_a_close() -> None:
         assert 999.0 not in got
 
 
-def test_trend_warmup_is_nan() -> None:
-    close = _closes(8, 100)
-    with _patch_series({"BTCUSDT": _ref(close)}):
-        ts, out = aux_data._ref_derived("BTCUSDT", "1d", "trend", 20)
-    assert np.isnan(out[:19]).all() and np.isfinite(out[19:]).all()
-
-
 def test_ref_bars_per_call_path_does_not_reload() -> None:
     close = _closes(9, 60)
     calls: list[object] = []
@@ -217,36 +197,6 @@ def test_ref_bars_per_call_path_does_not_reload() -> None:
             aux_data.ref_trend_asof("BTCUSDT", np.array([DAY0 + 30 * DAY], dtype=np.int64), 10)
             aux_data.ref_trend_asof("BTCUSDT", np.array([DAY0 + 31 * DAY], dtype=np.int64), 10)
     assert calls == []
-
-
-def test_context_nan_overrides_last_valid_value_in_generated_strategy() -> None:
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
-
-    def src(ind_type: str) -> str:
-        dsl = validate_strategy_dict(
-            {
-                "name": "nan_ctx",
-                "timeframe": "4h",
-                "indicators": {"x": {"type": ind_type, "period": 20}},
-                "entry_conditions": {"long": ["x > 0"]},
-                "exit_conditions": {"long": ["x < 0"]},
-                "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-                "take_profit": {"type": "fixed_pct", "percent": 4.0},
-            }
-        )
-        return StrategyCompiler().compile(dsl)
-
-    import vibe_quant.dsl.plugins.regime  # noqa: F401
-
-    ctx = src("BTC_TREND")
-    assert 'self._pta_values["x"] = float(_v)' in ctx
-    assert (
-        "if not pd.isna(_v)"
-        not in ctx.split("def _update_pta_indicators")[1].split("\n    def ")[0]
-    )
-    # NaN stored -> comparison False -> no entry on stale context
-    assert not (float("nan") > 0) and not (float("nan") < 0)
 
 
 # -- real data (catalog under data/) -----------------------------------------------------

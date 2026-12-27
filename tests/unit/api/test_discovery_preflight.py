@@ -229,15 +229,6 @@ async def test_calendar_overflow_is_a_plain_422(
     assert detail.startswith("range 2023-06-01 to 2026-06-01: "), detail
 
 
-async def test_non_finite_number_is_a_422(client: tuple[AsyncClient, StateManager]) -> None:
-    ac, _ = client
-    raw = json.dumps(_body()).replace('"population": 50', '"mutation_rate": NaN, "population": 50')
-    r = await ac.post(
-        "/api/discovery/preflight", content=raw, headers={"content-type": "application/json"}
-    )
-    assert r.status_code == 422, r.text
-
-
 @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e400"])
 async def test_non_finite_sharpe_limit_literal_is_a_422(
     client: tuple[AsyncClient, StateManager], token: str

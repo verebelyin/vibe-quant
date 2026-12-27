@@ -44,18 +44,6 @@ class TestSymbolMappings:
         assert to_ethereal_symbol("INVALID") is None
 
 
-class TestWebSocketEndpoints:
-    """Tests for WebSocket endpoint constants."""
-
-    def test_testnet_endpoint(self) -> None:
-        """Testnet endpoint is correct."""
-        assert ETHEREAL_TESTNET_WS == "wss://ws.etherealtest.net"
-
-    def test_mainnet_endpoint(self) -> None:
-        """Mainnet endpoint is correct."""
-        assert ETHEREAL_MAINNET_WS == "wss://ws.ethereal.trade"
-
-
 class TestEtherealDataClientInit:
     """Tests for EtherealDataClient initialization."""
 

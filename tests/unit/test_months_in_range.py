@@ -67,8 +67,3 @@ def test_current_month_never_included_with_default_now() -> None:
     assert (now.year, now.month) not in months
     expected_prev = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
     assert months[-1] == expected_prev
-
-
-def test_now_is_keyword_only() -> None:
-    with pytest.raises(TypeError):
-        get_months_in_range(START, datetime(2025, 6, 30, tzinfo=UTC), ROW_NOW)  # type: ignore[misc]

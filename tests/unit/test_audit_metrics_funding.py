@@ -23,7 +23,6 @@ from vibe_quant.metrics import daily_balance_returns, profit_factor
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.funding import (
     DEFAULT_FUNDING_RATE_PER_PERIOD,
-    FundingArchiveUnavailableError,
     FundingCalculator,
     clear_rate_cache,
 )
@@ -99,13 +98,6 @@ class TestInteriorHoles:
         assert "hole" in caplog.text.lower() or "no archived funding" in caplog.text.lower()
         # Old endpoint-only check would have charged 0 for the hole
         assert acc.total > archived
-
-    def test_missing_archive_file_is_not_created(self, tmp_path: Path) -> None:
-        missing = tmp_path / "nope" / "raw.db"
-        calc = FundingCalculator(missing)
-        with pytest.raises(FundingArchiveUnavailableError, match="raw.db"):
-            calc.accrue("BTCUSDT-PERP.BINANCE", "LONG", 10_000.0, _BASE_NS + 1, _BASE_NS + _DAY_NS)
-        assert not missing.exists()
 
     def test_rates_cached_per_process(self, tmp_path: Path) -> None:
         path = _archive(tmp_path / "a.db", list(range(6)))

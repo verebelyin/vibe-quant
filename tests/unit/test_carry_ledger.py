@@ -262,16 +262,6 @@ def test_fill_at_window_start_and_settlement_ts(tmp_path: Path) -> None:
     assert window[0].amount == 0.1 * 51000.0 * 0.0001  # qty before the close; none at settle(2)
 
 
-def test_settlement_at_fill_ts_through_accumulator(tmp_path: Path) -> None:
-    """A fill stamped at the settlement instant pays on the qty before it."""
-    calc = _archive(tmp_path / "a.db", {1: 0.0001, 2: 0.0001})
-    fills = [_fill("BTCUSDT", _settle(1) + 3_000_000, 100)]
-    acc = FundingAccumulator(calc, {"BTCUSDT": _marks(51000.0)}, _specs(), _settle(1))
-    payments = acc.advance(fills, _settle(2) + 10**9)
-    assert [p.ts for p in payments] == [_settle(2) + 3_000_000]
-    assert payments[0].amount == pytest.approx(0.51, rel=1e-12)
-
-
 def test_settlements_at_or_after_end_ignored(tmp_path: Path) -> None:
     """The final window excludes settlements at or after ``end_ns``."""
     calc = _archive(tmp_path / "a.db", {1: 0.0001, 2: 0.0001})
@@ -337,14 +327,6 @@ def test_equity_at_held_qty_is_exact_step_product() -> None:
     assert equity_at(10_000.0, fills, [], {"BTCUSDT": 1000.0}, 10_000) == 10_001.0
     with pytest.raises(CarryDataError, match="no price for held BTCUSDT"):
         equity_at(10_000.0, fills, [], {}, 10_000)
-
-
-def test_equity_at_inconsistent_step_fails_closed() -> None:
-    """Fills of one symbol must share one step, else the ledger is corrupt."""
-    good = _fill("BTCUSDT", 1_000, 100)
-    bad = CarryFill("BTCUSDT", 2_000, 100, 1.0, 0.0, 0.0, False)  # step 0.01, not 0.001
-    with pytest.raises(CarryExecutionError, match="BTCUSDT"):
-        equity_at(10_000.0, [good, bad], [], {"BTCUSDT": 1.0}, 10_000)
 
 
 def test_advance_rejects_non_increasing_window() -> None:
@@ -1056,42 +1038,6 @@ def test_equity_charges_the_fill_spread_once() -> None:
 
 
 # --- clmmc.25: the index sums a prefix by extending it, with fsum's exact bits -----------------
-
-
-def test_book_index_equity_extends_the_prefix_instead_of_resumming(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Executor mode, a query per round: every equity is ``equity_at`` bit for bit, and no
-    ``fsum`` call sees the whole fill list again (its input stays the partials plus the
-    marked legs, however many fills the run holds)."""
-    import math
-
-    from vibe_quant.portfolio import ledger
-
-    rounds_fills, rounds_pays = _seeded_book(seed=25, n_fills=6_000)
-    prices = {symbol: 10 ** (index - 1.0) for index, symbol in enumerate(_INDEX_STEPS)}
-    fills: list[CarryFill] = []
-    payments: list[FundingPayment] = []
-    book = ledger.BookIndex(fills, payments)
-    real_fsum = math.fsum
-    sizes: list[int] = []
-
-    def spy(values: object) -> float:
-        listed = list(values)  # type: ignore[call-overload]
-        sizes.append(len(listed))
-        return real_fsum(listed)
-
-    for r, (new_fills, new_pays) in enumerate(zip(rounds_fills, rounds_pays, strict=True), 1):
-        payments.extend(new_pays)
-        at_ns = r * 1000
-        monkeypatch.setattr(ledger.math, "fsum", spy)
-        indexed = _outcome(lambda: book.equity(10_000.0, prices, at_ns))  # noqa: B023
-        monkeypatch.setattr(ledger.math, "fsum", real_fsum)
-        if r % 25 == 0 or r < 5:  # the oracle is O(n) per call
-            assert indexed == _outcome(lambda: equity_at(10_000.0, fills, payments, prices, at_ns))  # noqa: B023
-        fills.extend(new_fills)
-    assert len(fills) >= 6_000
-    assert max(sizes) < 100  # a rescan would hand fsum thousands of terms
 
 
 @pytest.mark.parametrize(

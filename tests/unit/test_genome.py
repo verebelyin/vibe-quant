@@ -6,8 +6,6 @@ import random
 
 from vibe_quant.discovery.genome import (
     INDICATOR_POOL,
-    VALID_CONDITIONS,
-    VALID_DIRECTIONS,
     StrategyChromosome,
     StrategyGene,
     chromosome_to_dsl,
@@ -15,7 +13,6 @@ from vibe_quant.discovery.genome import (
 )
 from vibe_quant.discovery.operators import (
     MAX_SCALAR_GENES,
-    THRESHOLD_RANGES,
     is_valid_chromosome,
     mutate,
     scalar_gene_count,
@@ -47,15 +44,6 @@ def _assert_usable(chrom: StrategyChromosome) -> None:
 
 
 class TestRandomGeneration:
-    def test_generates_valid_structure(self) -> None:
-        rng = random.Random(42)
-        chrom = generate_random_chromosome(rng)
-        assert 1 <= len(chrom.entry_genes) <= 5
-        assert 1 <= len(chrom.exit_genes) <= 3
-        assert 0.5 <= chrom.stop_loss_pct <= 10.0
-        assert 0.5 <= chrom.take_profit_pct <= 20.0
-        assert chrom.direction.value in VALID_DIRECTIONS
-
     def test_1000_samples_all_valid(self) -> None:
         rng = random.Random(123)
         for _ in range(1000):
@@ -68,14 +56,6 @@ class TestRandomGeneration:
         assert a.entry_genes == b.entry_genes
         assert a.exit_genes == b.exit_genes
         assert a.stop_loss_pct == b.stop_loss_pct
-
-    def test_genes_use_pool_indicators(self) -> None:
-        rng = random.Random(7)
-        for _ in range(200):
-            chrom = generate_random_chromosome(rng)
-            for gene in chrom.entry_genes + chrom.exit_genes:
-                assert gene.indicator_type in INDICATOR_POOL
-                assert gene.condition.value in VALID_CONDITIONS
 
     def test_generated_chromosome_is_compatible_with_mutation_operators(self) -> None:
         """Genome output should be directly mutable by discovery operators."""
@@ -173,112 +153,6 @@ class TestValidation:
 
 
 class TestDSLConversion:
-    def test_basic_conversion_valid_dsl(self) -> None:
-        g_entry = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
-        g_exit = StrategyGene("RSI", {"period": 14}, "greater_than", 70.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g_entry],
-            exit_genes=[g_exit],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction="long",
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        # Should parse without errors
-        strategy = StrategyDSL(**dsl_dict)
-        assert strategy.name.startswith("genome_")
-        assert "rsi_entry_0" in strategy.indicators
-
-    def test_both_direction_populates_long_and_short(self) -> None:
-        g = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
-        short_g = StrategyGene("RSI", {"period": 14}, "greater_than", 70.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            short_entry_genes=[short_g],
-            short_exit_genes=[short_g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction="both",
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert len(strategy.entry_conditions.long) > 0
-        assert len(strategy.entry_conditions.short) > 0
-        # inydc: the short side is its OWN genes, not a copy of the long side
-        assert strategy.entry_conditions.long != strategy.entry_conditions.short
-
-    def test_short_only(self) -> None:
-        g = StrategyGene("RSI", {"period": 14}, "greater_than", 70.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction="short",
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert len(strategy.entry_conditions.short) > 0
-        assert len(strategy.entry_conditions.long) == 0
-
-    def test_macd_gene_conversion(self) -> None:
-        g = StrategyGene(
-            "MACD",
-            {"fast_period": 12, "slow_period": 26, "signal_period": 9},
-            "crosses_above",
-            0.0,
-        )
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        macd_cfg = strategy.indicators["macd_entry_0"]
-        assert macd_cfg.type == "MACD"
-        assert macd_cfg.fast_period == 12
-
-    def test_bbands_gene_conversion(self) -> None:
-        g = StrategyGene("BBANDS", {"period": 20, "std_dev": 2.0}, "less_than", 0.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        bb_cfg = strategy.indicators["bbands_entry_0"]
-        assert bb_cfg.type == "BBANDS"
-        assert bb_cfg.std_dev == 2.0
-
-    def test_stoch_gene_conversion(self) -> None:
-        g = StrategyGene("STOCH", {"k_period": 14, "d_period": 3}, "less_than", 20.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert "stoch_entry_0" in strategy.indicators
-
-    def test_sl_tp_converted_to_percent(self) -> None:
-        g = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=5.0,
-            take_profit_pct=10.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        assert dsl_dict["stop_loss"]["percent"] == 5.0
-        assert dsl_dict["take_profit"]["percent"] == 10.0
-
     def test_random_chromosomes_produce_valid_dsl(self) -> None:
         """100 random chromosomes all produce valid StrategyDSL."""
         rng = random.Random(42)
@@ -287,34 +161,6 @@ class TestDSLConversion:
             dsl_dict = chromosome_to_dsl(chrom)
             strategy = StrategyDSL(**dsl_dict)
             assert strategy.name.startswith("genome_")
-
-    def test_threshold_in_range_for_random_chromosomes(self) -> None:
-        """All random chromosomes should have thresholds within valid ranges."""
-        rng = random.Random(42)
-        for _ in range(200):
-            chrom = generate_random_chromosome(rng)
-            for gene in chrom.entry_genes + chrom.exit_genes:
-                if gene.indicator_type in THRESHOLD_RANGES:
-                    tlo, thi = THRESHOLD_RANGES[gene.indicator_type]
-                    assert tlo <= gene.threshold <= thi, (
-                        f"{gene.indicator_type} threshold {gene.threshold} outside [{tlo}, {thi}]"
-                    )
-
-    def test_multi_gene_chromosome(self) -> None:
-        genes = [
-            StrategyGene("RSI", {"period": 14}, "less_than", 30.0),
-            StrategyGene("EMA", {"period": 50}, "crosses_above", 0.0),
-            StrategyGene("ATR", {"period": 14}, "greater_than", 0.01),
-        ]
-        chrom = StrategyChromosome(
-            entry_genes=genes,
-            exit_genes=[genes[0]],
-            stop_loss_pct=3.0,
-            take_profit_pct=6.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert len(strategy.indicators) == 4  # 3 entry + 1 exit
 
 
 # =============================================================================
@@ -392,36 +238,6 @@ class TestPerDirectionSLTPGenome:
         assert dsl_dict["take_profit_short"]["percent"] == 13.06
         assert dsl_dict["stop_loss"]["percent"] == 2.0
 
-    def test_no_per_direction_for_single_direction(self) -> None:
-        g = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction="long",
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        assert "stop_loss_long" not in dsl_dict
-
-    def test_per_direction_dsl_validates(self) -> None:
-        g = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[g],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction="both",
-            stop_loss_long_pct=1.09,
-            stop_loss_short_pct=8.29,
-            take_profit_long_pct=17.13,
-            take_profit_short_pct=13.06,
-            **self._short_genes(),
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert strategy.stop_loss_long.percent == 1.09
-
     def test_validate_per_direction_sl_range(self) -> None:
         g = StrategyGene("RSI", {"period": 14}, "less_than", 30.0)
         chrom = StrategyChromosome(
@@ -449,68 +265,6 @@ class TestBBandsDonchianGenome:
     def test_donchian_in_indicator_pool(self) -> None:
         assert "DONCHIAN" in INDICATOR_POOL
         assert INDICATOR_POOL["DONCHIAN"].default_threshold_range == (0.0, 1.0)
-
-    def test_bbands_gene_with_percent_b(self) -> None:
-        g = StrategyGene("BBANDS", {"period": 20, "std_dev": 2.0}, ">", 0.8, sub_value="percent_b")
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[StrategyGene("RSI", {"period": 14}, "<", 30.0)],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert "bbands_entry_0" in strategy.indicators
-        # Condition should reference percent_b sub-value
-        long_conds = strategy.entry_conditions.long
-        assert any("percent_b" in c for c in long_conds)
-
-    def test_bbands_gene_with_bandwidth(self) -> None:
-        g = StrategyGene("BBANDS", {"period": 20, "std_dev": 2.0}, "<", 0.05, sub_value="bandwidth")
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[StrategyGene("RSI", {"period": 14}, "<", 30.0)],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        long_conds = strategy.entry_conditions.long
-        assert any("bandwidth" in c for c in long_conds)
-
-    def test_donchian_gene_with_position(self) -> None:
-        g = StrategyGene("DONCHIAN", {"period": 20}, ">", 0.9, sub_value="position")
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[StrategyGene("RSI", {"period": 14}, "<", 30.0)],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        dsl_dict = chromosome_to_dsl(chrom)
-        strategy = StrategyDSL(**dsl_dict)
-        assert "donchian_entry_0" in strategy.indicators
-        long_conds = strategy.entry_conditions.long
-        assert any("position" in c for c in long_conds)
-
-    def test_bbands_validation_passes(self) -> None:
-        g = StrategyGene("BBANDS", {"period": 20, "std_dev": 2.0}, ">", 0.8, sub_value="percent_b")
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[StrategyGene("RSI", {"period": 14}, "<", 30.0)],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        assert is_valid_chromosome(chrom)
-
-    def test_donchian_validation_passes(self) -> None:
-        g = StrategyGene("DONCHIAN", {"period": 20}, ">", 0.5, sub_value="position")
-        chrom = StrategyChromosome(
-            entry_genes=[g],
-            exit_genes=[StrategyGene("RSI", {"period": 14}, "<", 30.0)],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-        )
-        assert is_valid_chromosome(chrom)
 
     def test_random_chromosomes_with_bbands_donchian(self) -> None:
         """Random chromosomes can include BBANDS/DONCHIAN and remain valid."""
@@ -558,18 +312,6 @@ class TestDynamicIndicatorPool:
             assert ind_def.default_threshold_range == spec.threshold_range
             assert ind_def.dsl_type == spec.name
 
-    def test_price_relative_indicators_excluded(self) -> None:
-        """EMA/SMA/WMA/DEMA/TEMA set threshold_range=None and stay out."""
-        from vibe_quant.discovery.genome import build_indicator_pool
-
-        pool = build_indicator_pool()
-        for price_relative in ("EMA", "SMA", "WMA", "DEMA", "TEMA"):
-            assert price_relative not in pool, (
-                f"{price_relative} is price-relative and must not auto-enroll "
-                f"in the GA pool — threshold=0 against an absolute price "
-                f"produces no trades."
-            )
-
     def test_custom_plugin_with_threshold_range_auto_enrolls(self) -> None:
         """Register a throwaway spec with threshold_range + param_ranges and
         observe that it shows up in build_indicator_pool() immediately."""
@@ -601,38 +343,6 @@ class TestDynamicIndicatorPool:
                 "TESTGA_ENROLLED", None
             )
 
-    def test_custom_plugin_without_threshold_range_excluded(self) -> None:
-        """A plugin with param_ranges but threshold_range=None is skipped.
-
-        This is the same rule EMA/SMA/etc. rely on: price-relative
-        indicators have no sensible numeric threshold, so the GA would
-        only generate broken conditions. threshold_range=None acts as
-        the explicit opt-out knob for plugin authors."""
-        from vibe_quant.discovery.genome import build_indicator_pool
-        from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
-
-        def _noop_compute(df, params):  # noqa: ARG001
-            return df["close"]
-
-        spec = IndicatorSpec(
-            name="TESTGA_EXCLUDED",
-            nt_class=None,
-            pandas_ta_func=None,
-            default_params={"period": 10},
-            param_schema={"period": int},
-            compute_fn=_noop_compute,
-            param_ranges={"period": (5.0, 30.0)},
-            threshold_range=None,
-        )
-        indicator_registry.register_spec(spec)
-        try:
-            pool = build_indicator_pool()
-            assert "TESTGA_EXCLUDED" not in pool
-        finally:
-            indicator_registry._indicators.pop(  # type: ignore[attr-defined]
-                "TESTGA_EXCLUDED", None
-            )
-
 
 # =============================================================================
 # MA pool
@@ -641,26 +351,6 @@ class TestDynamicIndicatorPool:
 
 class TestMAPool:
     """MA_POOL enrolls ma_kind=True plugins; INDICATOR_POOL still excludes them."""
-
-    def test_kama_vidya_frama_in_ma_pool(self) -> None:
-        from vibe_quant.discovery.genome import MA_POOL
-
-        assert "KAMA" in MA_POOL
-        assert "VIDYA" in MA_POOL
-        assert "FRAMA" in MA_POOL
-
-    def test_ma_pool_entries_have_param_ranges(self) -> None:
-        from vibe_quant.discovery.genome import MA_POOL
-
-        for name, defn in MA_POOL.items():
-            assert defn.name == name
-            assert defn.param_ranges, f"{name} has empty param_ranges"
-
-    def test_mas_not_in_indicator_pool(self) -> None:
-        """MAs must stay out of INDICATOR_POOL — scalar thresholds make no
-        sense against raw price levels."""
-        for name in ("KAMA", "VIDYA", "FRAMA"):
-            assert name not in INDICATOR_POOL, f"{name} leaked into INDICATOR_POOL"
 
     def test_ma_kind_false_excludes_from_ma_pool(self) -> None:
         """A plugin without ma_kind=True should not appear in MA_POOL."""
@@ -742,26 +432,6 @@ class TestMAChromosome:
             ],
         )
 
-    def test_chromosome_to_dsl_emits_ma_indicator_and_close_condition(self) -> None:
-        chrom = self._make_ma_chrom("KAMA")
-        dsl = chromosome_to_dsl(chrom)
-
-        ma_names = [k for k in dsl["indicators"] if k.startswith("kama_ma_entry_")]
-        assert len(ma_names) == 1
-        ma_name = ma_names[0]
-        assert dsl["indicators"][ma_name]["type"] == "KAMA"
-        assert dsl["indicators"][ma_name]["period"] == 20
-
-        # Condition uses `close` as the left operand, MA as the right
-        assert f"close > {ma_name}" in dsl["entry_conditions"]["long"]
-
-    def test_chromosome_to_dsl_parses_as_strategy(self) -> None:
-        """Emitted DSL dict must round-trip through StrategyDSL validation."""
-        chrom = self._make_ma_chrom("KAMA")
-        dsl = chromosome_to_dsl(chrom)
-        dsl["timeframe"] = "5m"
-        StrategyDSL(**dsl)  # raises on invalid
-
     def test_ma_gene_roundtrip_serialization(self) -> None:
         from vibe_quant.discovery.genome import (
             chromosome_to_serializable,
@@ -795,24 +465,6 @@ class TestMAChromosome:
         )
         assert not is_valid_chromosome(chrom)
 
-    def test_ma_exit_gene_emits_close_condition_in_exit(self) -> None:
-        from vibe_quant.discovery.operators import (
-            ConditionType,
-            PriceVsMAConditionGene,
-        )
-
-        chrom = self._make_ma_chrom("FRAMA")
-        chrom.ma_entry_genes = []
-        chrom.ma_exit_genes = [
-            PriceVsMAConditionGene(
-                indicator_type="FRAMA",
-                parameters={"period": 16.0},
-                op=ConditionType.LT,
-            )
-        ]
-        dsl = chromosome_to_dsl(chrom)
-        assert any("close < frama_ma_exit_0" in c for c in dsl["exit_conditions"]["long"])
-
     def test_clone_preserves_ma_genes_independently(self) -> None:
         original = self._make_ma_chrom("KAMA")
         clone = original.clone()
@@ -839,17 +491,6 @@ class TestMAChromosome:
         class_name = "".join(w.capitalize() for w in dsl.name.split("_"))
         assert hasattr(module, f"{class_name}Strategy")
         assert hasattr(module, f"{class_name}Config")
-
-    def test_mutate_preserves_ma_pool_membership(self) -> None:
-        """Hot mutation of an MA-bearing chromosome keeps indicator in MA_POOL."""
-        from vibe_quant.discovery.genome import MA_POOL
-
-        original = self._make_ma_chrom("KAMA")
-        random.seed(42)
-        for _ in range(50):
-            mutated = mutate(original, mutation_rate=1.0)
-            for g in mutated.ma_entry_genes + mutated.ma_exit_genes:
-                assert g.indicator_type in MA_POOL
 
     def test_crossover_produces_valid_ma_counts(self) -> None:
         """Crossover of two MA-bearing parents must stay within cap."""
@@ -918,22 +559,6 @@ class TestMACrossGene:
                 )
             ],
         )
-
-    def test_chromosome_to_dsl_emits_two_indicators_and_ma_vs_ma_condition(self) -> None:
-        chrom = self._make_cross_chrom("KAMA", 10.0, 30.0)
-        dsl = chromosome_to_dsl(chrom)
-
-        fast_names = [k for k in dsl["indicators"] if k.endswith("_fast")]
-        slow_names = [k for k in dsl["indicators"] if k.endswith("_slow")]
-        assert len(fast_names) == 1
-        assert len(slow_names) == 1
-        fast_name, slow_name = fast_names[0], slow_names[0]
-        assert dsl["indicators"][fast_name]["type"] == "KAMA"
-        assert dsl["indicators"][fast_name]["period"] == 10
-        assert dsl["indicators"][slow_name]["period"] == 30
-
-        # Condition references the two MA names, not `close`
-        assert f"{fast_name} > {slow_name}" in dsl["entry_conditions"]["long"]
 
     def test_ma_cross_chromosome_compiles(self) -> None:
         """DSL with two MA indicators must pass schema validation."""

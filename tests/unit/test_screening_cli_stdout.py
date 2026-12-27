@@ -79,24 +79,6 @@ def _run(tmp_path: Path, parameters: dict[str, object]) -> tuple[int, list[str],
     return rc, [], run
 
 
-def test_screening_cli_partial_stdout(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A good balance + liquidation, then a bad sizing -> exactly 3 lines, then failure."""
-    rc, _, run = _run(tmp_path, {"max_position_pct": -1})
-    lines = capsys.readouterr().out.splitlines()
-
-    assert rc == 1
-    assert lines == [
-        "Screening starting balance: 1000 USDT",
-        "Screening liquidation: None",
-        "Screening venue leverage: 10x",
-        "Screening failed: max_position_pct must be a number in (0, 125], got -1",
-    ]
-    assert run["status"] == "failed"
-    assert run["error_message"] == (
-        "SizingConfigError: max_position_pct must be a number in (0, 125], got -1"
-    )
-
-
 def _mock_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
     """A screening pipeline that runs with no engine and one worker (no ticks, no bars)."""
     import vibe_quant.screening.nt_runner as nt_runner

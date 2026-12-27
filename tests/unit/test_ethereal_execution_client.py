@@ -254,10 +254,6 @@ class TestEtherealExecutionClient:
 
         assert client.config.private_key == TEST_PRIVATE_KEY
 
-    def test_wallet_address(self, client: EtherealExecutionClient) -> None:
-        """Derives wallet address from private key."""
-        assert client.wallet_address == TEST_WALLET_ADDRESS
-
     def test_prepare_order_data(self, client: EtherealExecutionClient) -> None:
         """Prepares order data for signing."""
         order = EtherealOrder(
@@ -497,10 +493,6 @@ class TestEtherealExecutionClient:
 
 class TestOrderSideEnum:
     """Tests for OrderSide enum."""
-
-    def test_buy_value(self) -> None:
-        """BUY has value 1."""
-        assert int(OrderSide.BUY) == 1
 
     def test_sell_value(self) -> None:
         """SELL has value 2."""

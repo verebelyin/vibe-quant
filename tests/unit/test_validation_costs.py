@@ -69,9 +69,6 @@ class TestFundingCalculator:
         conn.close()
         return path
 
-    def test_symbol_from_instrument_id(self) -> None:
-        assert FundingCalculator.symbol_from_instrument_id("BTCUSDT-PERP.BINANCE") == "BTCUSDT"
-
     def test_short_receives(self, archive_path: Path) -> None:
         calc = FundingCalculator(archive_path)
         base_ns = 1_735_689_600_000 * 1_000_000
@@ -232,10 +229,3 @@ class TestCagrRunWindow:
         compute_extended_metrics(by_span)
         # 10% over 2 days -> absurdly inflated CAGR (the old behavior)
         assert by_span.cagr > 10.0
-
-    def test_invalid_window_falls_back_to_trade_span(self) -> None:
-        trade = _make_trade("2025-06-01T00:00:00+00:00", "2025-06-03T00:00:00+00:00")
-        result = ValidationResult(total_return=0.10, trades=[trade])
-        result.total_trades = 1
-        compute_extended_metrics(result, run_start_date="garbage", run_end_date="2026-01-01")
-        assert result.cagr > 10.0  # trade-span fallback

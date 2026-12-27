@@ -133,13 +133,6 @@ async def test_start_422_before_row_and_credentials(
     assert ctx.launched == [], "the refusal must not start a job"
 
 
-async def test_start_default_unchanged(ctx: Ctx) -> None:
-    """P10: a default launch (cap 0.5 <= leverage 10) still returns 201 and starts."""
-    r = await ctx.ac.post("/api/paper/start", json={"validation_run_id": ctx.default_run})
-    assert r.status_code == 201, r.text
-    assert len(ctx.launched) == 1
-
-
 def _launched_config(ctx: Ctx) -> dict[str, Any]:
     import json
     from pathlib import Path

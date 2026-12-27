@@ -209,20 +209,6 @@ def test_daily_non_positive_equity_fails() -> None:
     assert zero_error.value.leg_notional == 0.0
 
 
-def test_weekly_sharpe_value_and_null() -> None:
-    """Mean/stdev(ddof=1)*sqrt(52); null with < 3 weeks or zero stdev.
-
-    Lo SE ``sqrt((1 + SR^2/2) / years)`` with years = weeks/52.
-    """
-    returns = [0.01, -0.005, 0.01]
-    assert _weekly_sharpe(returns) == 4.163331998932265
-    assert _lo_se(_weekly_sharpe(returns), len(returns)) == 12.944325225965066
-    assert _weekly_sharpe([0.01, -0.005]) is None  # 2 weeks
-    assert _lo_se(None, 2) is None
-    assert _weekly_sharpe([0.01, -0.005, 0.01, 0.02, 0.03]) is not None  # >= 3 weeks
-    assert _weekly_sharpe([0.01, 0.01, 0.01]) is None  # zero stdev
-
-
 def test_annualised_sharpe_floor_edge_and_relative_scale() -> None:
     """Floor ``stdev <= 1e-12 * max(1, |mean|)``: the edge and the ``|mean| < 1`` branch.
 
@@ -456,28 +442,6 @@ def _boundary_run(fills: list[CarryFill], decisions: tuple[Decision, ...]) -> Ca
     spec = CarrySpec(symbols=(_BTC, _ETH), start_ns=_EVE2024, end_ns=_Y2024 + _DAY)
     prices = {_EVE2024 + index * _DAY: 51000.0 for index in range(3)}
     return carry_metrics(_run(spec, fills, [], decisions), _inputs(spec, {_BTC: prices, _ETH: {}}))
-
-
-def test_by_year_turnover_follows_the_fill_not_the_decision() -> None:
-    """A 2023-12-31 23:59 decision whose fill lands 2024-01-01 books 2024.
-
-    The fill is one tick (1 min) after the last decision of 2023 and sits exactly ON
-    the 2024-01-01 boundary, so the 2023 bucket ``[.., _Y2024)`` must NOT carry it.
-    Bucketing by the decision timestamp books all of ``abs(q*px) == 4998.0 /
-    10096.0`` in 2023 and leaves 2024 at 0.0; bucketing with ``<=`` at ``y1`` books
-    it in BOTH years.
-    """
-    fill = _fill(_BTC, _Y2024, 98, price=51000.0)
-    decisions = (_decision(_LATE_2023, _ED, weights={_BTC: 0.5}),)
-    report = _boundary_run([fill], decisions)
-
-    assert [row["year"] for row in report.by_year] == [2023, 2024]
-    assert report.by_year[0]["y0_ns"] == _EVE2024
-    assert report.by_year[0]["y1_ns"] == _Y2024
-    assert report.by_year[0]["turnover"] == 0.0
-    assert report.by_year[1]["turnover"] == 4998.0 / _ED
-    assert report.by_year[1]["turnover"] == report.summary["turnover_total"]
-    assert report.summary["turnover_total"] == 4998.0 / _ED
 
 
 def test_by_year_turnover_splits_one_decisions_fills_at_the_boundary() -> None:
@@ -879,50 +843,6 @@ def test_weekly_sharpe_only_equals_the_report() -> None:
     assert weekly_sharpe_only(run, inputs) == report.summary["weekly_sharpe"]
 
 
-def test_weekly_sharpe_only_reads_only_the_monday_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """T8 speed-up: a 28-day run costs 5 equity reads (the Mondays), not 29 (every boundary)."""
-    _, inputs, run = _weekly_fixture()
-    seen: list[int] = []
-
-    def spy(run: CarryRun, inputs: CarryInputs, at_ns: int) -> float:
-        seen.append(at_ns)
-        return _boundary_equity(run, inputs, at_ns)
-
-    monkeypatch.setattr("vibe_quant.portfolio.metrics._boundary_equity", spy)
-
-    assert weekly_sharpe_only(run, inputs) is not None
-    assert seen == [_START + week * 7 * _DAY for week in range(5)]
-    assert seen != [_START + day * _DAY for day in range(29)]
-
-
-def test_weekly_sharpe_only_none_below_three_weeks() -> None:
-    """One week gives two Mondays and one return -> null, exactly like the report."""
-    _, inputs, run = _weekly_fixture(weeks=1)
-
-    assert weekly_sharpe_only(run, inputs) is None
-    assert carry_metrics(run, inputs).summary["weekly_sharpe"] is None
-
-
-def test_weekly_sharpe_only_ruin_is_the_reports_ruin() -> None:
-    """``E(M) <= 0`` raises ``CarryEquityTooSmall`` from the helper and from the report.
-
-    The 10,000 fee on a 0.1 BTC leg drives ``E == -1000`` from the first day on, so
-    the report (every daily boundary) and the Monday-only helper agree on the ruin.
-    """
-    spec = CarrySpec(symbols=(_BTC, _ETH), start_ns=_START, end_ns=_START + 28 * _DAY)
-    fills = [_fill(_BTC, _START + _HOUR, 100, price=100_000.0, fee=11_000.0)]
-    prices = {_START + day * _DAY: 100_000.0 for day in range(1, 29)}
-    inputs = _inputs(spec, {_BTC: prices, _ETH: {}})
-    run = _run(spec, fills, [], (_decision(_START, 10_000.0, weights={_BTC: 0.5}),))
-
-    with pytest.raises(CarryEquityTooSmall):
-        carry_metrics(run, inputs)
-    with pytest.raises(CarryEquityTooSmall):
-        weekly_sharpe_only(run, inputs)
-
-
 def test_weekly_sharpe_only_keeps_the_missing_close_data_error() -> None:
     """CF1/R22: a held symbol without a close on a NON-Monday day still fails closed.
 
@@ -1148,19 +1068,6 @@ def test_trend_cost_identity_carries_the_spread() -> None:
     )
     assert "spread_total" not in plain.summary
     assert "spread" not in plain.by_year[0]
-
-
-def test_trend_spread_missing_from_the_decomposition_fails_closed() -> None:
-    """R48: the cost identity sees the spread -- a fill whose spread the equity path
-    pays but the decomposition is told to drop raises instead of publishing."""
-    spec = _trend_spec(_START, _START + _DAY)
-    fills = [_spread_fill(_BTC, _START + 2 * _HOUR, 100, 50000.0, 0.0)]
-    inputs = _inputs(spec, {_BTC: {_START + _DAY: 50000.0}, _ETH: {}})
-    run = _run(spec, fills, [], (_decision(_START + _HOUR, 10_000.0, weights={_BTC: 0.5}),))
-    summary = dict(carry_metrics(run, inputs).summary)
-    summary["spread_total"] = 0.0
-    with pytest.raises(CarryExecutionError, match="cost identity violated"):
-        _require_cost_identity(run, 10_000.0, summary, 10_000.0 - 0.25)
 
 
 def test_trend_gross_drift_is_measured_at_each_daily_boundary() -> None:

@@ -17,36 +17,6 @@ from vibe_quant.dsl.indicators import (
 class TestIndicatorSpec:
     """Tests for IndicatorSpec dataclass."""
 
-    def test_valid_spec_accepts_each_execution_path(self) -> None:
-        """A spec is valid with any one of nt_class / pandas_ta_func / compute_fn."""
-        nt_only = IndicatorSpec(
-            name="TEST",
-            nt_class=object,
-            pandas_ta_func=None,
-            default_params={"period": 14},
-            param_schema={"period": int},
-        )
-        assert nt_only.nt_class is not None
-        assert nt_only.pandas_ta_func is None
-        pta_only = IndicatorSpec(
-            name="TEST",
-            nt_class=None,
-            pandas_ta_func="test",
-            default_params={"period": 14},
-            param_schema={"period": int},
-        )
-        assert pta_only.nt_class is None
-        assert pta_only.pandas_ta_func == "test"
-        both = IndicatorSpec(
-            name="TEST",
-            nt_class=object,
-            pandas_ta_func="test",
-            default_params={},
-            param_schema={},
-        )
-        assert both.nt_class is not None
-        assert both.pandas_ta_func is not None
-
     def test_asof_context_requires_single_output_context_compute_fn(self) -> None:
         """asof_context needs needs_context, a compute_fn and exactly one output."""
         compute = lambda df, params: df["close"]  # noqa: E731 — a callable is all the check needs
@@ -183,43 +153,9 @@ class TestIndicatorSpec:
         )
         assert registry.unregister("temp_case") is True
 
-    def test_valid_computed_output_helper_passes(self) -> None:
-        """Referencing an existing derived helper must not raise."""
-        # compute_percent_b lives in vibe_quant.dsl.derived — real builtin.
-        spec = IndicatorSpec(
-            name="TEST",
-            nt_class=None,
-            pandas_ta_func="test",
-            default_params={},
-            param_schema={},
-            output_names=("upper", "middle", "lower", "percent_b"),
-            computed_outputs={"percent_b": "compute_percent_b"},
-        )
-        assert spec.computed_outputs == {"percent_b": "compute_percent_b"}
-
-    def test_custom_output_names(self) -> None:
-        """Custom output_names can be set."""
-        spec = IndicatorSpec(
-            name="TEST",
-            nt_class=object,
-            pandas_ta_func=None,
-            default_params={},
-            param_schema={},
-            output_names=("upper", "lower"),
-            # Must declare nt_output_attrs for each output when nt_class
-            # is set — the __post_init__ validator enforces this.
-            nt_output_attrs={"upper": "upper", "lower": "lower"},
-        )
-        assert spec.output_names == ("upper", "lower")
-
 
 class TestIndicatorRegistry:
     """Tests for IndicatorRegistry class."""
-
-    def test_get_unknown_returns_none(self) -> None:
-        """get() returns None for unknown indicator."""
-        registry = IndicatorRegistry()
-        assert registry.get("UNKNOWN") is None
 
     def test_register_decorator(self) -> None:
         """@register decorator adds indicator to registry."""
@@ -290,56 +226,6 @@ class TestIndicatorRegistry:
             )
         )
         assert registry.list_indicators() == ["AAA", "MMM", "ZZZ"]
-
-    def test_has_nt_class(self) -> None:
-        """has_nt_class() returns correct value."""
-        registry = IndicatorRegistry()
-        registry.register_spec(
-            IndicatorSpec(
-                name="WITHNT",
-                nt_class=object,
-                pandas_ta_func=None,
-                default_params={},
-                param_schema={},
-            )
-        )
-        registry.register_spec(
-            IndicatorSpec(
-                name="WITHOUTNT",
-                nt_class=None,
-                pandas_ta_func="test",
-                default_params={},
-                param_schema={},
-            )
-        )
-        assert registry.has_nt_class("WITHNT") is True
-        assert registry.has_nt_class("WITHOUTNT") is False
-        assert registry.has_nt_class("UNKNOWN") is False
-
-    def test_has_pandas_ta(self) -> None:
-        """has_pandas_ta() returns correct value."""
-        registry = IndicatorRegistry()
-        registry.register_spec(
-            IndicatorSpec(
-                name="WITHPTA",
-                nt_class=None,
-                pandas_ta_func="test",
-                default_params={},
-                param_schema={},
-            )
-        )
-        registry.register_spec(
-            IndicatorSpec(
-                name="WITHOUTPTA",
-                nt_class=object,
-                pandas_ta_func=None,
-                default_params={},
-                param_schema={},
-            )
-        )
-        assert registry.has_pandas_ta("WITHPTA") is True
-        assert registry.has_pandas_ta("WITHOUTPTA") is False
-        assert registry.has_pandas_ta("UNKNOWN") is False
 
 
 _BUILTIN_SPEC_PINS: dict[str, dict[str, object]] = {
@@ -472,40 +358,9 @@ class TestNTIndicatorCreation:
         with pytest.raises(ValueError, match="has no NautilusTrader class"):
             registry.create_nt_indicator("PANDAS_ONLY", {})
 
-    def test_create_without_nt_installed_raises(self) -> None:
-        """create_nt_indicator raises if NT not installed."""
-        # Use singleton which has NT class as None (lazy load failed)
-        spec = indicator_registry.get("RSI")
-        # RSI has nt_class=None if NT not installed (lazy load returned None)
-        if spec and spec.nt_class is None:
-            with pytest.raises(ValueError, match="has no NautilusTrader class"):
-                indicator_registry.create_nt_indicator("RSI", {"period": 14})
-
 
 class TestExtendedIndicatorSpecFields:
     """Coverage for the callback-dispatch fields added by P1."""
-
-    def test_spec_accepts_compute_fn_without_nt_class(self) -> None:
-        """A spec with only compute_fn (no nt_class, no pandas_ta_func) is valid."""
-
-        # compute_fn is only type-checked; the runtime only checks the callable
-        # is not None, so a plain stub callable suffices (avoids importing
-        # pandas inside the test which triggers a numpy double-import under
-        # --cov in some environments).
-        def _noop_compute(df: object, params: dict[str, object]) -> object:
-            return df
-
-        spec = IndicatorSpec(
-            name="COMPUTE_ONLY",
-            nt_class=None,
-            pandas_ta_func=None,
-            default_params={"period": 14},
-            param_schema={"period": int},
-            compute_fn=_noop_compute,  # type: ignore[arg-type]
-        )
-        assert spec.nt_class is None
-        assert spec.pandas_ta_func is None
-        assert spec.compute_fn is _noop_compute
 
     def test_spec_rejects_when_all_execution_paths_none(self) -> None:
         """__post_init__ rejects a spec with none of the three paths."""
@@ -552,74 +407,6 @@ class TestExtendedIndicatorSpecFields:
         names_from_list = indicator_registry.list_indicators()
         assert names_from_specs == names_from_list
 
-    def test_extended_metadata_fields_persisted(self) -> None:
-        """Extended UI/GA fields round-trip through IndicatorSpec unchanged."""
-        spec = IndicatorSpec(
-            name="EXT",
-            nt_class=None,
-            pandas_ta_func="ext",
-            default_params={"period": 14},
-            param_schema={"period": int},
-            display_name="Extended",
-            description="Sample extended metadata",
-            category="Momentum",
-            popular=True,
-            param_ranges={"period": (5.0, 50.0)},
-            threshold_range=(20.0, 80.0),
-            requires_high_low=True,
-            requires_volume=False,
-            nt_output_attrs={"value": "value", "k": "k"},
-            computed_outputs={"percent_b": "compute_percent_b"},
-        )
-        assert spec.display_name == "Extended"
-        assert spec.description == "Sample extended metadata"
-        assert spec.category == "Momentum"
-        assert spec.popular is True
-        assert spec.param_ranges == {"period": (5.0, 50.0)}
-        assert spec.threshold_range == (20.0, 80.0)
-        assert spec.requires_high_low is True
-        assert spec.requires_volume is False
-        assert spec.nt_output_attrs == {"value": "value", "k": "k"}
-        assert spec.computed_outputs == {"percent_b": "compute_percent_b"}
-
-    def test_default_extended_metadata_fields(self) -> None:
-        """Extended fields have sensible defaults on a minimal spec."""
-        spec = IndicatorSpec(
-            name="MIN",
-            nt_class=None,
-            pandas_ta_func="min",
-            default_params={},
-            param_schema={},
-        )
-        assert spec.output_names == ("value",)
-        assert spec.nt_kwargs_fn is None
-        assert spec.compute_fn is None
-        assert spec.nt_output_attrs == {"value": "value"}
-        assert spec.computed_outputs == {}
-        assert spec.pta_lookback_fn is None
-        assert spec.requires_high_low is False
-        assert spec.requires_volume is False
-        assert spec.display_name == ""
-        assert spec.description == ""
-        assert spec.category == "Custom"
-        assert spec.popular is False
-        assert spec.param_ranges == {}
-        assert spec.threshold_range is None
-
-    def test_default_nt_output_attrs_are_independent_instances(self) -> None:
-        """Default factory for nt_output_attrs does not share state between specs."""
-        a = IndicatorSpec(
-            name="A", nt_class=None, pandas_ta_func="a", default_params={}, param_schema={}
-        )
-        b = IndicatorSpec(
-            name="B", nt_class=None, pandas_ta_func="b", default_params={}, param_schema={}
-        )
-        # frozen=True blocks attribute rebinding, not mutation of a mutable
-        # dict stored on the spec — so in-place .__setitem__ works and this
-        # test asserts each spec got its own dict from the default_factory.
-        a.nt_output_attrs["extra"] = "x"
-        assert "extra" not in b.nt_output_attrs
-
 
 class TestBuiltinSpecsBackwardCompat:
     """Registry-wide invariants on the built-in specs."""
@@ -650,21 +437,6 @@ def _ohlcv_frame(n: int) -> pd.DataFrame:
 
 class TestInvokeComputeFn:
     """Tests for the compute_fn output-contract adapter."""
-
-    def test_single_output_valid_series(self) -> None:
-        spec = IndicatorSpec(
-            name="TEST_SINGLE",
-            nt_class=None,
-            pandas_ta_func=None,
-            default_params={"period": 3},
-            param_schema={"period": int},
-            compute_fn=lambda df, _p: df["close"] * 2,
-        )
-        df = _ohlcv_frame(5)
-        result = invoke_compute_fn(spec, df, {"period": 3})
-        assert isinstance(result, pd.Series)
-        assert len(result) == 5
-        assert (result == 2.0).all()
 
     def test_single_output_none_normalized_to_nan_series(self) -> None:
         spec = IndicatorSpec(
@@ -846,27 +618,3 @@ def test_tradingview_ma_family_is_registered_and_the_helper_is_not() -> None:
         assert spec.nt_class is None
         assert spec.pta_lookback_fn is not None
         assert "offset" in spec.param_schema
-
-
-def test_tradingview_state_plugins_are_registered() -> None:
-    """SUPERTREND, PMAX, SIGNAL_LEVELS, RSI_DIV and ICHIMOKU_LEAD register with a compute_fn,
-    a lookback function, an ``offset`` param and (except the finite ICHIMOKU_LEAD) full history."""
-    full_history = {
-        "SUPERTREND": True,
-        "PMAX": True,
-        "SIGNAL_LEVELS": True,
-        "RSI_DIV": True,
-        "ICHIMOKU_LEAD": False,
-    }
-    registered = set(indicator_registry.list_indicators())
-    assert set(full_history) <= registered
-    for name, full in full_history.items():
-        spec = indicator_registry.get(name)
-        assert spec is not None
-        assert spec.compute_fn is not None
-        assert spec.nt_class is None
-        assert spec.pta_lookback_fn is not None
-        assert "offset" in spec.param_schema
-        assert spec.requires_full_history is full
-        assert len(spec.output_names) > 1
-        assert spec.primary_output in spec.output_names

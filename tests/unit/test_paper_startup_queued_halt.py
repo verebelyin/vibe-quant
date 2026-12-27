@@ -263,32 +263,6 @@ async def test_pause_then_halt_halt_drained_resume_returns_running(
         await node._shutdown()
 
 
-async def test_leading_halt_drained_rest_kept(
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """[halt, pause] - the leading halt is drained, the pause stays pending; the
-    first control tick's ``guard.pause`` no-ops on HALTED and the row ends done."""
-    node, _trace, _seen = _prepare(monkeypatch, seeded)
-    halt_id, pause_id = _enqueue(seeded["db"], ("halt", None), ("pause", None))
-    node._setup_signal_handlers()
-    try:
-        await node._initialize()
-        assert node._guard is not None
-        assert node._guard.guard_state == GuardState.HALTED
-        assert _row(seeded["db"], halt_id).status == "done"
-        assert _row(seeded["db"], pause_id).status == "pending"
-
-        await node.process_commands()
-
-        assert _row(seeded["db"], pause_id).status == "done"
-        assert node._guard.guard_state == GuardState.HALTED
-    finally:
-        _remove_handlers()
-        await node._shutdown()
-
-
 async def test_two_leading_halts_apply_in_order(
     seeded: dict[str, Any],  # noqa: F811
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811

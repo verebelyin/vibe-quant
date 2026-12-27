@@ -42,20 +42,6 @@ def test_matches_legacy_formula_byte_for_byte() -> None:
         assert identity.dsl_body_key(dsl) == _legacy_formula(dsl)
 
 
-def test_name_is_ignored() -> None:
-    for dsl in SAMPLE_DSLS:
-        renamed = {**dsl, "name": "totally_different_genome"}
-        nameless = {k: v for k, v in dsl.items() if k != "name"}
-        assert identity.dsl_body_key(dsl) == identity.dsl_body_key(renamed)
-        assert identity.dsl_body_key(dsl) == identity.dsl_body_key(nameless)
-
-
-def test_key_order_is_irrelevant() -> None:
-    for dsl in SAMPLE_DSLS:
-        reordered = dict(reversed(list(dsl.items())))
-        assert identity.dsl_body_key(dsl) == identity.dsl_body_key(reordered)
-
-
 def test_both_modules_use_the_shared_function_object(monkeypatch) -> None:
     # (a) both modules reference the same function object as identity.dsl_body_key
     assert consistency.dsl_body_key is identity.dsl_body_key

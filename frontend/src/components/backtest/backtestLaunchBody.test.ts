@@ -128,13 +128,6 @@ describe("buildBacktestLaunchBody", () => {
  * the field holds a value — an empty field leaves the run's numbers as today.
  */
 describe("buildBacktestLaunchBody margin limit", () => {
-  it("sends no max_margin_pct for an empty field", () => {
-    expect(buildBacktestLaunchBody(defaultForm({ maxMarginPct: "" })).parameters).toStrictEqual({
-      initial_balance: 10000,
-      leverage: 10,
-    });
-  });
-
   it("stores max_margin_pct 0.5 for a limit of 50% of equity", () => {
     expect(buildBacktestLaunchBody(defaultForm({ maxMarginPct: "50" })).parameters).toStrictEqual({
       initial_balance: 10000,

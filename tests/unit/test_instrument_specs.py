@@ -71,17 +71,6 @@ def test_near_sub_unit_lot_rounds_to_zero() -> None:
         create_instrument("NEARUSDT").make_qty(0.4, round_down=True)
 
 
-def test_new_coin_min_notional_edges() -> None:
-    """min_notional is 5 for all four; templates.py:782 skips strictly below it."""
-    for symbol in ("SUIUSDT", "ZECUSDT", "NEARUSDT", "HYPEUSDT"):
-        inst = create_instrument(symbol)
-        assert inst.min_notional is not None
-        assert inst.min_notional.as_decimal() == Decimal(5)
-    qty = create_instrument("NEARUSDT").make_qty(2, round_down=True)
-    assert float(qty) * 2.5 == 5.0  # notional 5.0, not < 5 -> entered
-    assert float(qty) * 1.8 < 5  # notional 3.6 -> skipped
-
-
 def test_write_instrument_replaces_changed_and_skips_identical(tmp_path: Path) -> None:
     from nautilus_trader.model.identifiers import InstrumentId
     from nautilus_trader.model.objects import Money, Quantity

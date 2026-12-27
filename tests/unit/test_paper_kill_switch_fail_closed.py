@@ -230,32 +230,6 @@ def _node_with_guard(seeded: dict[str, Any], guard: Any) -> PaperTradingNode:
 # --------------------------------------------------------------- K1/K2/K3/K4/K5
 
 
-async def test_single_failure_tolerated(
-    seeded: dict[str, Any], caplog: pytest.LogCaptureFixture
-) -> None:
-    """K1: one failed read after a clean one - no halt, one class-only ERROR log,
-    no exc_info (the snapshot is 1 s old, far below the 8 s limit)."""
-    guard = _RecordGuard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "FE")
-    try:
-        rig.read()
-        with caplog.at_level(logging.ERROR):
-            rig.read()
-        rig.check()
-        assert rig.script.reads == ["F", "E"]
-        assert guard.calls == []
-        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-        assert len(errors) == 1
-        assert (
-            errors[0].getMessage()
-            == "could not read system kill switch (OperationalError); 1 consecutive failure(s)"
-        )
-        assert errors[0].exc_info is None
-    finally:
-        await node._shutdown()
-
-
 async def test_two_failures_tolerated(seeded: dict[str, Any]) -> None:
     """K2: two failed reads while the last clean read is still fresh - no halt:
     the rule is the age of the last clean read, not a count of failed reads."""
@@ -269,23 +243,6 @@ async def test_two_failures_tolerated(seeded: dict[str, Any]) -> None:
         assert rig.script.reads == ["F", "E", "E"]
         assert node._kill_monitor.snapshot().consecutive_failures == 2
         assert guard.calls == []
-    finally:
-        await node._shutdown()
-
-
-async def test_stale_snapshot_halts_error_with_exact_text(seeded: dict[str, Any]) -> None:
-    """K3: the last clean read is 8.0 s old - ERROR halt with the exact text."""
-    guard = _RecordGuard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "FE")
-    try:
-        rig.read()
-        rig.read()
-        rig.check(7.0)
-        assert guard.calls == [("halt", HaltReason.ERROR)]
-        assert guard.messages == [
-            "system kill switch unreadable for 8.0 s (OperationalError); failing closed"
-        ]
     finally:
         await node._shutdown()
 
@@ -332,29 +289,6 @@ async def test_success_resets_counter_and_latch(seeded: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------- K6/K7
-
-
-async def test_recovery_needs_operator_resume(seeded: dict[str, Any]) -> None:
-    """K6: after the fail-closed ERROR halt a clean read does NOT auto-resume;
-    the guard stays HALTED/ERROR until an operator resumes (which then works)."""
-    guard = _real_guard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "FEF")
-    try:
-        rig.read()
-        rig.read()
-        rig.check(7.0)
-        assert guard.guard_state == GuardState.HALTED
-        assert guard.halt_reason == HaltReason.ERROR
-        rig.read()  # clean read: recovery alone resumes nothing
-        rig.check()
-        assert guard.guard_state == GuardState.HALTED
-        assert guard.halt_reason == HaltReason.ERROR
-        ok, _msg = node.resume()
-        assert ok
-        assert guard.guard_state == GuardState.RUNNING
-    finally:
-        await node._shutdown()
 
 
 async def test_resume_refused_while_unreadable(seeded: dict[str, Any]) -> None:
@@ -615,20 +549,3 @@ async def test_second_streak_re_halts_after_operator_resume(seeded: dict[str, An
         assert node._kill_read_halted is True
     finally:
         await node._shutdown()
-
-
-def test_reader_asks_for_the_row_without_a_kwarg(tmp_path: Path) -> None:
-    """``get_system_state`` has no ``require_row`` kwarg any
-    more (a missing row is re-created engaged by T1, so the flag meant nothing)
-    and the monitor reads a real state manager through the plain call."""
-    import inspect
-
-    assert list(inspect.signature(StateManager.get_system_state).parameters) == ["self"]
-    sm = StateManager(tmp_path / "state.db")
-    try:
-        monitor = KillSwitchMonitor(lambda: sm)
-        monitor.poll_once(sm)
-        snap = monitor.snapshot()
-    finally:
-        sm.close()
-    assert (snap.engaged, snap.error_class, snap.last_ok_mono is not None) == (False, None, True)

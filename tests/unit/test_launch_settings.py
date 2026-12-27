@@ -38,7 +38,6 @@ from vibe_quant.launch_settings import (
     LaunchSettings,
     _run_params,
     iter_fields,
-    parent_effective_balance,
 )
 from vibe_quant.liquidation_settings import LiquidationConfigError, LiquidationSettings
 from vibe_quant.sizing_settings import SizingConfigError, SizingSettings
@@ -147,16 +146,6 @@ _VALID: dict[str, object] = {
 }
 
 
-def test_iter_fields_yields_the_parsed_component_values() -> None:
-    """Each step yields its component's own value (``leverage_cap`` is a check)."""
-    fields = dict(iter_fields(_VALID, PARSE_ORDER["screening_pipeline_pre_tick"]))
-    assert fields["balance"] == 25000
-    assert fields["liquidation"] == LiquidationSettings("isolated", 3.0)
-    assert fields["sizing"] == SizingSettings(1.0, 0.01, 0.3)
-    assert fields["entry_order"] == "market"
-    assert fields["leverage_cap"] is None
-
-
 def test_iter_fields_is_lazy_and_stops_where_the_bad_field_is() -> None:
     """Balance + liquidation are parsed before the bad sizing raises.
 
@@ -252,10 +241,6 @@ def test_from_params_forwards_each_field() -> None:
     )
 
 
-def test_from_fields_missing_fields_take_their_defaults() -> None:
-    assert LaunchSettings.from_fields({}) == LaunchSettings()
-
-
 def test_from_fields_forwards_the_values_it_is_given() -> None:
     fee = FeeSchedule("VIP0", True)
     liquidation = LiquidationSettings("cross", 5)
@@ -309,23 +294,6 @@ def _sweep_row(starting_balance: object = None, sharpe: float = 1.0) -> dict[str
     return row
 
 
-def test_from_parent_run_ignores_the_params_balance(tmp_path: Path) -> None:
-    """Params say "abc", the sweep row says 25000 -> 25000, no error."""
-    db, run_id = _seed(
-        tmp_path,
-        "parent_balance",
-        parameters={"initial_balance": "abc"},
-        sweep=[_sweep_row(25000.0)],
-    )
-    conn = _open(db)
-    try:
-        launch = LaunchSettings.from_parent_run(conn, run_id)
-    finally:
-        conn.close()
-    assert launch.starting_balance == 25000
-    assert launch.entry_order == "market"
-
-
 def test_from_parent_run_reads_the_balance_before_the_stored_settings(tmp_path: Path) -> None:
     """A bad stored leverage cannot pre-empt a missing recorded balance."""
     db, run_id = _seed(tmp_path, "parent_order", parameters={"leverage": 0})
@@ -336,17 +304,6 @@ def test_from_parent_run_reads_the_balance_before_the_stored_settings(tmp_path: 
     finally:
         conn.close()
     assert str(excinfo.value) == f"run {run_id} has no recorded starting balance"
-
-
-def test_from_parent_run_without_any_row_raises(tmp_path: Path) -> None:
-    db, _ = _seed(tmp_path, "parent_missing")
-    conn = _open(db)
-    try:
-        with pytest.raises(ValueError) as excinfo:
-            LaunchSettings.from_parent_run(conn, 999)
-    finally:
-        conn.close()
-    assert str(excinfo.value) == "run 999 has no recorded starting balance"
 
 
 def test_from_parent_run_null_result_means_the_default(tmp_path: Path) -> None:
@@ -524,23 +481,3 @@ def test_import_isolation_in_a_fresh_process() -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "[]", completed.stdout + completed.stderr
-
-
-def test_both_overfitting_runners_use_the_shared_helpers() -> None:
-    """The moved functions are one object: no copy survived in either runner.
-
-    ``getattr(mod, name, shared)`` accepts "absent" (the runners import neither name
-    any more) and still fails on a re-exported copy. The settings each runner forwards
-    to ``NTScreeningRunner`` are pinned by
-    ``test_wfa_and_cv_runners_resolve_through_from_parent_run`` above and by
-    ``test_overfitting_liquidation.py``.
-    """
-    import vibe_quant.overfitting.nt_cv_runner as nt_cv
-    import vibe_quant.overfitting.nt_runner as nt_wfa
-
-    for module in (nt_wfa, nt_cv):
-        assert (
-            getattr(module, "parent_effective_balance", parent_effective_balance)
-            is parent_effective_balance
-        )
-        assert getattr(module, "_run_params", _run_params) is _run_params

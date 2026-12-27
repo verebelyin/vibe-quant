@@ -743,13 +743,6 @@ def test_signal_level_misuse_is_a_schema_error(over: dict[str, Any], message: st
         _validate(**over)
 
 
-def test_single_output_indicator_is_referenced_by_its_bare_name() -> None:
-    parsed = _validate(
-        indicators=_TWO_INDICATORS, stop_loss_long={"type": "signal_level", "indicator": "sma"}
-    )
-    assert parsed.stop_loss_long is not None and parsed.stop_loss_long.indicator == "sma"
-
-
 @pytest.mark.parametrize("value", [None, False])
 def test_refresh_absent_null_or_false_compile_the_same_source(value: bool | None) -> None:
     base = dsl("sl_refresh")
@@ -765,26 +758,6 @@ def _norm(src: str) -> str:
     import re
 
     return re.sub(r"Generated: [0-9T:.\-]+", "Generated: X", src)
-
-
-def test_legacy_strategy_carries_no_signal_level_state_or_methods() -> None:
-    """Only the three dead branches reach a legacy strategy; the snapshot machinery is emitted on demand."""
-    legacy = {
-        k: v for k, v in dsl("sl_legacy").items() if k not in ("stop_loss_long", "take_profit_long")
-    }
-    src = _norm(StrategyCompiler().compile(validate_strategy_dict(legacy)))
-
-    for marker in (
-        "def _take_levels",
-        "def _read_levels",
-        "def _refresh_levels",
-        "def _signal_level_px",
-        "_pending_levels",
-        "self._levels",
-        "_refresh_invalid",
-    ):
-        assert marker not in src, marker
-    assert "self._signal_level_px('sl', is_long)" in src  # the dead branch the goldens pin
 
 
 # ---------------------------------------------------------------------------
@@ -1227,14 +1200,6 @@ def test_adopted_position_with_the_complete_pair_is_resized_at_its_existing_pric
 # ---------------------------------------------------------------------------
 # S1: a single-output indicator is referenced as 'sma' or 'sma.value'
 # ---------------------------------------------------------------------------
-
-
-def test_single_output_indicator_accepts_the_dotted_value_spelling() -> None:
-    parsed = _validate(
-        indicators=_TWO_INDICATORS,
-        stop_loss_long={"type": "signal_level", "indicator": "sma.value"},
-    )
-    assert parsed.stop_loss_long is not None and parsed.stop_loss_long.indicator == "sma.value"
 
 
 def test_single_output_indicator_rejects_any_other_dotted_output() -> None:

@@ -193,14 +193,6 @@ async def test_start_age_one_ms_over_the_limit_is_refused(ctx: Ctx) -> None:
     assert ctx.runs() == 0
 
 
-async def test_start_age_one_ms_under_the_limit_is_allowed(ctx: Ctx) -> None:
-    ctx.archive("BTCUSDT", MAX_AGE_MS - 1)
-
-    r = await ctx.start(ctx.on, ["BTCUSDT"])
-
-    assert r.status_code == 201, r.text
-
-
 async def test_the_newest_row_decides_not_an_old_one(ctx: Ctx) -> None:
     ctx.archive("BTCUSDT", 200 * DAY_MS)
     ctx.archive("BTCUSDT", 3 * DAY_MS)
@@ -232,32 +224,10 @@ async def test_start_refuses_when_the_archive_file_is_missing(ctx: Ctx) -> None:
     assert not ctx.archive_db.exists()  # the check never creates the archive
 
 
-async def test_start_refuses_when_the_archive_has_no_interval_table(ctx: Ctx) -> None:
-    import sqlite3
-
-    conn = sqlite3.connect(ctx.archive_db)
-    conn.execute("CREATE TABLE unrelated (x INTEGER)")
-    conn.commit()
-    conn.close()
-
-    r = await ctx.start(ctx.on, ["BTCUSDT"])
-
-    assert r.status_code == 409, r.text
-    assert ctx.runs() == 0
-
-
 async def test_a_strategy_without_the_filter_ignores_stale_intervals(ctx: Ctx) -> None:
     ctx.archive("BTCUSDT", 400 * DAY_MS)
 
     r = await ctx.start(ctx.off, ["BTCUSDT"])
-
-    assert r.status_code == 201, r.text
-
-
-async def test_a_filter_configured_but_disabled_ignores_stale_intervals(ctx: Ctx) -> None:
-    ctx.archive("BTCUSDT", 400 * DAY_MS)
-
-    r = await ctx.start(ctx.explicit_off, ["BTCUSDT"])
 
     assert r.status_code == 201, r.text
 

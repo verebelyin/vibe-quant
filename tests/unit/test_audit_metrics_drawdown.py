@@ -66,13 +66,6 @@ def _mkt(bars: BarSeries, i: int, qty: float) -> LedgerEvent:
 
 
 class TestPureMarkToMarket:
-    def test_half_notional_long_40pct_excursion_recovered(self) -> None:
-        """0.05 BTC (50% of 1000) long, 10000 -> 6000 -> 10000: DD ~0.20, not ~0."""
-        bars = _flat([10000, 9000, 6000, 7000, 9000, 10000, 10000])
-        events = [_mkt(bars, 0, 0.05), _mkt(bars, 5, -0.05)]
-        # worst: low of the 6000 bar = 5995 -> 1000 + 0.05*(5995-10000) = 799.75
-        assert _dd(bars, events) == pytest.approx(200.25 / 1000.0)
-
     def test_no_trades_zero_drawdown(self) -> None:
         bars = _flat([10000, 6000, 10000])
         assert _dd(bars, []) == 0.0

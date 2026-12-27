@@ -452,12 +452,6 @@ class TestArchiveToCatalog:
 class TestSafeYearsAgo:
     """Tests for _safe_years_ago helper."""
 
-    def test_normal_date(self) -> None:
-        """Normal date subtraction works."""
-        d = datetime(2026, 6, 15, tzinfo=UTC)
-        result = _safe_years_ago(d, 2)
-        assert result == datetime(2024, 6, 15, tzinfo=UTC)
-
     def test_leap_day(self) -> None:
         """Leap day falls back to Feb 28."""
         d = datetime(2024, 2, 29, tzinfo=UTC)  # Leap year

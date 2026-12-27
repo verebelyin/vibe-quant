@@ -80,30 +80,6 @@ async def test_screening_summary_uses_the_recorded_sweep_balance(
     assert body["total_return"] * body["starting_balance"] == pytest.approx(0.05 * 10000.0)
 
 
-async def test_screening_summary_null_sweep_balance_reads_through_the_one_null_rule(
-    api: tuple[AsyncClient, StateManager],
-) -> None:
-    """A NULL recorded balance is 1000, even when the params say 10000.
-
-    Run 836 shape: the parameters ask for 10000 but the sweep row predates the
-    column, so the summary reports the default the run actually used — and it does so
-    through ``recorded_balance``, not a second NULL rule of its own.
-    """
-    client, state = api
-    run_id = _screening_run(
-        state,
-        parameters={"initial_balance": 10000},
-        sweep={"total_return": 0.05, "total_trades": 10},
-    )
-
-    r = await client.get(f"/api/results/runs/{run_id}")
-
-    assert r.status_code == 200
-    body = r.json()
-    assert body["starting_balance"] == 1000.0
-    assert body["starting_balance"] != 10000
-
-
 async def test_screening_summary_rejects_a_corrupt_recorded_balance(
     api: tuple[AsyncClient, StateManager],
 ) -> None:

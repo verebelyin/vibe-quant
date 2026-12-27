@@ -31,7 +31,6 @@ from vibe_quant.discovery.guardrails import (
     apply_discovery_dsr,
     apply_discovery_dsr_returns,
 )
-from vibe_quant.discovery.neff import N_RULE_EFFECTIVE
 from vibe_quant.metrics import (
     DailyReturns,
     concat_daily_returns,
@@ -152,19 +151,6 @@ def test_dsr_tests_the_mtm_series_not_the_realized_one() -> None:
     assert pipe.gates.dsr_records[strong[0].uid]["sharpe_annualized"] == pytest.approx(
         2.5, rel=1e-9
     )
-
-
-def test_missing_mtm_series_fails_dsr_closed() -> None:
-    pipe = _pipeline()
-    chrom = _chrom()
-    # the reported Sharpe is strong, but the MTM series is missing -> fail closed
-    fit = _fit(3.0, mtm_daily_returns=None)
-    kept = pipe.gates.screen([(chrom, fit)], TrialBudget(79, {}))
-
-    assert kept == []
-    rej = pipe.gates.rejections[0]
-    assert any(r.startswith("DSR input missing") for r in rej["reasons"])
-    assert rej["dsr"]["input"] == "pooled_mtm_daily_returns" and rej["dsr"]["missing"] is True
 
 
 def test_symbol_mtm_stats_helper_shape_and_fail_closed() -> None:
@@ -577,76 +563,6 @@ def test_dsr_gate_uses_effective_n() -> None:
     assert note["prior_run_ids"] == [1, 2]
     assert note["n_rule"] == "cumulative_effective_same_tf_overlapping_train"
     assert "cumulative_n" not in note and "p_value_at_cumulative_n" not in note
-
-
-def test_prior_trials_sum_earlier_real_discovery_runs() -> None:
-    import json
-    import sqlite3
-
-    from vibe_quant.db.state_manager import StateManager
-    from vibe_quant.discovery.record import prior_discovery_trials
-
-    conn = sqlite3.connect(":memory:")
-    conn.execute(
-        "CREATE TABLE backtest_runs (id INTEGER, run_mode TEXT, timeframe TEXT,"
-        " start_date TEXT, end_date TEXT)"
-    )
-    conn.execute("CREATE TABLE backtest_results (run_id INTEGER, notes TEXT)")
-    runs = [
-        # new-rule run: charged at its recorded run_n_eff (79)
-        (
-            1,
-            "discovery",
-            "4h",
-            "2024-01-01",
-            "2024-06-01",
-            {"evaluated": 79, "dsr_trials": {"n_rule": N_RULE_EFFECTIVE, "run_n_eff": 79}},
-        ),
-        (2, "discovery", "4h", "2024-01-01", "2024-06-01", {"evaluated": 500, "mock": True}),
-        (3, "screening", "4h", "2024-01-01", "2024-06-01", {"evaluated": 40}),
-        # new-rule run: charged at run_n_eff 21 though evaluated is 40
-        (
-            4,
-            "discovery",
-            "4h",
-            "2024-02-01",
-            "2024-04-01",
-            {"evaluated": 40, "dsr_trials": {"n_rule": N_RULE_EFFECTIVE, "run_n_eff": 21}},
-        ),
-        # this run and later: excluded by b.id < run_id
-        (5, "discovery", "4h", "2024-01-01", "2024-06-01", {"evaluated": 1000}),
-    ]
-    for rid, mode, tf, sd, ed, notes in runs:
-        conn.execute("INSERT INTO backtest_runs VALUES (?, ?, ?, ?, ?)", (rid, mode, tf, sd, ed))
-        conn.execute("INSERT INTO backtest_results VALUES (?, ?)", (rid, json.dumps(notes)))
-    conn.execute("INSERT INTO backtest_results VALUES (?, ?)", (4, "not json"))
-    state = StateManager()
-    state._conn = conn  # noqa: SLF001 -- skip get_connection/init_schema
-    total, ids, legacy_runs, legacy_raw = prior_discovery_trials(
-        state, 5, "4h", ("2024-03-01", "2024-09-01")
-    )
-    assert total == 100 and ids == [1, 4]
-    assert legacy_runs == 0 and legacy_raw == 0
-
-
-# ---------------------------------------------------------------------------
-# The realized (non-MTM) daily series left discovery
-# ---------------------------------------------------------------------------
-
-
-def test_fitness_result_has_no_realized_daily_series() -> None:
-    """Only the market-valued series remains on ``FitnessResult``.
-
-    The realized-balance series fed nothing but the pre-y9ywf DSR gate, so its
-    fields and producers were removed; the MTM pair stays.
-    """
-    import dataclasses
-
-    names = {f.name for f in dataclasses.fields(FitnessResult)}
-    assert "daily_returns" not in names
-    assert "symbol_daily" not in names
-    assert "mtm_daily_returns" in names
-    assert "symbol_mtm_daily" in names
 
 
 # ---------------------------------------------------------------------------

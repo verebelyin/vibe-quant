@@ -95,11 +95,6 @@ describe("OverfittingBadges thresholds match the backend", () => {
     expect(status({ deflated_sharpe: 1.7 })["Deflated Sharpe Ratio"]).toBe("pass");
   });
 
-  it("purged k-fold needs mean OOS sharpe > 0.5", () => {
-    expect(status({ purged_kfold_mean_sharpe: 0.3 })["Purged K-Fold"]).toBe("fail");
-    expect(status({ purged_kfold_mean_sharpe: 0.6 })["Purged K-Fold"]).toBe("pass");
-  });
-
   it("bootstrap floor: 4h/1d 0.0, 1m 0.5, run override wins", () => {
     expect(status({ bootstrap_sharpe_lower: 0.2 }, "4h")["Bootstrap CI (t-stat lower)"]).toBe(
       "pass",

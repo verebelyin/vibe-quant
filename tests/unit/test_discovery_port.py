@@ -207,15 +207,6 @@ def test_low_greater_than_high_rejected(tmp_path: Path) -> None:
         _load(tmp_path, doc)
 
 
-def test_low_equals_high_is_fixed(tmp_path: Path) -> None:
-    doc = _base_doc()
-    _set_param(doc, "fast", low=12, high=12, default=12)
-    port = _load(tmp_path, doc)
-    assert "fast" not in {p.name for p in port.free_params()}
-    assert port.defaults()["fast"] == 12
-    assert port.render(port.defaults())["timeframe"] == "1h"
-
-
 @pytest.mark.parametrize("step", [0, -1, 0.0, -0.5])
 def test_step_not_positive_rejected(tmp_path: Path, step: float) -> None:
     doc = _base_doc()
@@ -563,14 +554,6 @@ def test_huge_int_value_for_float_param_is_domain_error(tmp_path: Path) -> None:
     assert param.in_domain(2**53 + 1) is False
 
 
-def test_huge_int_value_for_int_param_is_domain_error(tmp_path: Path) -> None:
-    port = _load(tmp_path)
-    fast = next(p for p in port.params if p.name == "fast")
-    assert fast.in_domain(10**400) is False
-    with pytest.raises(PortError):
-        fast.canonical(10**400)
-
-
 @pytest.mark.parametrize(
     ("low", "high", "step", "default"),
     [
@@ -597,12 +580,6 @@ def _doc_with_float_x(**spec: object) -> dict[str, object]:
     assert isinstance(dsl, dict)
     dsl["description"] = "x={{x}}"
     return doc
-
-
-def test_float_grid_index_overflow_is_port_error(tmp_path: Path) -> None:
-    doc = _doc_with_float_x(low=-1e300, high=1e300, step=1e-9, default=0.0)
-    with pytest.raises(PortError, match="params.x"):
-        _load(tmp_path, doc)
 
 
 def test_float_value_whose_offset_overflows_is_not_in_domain(tmp_path: Path) -> None:

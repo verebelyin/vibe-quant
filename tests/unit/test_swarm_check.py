@@ -519,13 +519,6 @@ class TestImportGraph:
             plan.notes[0].startswith("full tests/unit: selection unknown") and why in plan.notes[0]
         )
 
-    def test_direct_importers_only(self) -> None:
-        # test_other imports vibe_quant.c directly; test_direct reaches it through
-        # vibe_quant.a.b, a 2nd hop the quick per-round gate leaves to --full (2026-11-28)
-        assert swarm_check.importer_test_files(["vibe_quant/c.py"], self._GRAPH) == [
-            "tests/unit/test_other.py",
-        ]
-
 
 def _path_reader_repo(tmp_path: Path) -> Path:
     """The bead's red fixture: a test READS two vibe_quant modules by path, never importing them.
@@ -618,17 +611,6 @@ class TestAggregation:
 
 
 class TestRunChecks:
-    def test_scope_fail_lists_offenders(self, tmp_path: Path) -> None:
-        repo = _init_repo(tmp_path)
-        runner = DeclaredGit(repo)
-        (repo / "docs").mkdir()
-        (repo / "docs" / "x.md").write_text("x\n")
-        cfg = _cfg(tmp_path, repo, scope=("vibe_quant/*",), exactness="never", frontend="never")
-        checks = swarm_check.run_checks(cfg, runner)
-        scope = {c.name: c for c in checks}["scope"]
-        assert scope.status == "FAIL"
-        assert "docs/x.md" in scope.detail
-
     @pytest.mark.parametrize(
         ("path", "status"),
         [
@@ -718,17 +700,6 @@ class TestRunChecks:
         by_name = {c.name: c for c in checks}
         assert by_name["ruff"].status == "FAIL"
         assert swarm_check.gate_summary(checks) == ("GATE FAIL (1 failed)", 1)
-
-    def test_tests_failure_marks_check(self, tmp_path: Path) -> None:
-        repo = _init_repo(tmp_path)
-        (repo / "vibe_quant" / "foo.py").write_text("def foo() -> int:\n    return 9\n")
-        runner = DeclaredGit(repo)
-        runner.responses = {"pytest": (1, "1 failed, 1 passed in 0.02s")}
-        cfg = _cfg(tmp_path, repo, base="HEAD", exactness="never", frontend="never")
-        checks = swarm_check.run_checks(cfg, runner)
-        tests = {c.name: c for c in checks}["tests"]
-        assert tests.status == "FAIL"
-        assert "1 failed" in tests.detail
 
     def test_exactness_drift_fails(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)

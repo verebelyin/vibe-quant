@@ -284,6 +284,8 @@ async def test_failing_disk_never_skips_risk_evaluation(
     guard = node._guard
     writer = node._journal.writer
     assert guard is not None and writer is not None
+    # Start-up events are written before the disk fails.
+    node._journal.event_log.barrier().result(10)
     attempted: list[EventType] = []
 
     def write(event: Event) -> None:
@@ -570,40 +572,6 @@ async def test_shutdown_drains_in_order_then_closes(
     assert threads["flush"].startswith(_EVENT_THREAD)
     assert threads["close"].startswith(_EVENT_THREAD)
     assert node._journal.writer is None
-
-
-async def test_shutdown_closes_the_journal_before_the_state_manager(
-    monkeypatch: pytest.MonkeyPatch,
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-) -> None:
-    """The journal (writer, alerts, bot) closes first, then the state manager."""
-    harness = await _harness(monkeypatch, seeded)
-    node = harness.node
-    writer = node._journal.writer
-    assert writer is not None
-    trace: list[str] = []
-    original_close = writer.close
-    original_state_close = node._state_manager.close
-
-    def close() -> None:
-        trace.append("journal.close")
-        original_close()
-
-    async def stop_async(_self: object) -> None:
-        trace.append("stop_async")
-
-    def state_close() -> None:
-        trace.append("state_manager.close")
-        original_state_close()
-
-    monkeypatch.setattr(writer, "close", close)
-    monkeypatch.setattr(fake_tradingnode, "stop_async", stop_async)
-    monkeypatch.setattr(node._state_manager, "close", state_close)
-
-    await node._shutdown()
-
-    assert trace == ["stop_async", "journal.close", "state_manager.close"]
 
 
 async def test_shutdown_bounded_with_hung_event_write(

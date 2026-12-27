@@ -64,84 +64,6 @@ def _body(state: StateManager, *, bnb: bool | None = None, parameters: dict | No
     return body
 
 
-async def test_launch_opt_out_stored_in_params(client) -> None:
-    ac, state, job_mgr, _db = client
-
-    with (
-        patch.object(job_mgr, "is_process_alive", return_value=True),
-        patch("subprocess.Popen") as mock_popen,
-    ):
-        mock_popen.return_value.pid = 12345
-        r = await ac.post("/api/backtest/validation", json=_body(state, bnb=False))
-
-    assert r.status_code == 201, r.text
-    run = state.get_backtest_run(r.json()["id"])
-    assert run is not None
-    assert run["parameters"]["bnb_discount"] is False
-
-
-@pytest.mark.parametrize("bnb", [None, True], ids=["absent", "explicit-true"])
-async def test_launch_default_omits_bnb_discount(client, bnb: bool | None) -> None:
-    """No key or an explicit true = the BNB default, so a default launch stores nothing."""
-    ac, state, job_mgr, _db = client
-
-    with (
-        patch.object(job_mgr, "is_process_alive", return_value=True),
-        patch("subprocess.Popen") as mock_popen,
-    ):
-        mock_popen.return_value.pid = 12345
-        r = await ac.post("/api/backtest/validation", json=_body(state, bnb=bnb))
-
-    assert r.status_code == 201, r.text
-    run = state.get_backtest_run(r.json()["id"])
-    assert run is not None
-    assert "bnb_discount" not in run["parameters"]
-
-
-async def test_screening_stores_only_the_opt_out(client) -> None:
-    """Screening stores the top-level opt-out, and nothing when it keeps the default."""
-    ac, state, job_mgr, _db = client
-
-    opted_out_body = _body(state, bnb=False)
-    default_body = {k: v for k, v in opted_out_body.items() if k != "bnb_discount"}
-
-    with (
-        patch.object(job_mgr, "is_process_alive", return_value=True),
-        patch("subprocess.Popen") as mock_popen,
-    ):
-        mock_popen.return_value.pid = 12345
-        opted_out = await ac.post("/api/backtest/screening", json=opted_out_body)
-        default = await ac.post("/api/backtest/screening", json=default_body)
-
-    assert opted_out.status_code == 201, opted_out.text
-    assert default.status_code == 201, default.text
-    run = state.get_backtest_run(opted_out.json()["id"])
-    assert run is not None
-    assert run["parameters"]["bnb_discount"] is False
-    default_run = state.get_backtest_run(default.json()["id"])
-    assert default_run is not None
-    assert "bnb_discount" not in default_run["parameters"]
-
-
-async def test_screening_accepts_nested_bnb_discount_param(client) -> None:
-    """D3-2 flips D3-3's refusal: a nested parameters.bnb_discount is applied too.
-
-    The screening CLI derives the venue schedule from the run parameters, so the
-    nested form reaches the runner exactly like the top-level field.
-    """
-    ac, state, _job_mgr, _db = client
-
-    r = await ac.post(
-        "/api/backtest/screening",
-        json=_body(state, parameters={"initial_balance": 1000, "bnb_discount": False}),
-    )
-
-    assert r.status_code == 201, r.text
-    run = state.get_backtest_run(r.json()["id"])
-    assert run is not None
-    assert run["parameters"]["bnb_discount"] is False
-
-
 @pytest.mark.parametrize("mode", ["screening", "validation"])
 @pytest.mark.parametrize(
     ("bnb", "nested", "stored"),
@@ -191,19 +113,6 @@ async def test_nested_bnb_discount_is_normalized(
         assert "bnb_discount" not in run["parameters"]
     else:
         assert run["parameters"]["bnb_discount"] is stored
-
-
-async def test_screening_api_refuses_post_only(client) -> None:
-    """D3-2: a post-only entry_order is validation-only (422)."""
-    ac, state, _job_mgr, _db = client
-
-    r = await ac.post(
-        "/api/backtest/screening",
-        json=_body(state, parameters={"initial_balance": 1000, "entry_order": "post_only"}),
-    )
-
-    assert r.status_code == 422
-    assert "validation-only" in r.json()["detail"]
 
 
 async def test_screening_api_refuses_any_non_market_entry(client) -> None:

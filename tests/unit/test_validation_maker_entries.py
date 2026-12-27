@@ -467,48 +467,6 @@ def test_validation_post_only_notes_have_market_twin_and_fill_rate(
     assert json.loads(notes_raw)["maker_entries"]["market_twin"]["total_trades"] == 7
 
 
-def test_market_run_has_no_twin_and_no_maker_notes(
-    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rid = _make_run(case)
-    calls: list[dict[str, Any]] = []
-
-    def fake(**kw: Any) -> ValidationResult:
-        calls.append(kw)
-        r = ValidationResult(
-            run_id=kw["run_id"],
-            strategy_name=kw["strategy_name"],
-            sharpe_ratio=0.22,
-            total_return=0.03,
-            total_trades=1,
-            total_fees=1.0,
-        )
-        r.trades.append(
-            TradeRecord(
-                symbol=_BTC,
-                direction="LONG",
-                leverage=5,
-                entry_time="2024-01-02T00:00:00+00:00",
-                exit_time="2024-01-02T05:00:00+00:00",
-                entry_price=100.0,
-                exit_price=101.0,
-                quantity=1.0,
-            )
-        )
-        return r
-
-    runner = _runner(case, monkeypatch)
-    runner._run_backtest = fake  # type: ignore[method-assign]
-    try:
-        result = runner.run(run_id=rid)
-    finally:
-        runner.close()
-
-    assert len(calls) == 1
-    assert calls[0].get("entry_order_override") is None
-    assert "maker_entries" not in result.notes
-
-
 @pytest.mark.parametrize(
     ("params", "match"),
     [

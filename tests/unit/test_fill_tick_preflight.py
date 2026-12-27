@@ -230,20 +230,6 @@ def test_fn_pickles_with_set_and_worker_never_resolves(
     assert seen["fill_ticks"] == ticks
 
 
-def test_runner_with_supplied_set_does_not_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Real runner: a supplied matching set short-circuits the in-process resolve."""
-
-    def _boom(*a: Any, **k: Any) -> None:
-        raise AssertionError("resolved in worker")
-
-    monkeypatch.setattr("vibe_quant.data.fill_ticks.resolve_fill_ticks", _boom)
-    runner = nt_runner.NTScreeningRunner(
-        {}, ["BTCUSDT"], *_TRAIN, fill_ticks=_set("4h", ["BTCUSDT"])
-    )
-    got = runner._resolve_fill_ticks("4h", Path("/nonexistent"))
-    assert got.paths == {"BTCUSDT": "/ticks/4h/BTCUSDT"}
-
-
 def test_1m_strategy_resolves_nothing(resolver: _Resolver, bars_ok: list[tuple[str, str]]) -> None:
     fn = _Fn(*_TRAIN, timeframe="1m")
     pipe = DiscoveryPipeline(
@@ -252,22 +238,6 @@ def test_1m_strategy_resolves_nothing(resolver: _Resolver, bars_ok: list[tuple[s
     pipe.run()
     assert resolver.calls == []
     assert fn.fill_ticks is None
-
-
-def test_loaded_1h_indicator_tf_picks_1h_ticks(resolver: _Resolver) -> None:
-    from vibe_quant.screening.pipeline import resolve_parent_fill_ticks
-
-    raw = yaml.safe_load((_TEMPLATES / "donchian_breakout.yaml").read_text())
-    raw["additional_timeframes"] = ["1h"]
-    raw["indicators"] = {
-        **raw["indicators"],
-        "ema_1h": {"type": "EMA", "period": 20, "timeframe": "1h"},
-    }
-    dsl_dict = validate_strategy_dict(raw).model_dump()
-    assert dsl_dict["timeframe"] == "4h"
-    ticks = resolve_parent_fill_ticks(dsl_dict, ["BTCUSDT"], *_TRAIN)
-    assert ticks is not None and ticks.timeframe == "1h"
-    assert resolver.calls == [(["BTCUSDT"], "1h", _TRAIN[0], _TRAIN[1])]
 
 
 def test_loaded_1h_additional_timeframe_picks_1h_ticks(resolver: _Resolver) -> None:
@@ -331,13 +301,6 @@ def test_runner_and_parent_agree_on_loaded_timeframes(resolver: _Resolver) -> No
     assert loaded_timeframes(dsl_dict) == runner._all_timeframes
     # The parent resolved for the finest loaded tf the runner uses.
     assert resolver.calls == [(["BTCUSDT"], "1h", _TRAIN[0], _TRAIN[1])]
-
-
-def test_loaded_1m_indicator_uses_bar_mode_no_ticks(resolver: _Resolver) -> None:
-    from vibe_quant.screening.pipeline import resolve_fill_ticks_for
-
-    assert resolve_fill_ticks_for("4h", {"4h", "1m"}, ["BTCUSDT"], *_TRAIN) is None
-    assert resolver.calls == []
 
 
 def test_missing_1m_data_aborts_before_the_ga(

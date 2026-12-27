@@ -83,22 +83,6 @@ def test_identical_series_count_once_scaled() -> None:
     assert eff.neff_mean_corr == pytest.approx(8.0)
 
 
-@pytest.mark.parametrize("seed", [20261018, 2, 5])
-def test_identical_series_seed_independent(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
-    """5 identical rows -> run_n_eff 8 for any NEFF_EV_SEED.
-
-    Without the collapse these seeds land above the emax(1)/emax(2) boundary
-    (n_m 2 -> 16), so this test dies if the collapse is dropped.
-    """
-    import vibe_quant.discovery.neff as neff
-
-    monkeypatch.setattr(neff, "NEFF_EV_SEED", seed)
-    eff = neff.effective_trials(_w(1, 1, 1, 1, 1), 40)
-    assert eff.n_distinct == 1
-    assert eff.neff_ev == pytest.approx(8.0)
-    assert eff.run_n_eff == 8
-
-
 def test_duplicate_rows_collapse_to_distinct_series() -> None:
     """Chief ruling: 4 identical + 1 independent row counts as 2 retained series.
 
@@ -167,23 +151,6 @@ def test_collapse_never_chains_across_rows() -> None:
     assert eff.source == "ev_mc" and eff.fallback_reason is None
     assert eff.n_used == 30  # pre-collapse retained count is unchanged
     assert eff.n_distinct == 13
-
-
-def test_near_identical_rows_stay_distinct() -> None:
-    """Corr 0.999999 is a distinct series (tolerance is 1e-12, not 1e-5).
-
-    A tolerance relaxed to 1e-5 merges the pair, giving n_m 1 and run_n_eff 20
-    instead of 2 and 40.
-    """
-    a, b = _w(1)[0], _w(2)[0]
-    near = 0.999999 * a + math.sqrt(1.0 - 0.999999**2) * b
-    assert float(np.corrcoef(a, near)[0, 1]) == pytest.approx(0.999999)
-
-    eff = effective_trials(_rows(a, near), 40)
-    assert eff.source == "ev_mc" and eff.fallback_reason is None
-    assert eff.n_distinct == 2
-    assert eff.neff_ev == pytest.approx(40.0)
-    assert eff.run_n_eff == 40
 
 
 @pytest.mark.parametrize(

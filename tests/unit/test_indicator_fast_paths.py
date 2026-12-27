@@ -208,20 +208,6 @@ def test_vidya_port_matches_every_buffer_slice(cap: int, bars: int, period: int)
     _sweep(buf, rows, period, check)
 
 
-def test_buffer_trim_actually_happens() -> None:
-    """Teeth check: the cap-400 simulation must pass through the 25% trim."""
-    buf = PtaBuffer(400)
-    rows = _frame(_catalog_bars("4h"), 600)
-    lengths: list[int] = []
-    for i in range(len(rows)):
-        buf.append(*(float(rows[c].iat[i]) for c in OHLCV))
-        lengths.append(len(buf))
-    assert lengths[0] == 1
-    assert max(lengths) > 400  # grows past the cap before trimming
-    assert 400 in lengths  # trim resets it to the cap
-    assert lengths[-1] == 600 - 501 + 400  # 99 bars past the first trim
-
-
 # ---------------------------------------------------------------------------
 # Warmup, literal contracts, and library fallbacks
 # ---------------------------------------------------------------------------

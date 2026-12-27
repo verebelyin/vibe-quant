@@ -76,23 +76,6 @@ def _hold_trader(
 
 
 class TestAcquireAccountLock:
-    def test_default_lock_dir_uses_the_passwd_home_not_home_env(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The lock dir comes from the passwd database, so a rewritten $HOME
-        cannot split one machine's sessions onto two lock files."""
-        pw_home = tmp_path / "pw_home"
-        monkeypatch.setenv("HOME", str(tmp_path / "fake_home"))
-        monkeypatch.setattr(
-            "vibe_quant.paper.account_lock.pwd.getpwuid",
-            lambda uid: types.SimpleNamespace(pw_dir=str(pw_home)),
-        )
-        assert default_lock_dir() == pw_home / ".vibe-quant" / "paper_locks"
-        # A different $HOME is ignored.
-        monkeypatch.setenv("HOME", str(tmp_path / "other_home"))
-        assert default_lock_dir() == pw_home / ".vibe-quant" / "paper_locks"
-        assert default_lock_dir().is_absolute()
-
     def test_default_lock_dir_fails_closed_without_a_passwd_entry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

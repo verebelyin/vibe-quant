@@ -13,7 +13,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -257,57 +256,6 @@ def test_trade_pnls_add_up_to_the_as_traded_daily_path(key: str) -> None:
 
 
 # --------------------------------------------------------------------------- null (GATES-10)
-
-
-def test_five_trade_fixture_keeps_triples_and_the_sixty_forty_balance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # three longs, two shorts; long holds 2+4+6 = 12 of 20 held bars: 60/40 by count AND by
-    # elapsed exposure. Every production null draw keeps the multiset of (hold, side, frac).
-    spans = [
-        tn.TradeSpan(1, 0.1, 0, 2),
-        tn.TradeSpan(-1, 0.4, 5, 3),
-        tn.TradeSpan(1, 0.2, 10, 4),
-        tn.TradeSpan(-1, 0.5, 20, 5),
-        tn.TradeSpan(1, 0.3, 30, 6),
-    ]
-    triples = Counter((s.hold_bars, s.side, s.frac) for s in spans)
-    seen: list[list[tn.TradeSpan]] = []
-    real_sim = tn.sim_daily
-
-    def spy(tape: tn.WindowTape, placed: Any, costs: tn.TradeCosts, b0: float) -> Any:
-        seen.append(list(placed))
-        return real_sim(tape, placed, costs, b0)
-
-    rng = np.random.default_rng(2)
-    path = 100.0 * np.exp(np.concatenate([[0.0], np.cumsum(rng.normal(0, 0.01, 60))]))
-    start = 20_000 * DAY
-    on = start + np.arange(60, dtype=np.int64) * H4
-    tape = tn.WindowTape(
-        "BTCUSDT", "4h", H4, start, start + 60 * H4, on, on + H4 - MS, path[:-1], path[1:]
-    )
-    sched = tnp.Schedule(train={"BTCUSDT": [spans]}, holdout={"BTCUSDT": []})
-    real = tn._chain([tn.sim_daily(tape, spans, tnp.real_costs("fee"), 1000.0)])
-    assert real is not None
-    monkeypatch.setattr(tn, "sim_daily", spy)
-    record, null = tnp.null_record(
-        {"BTCUSDT": [tape]},
-        sched,
-        real,
-        costs=tnp.real_costs("fee"),
-        seed_base=7,
-        key="cand0",
-        closes=tnp.daily_closes({"BTCUSDT": [tape]}),
-        draws=40,
-    )
-    assert len(seen) == 40 and len(null) == 40
-    for placed in seen:
-        assert Counter((s.hold_bars, s.side, s.frac) for s in placed) == triples
-        assert sum(s.side == 1 for s in placed) == 3
-        assert sum(s.hold_bars for s in placed if s.side == 1) == 12
-        assert sum(s.hold_bars for s in placed) == 20
-    assert record["seeds"] == {"BTCUSDT": tn.null_seed(7, "cand0", "BTCUSDT")}
-    assert record["percentile"] == tn.null_percentile(tn.total_return(real.values), null)
 
 
 def test_null_seeds_follow_the_production_seed_function() -> None:

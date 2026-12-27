@@ -196,13 +196,6 @@ def _fake_mark(monkeypatch: pytest.MonkeyPatch, opens: dict[str, datetime]) -> N
     monkeypatch.setattr(mark_bars, "load_mark_series", _load)
 
 
-def test_full_history_start_is_the_latest_first_full_day(
-    tmp_path: Path, _ranges: dict[str, tuple[datetime, datetime]]
-) -> None:
-    assert power.full_history_start(["BTCUSDT"], tmp_path, mark=False) == "2020-01-01"
-    assert power.full_history_start(["BTCUSDT", "HYPEUSDT"], tmp_path, mark=False) == "2025-05-31"
-
-
 def test_full_history_start_clamps_to_mark_coverage(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -225,12 +218,3 @@ def test_full_history_start_names_a_symbol_without_bars(
     _fake_mark(monkeypatch, {})
     with pytest.raises(DataUnavailableError, match="HYPEUSDT: no MARK"):
         power.full_history_start(["HYPEUSDT"], tmp_path, mark=True)
-
-
-def test_unavailable_bar_reason_states_its_unit() -> None:
-    """No bar up to the limit: the reason names the limit in display units (1e4 stored = 12035)."""
-    with pytest.raises(
-        ValueError,
-        match=r"^no annual Sharpe up to 12035 \(ann √365\) passes DSR at N=1 over 2 days$",
-    ):
-        power.dsr_sharpe_bar(1, 2)

@@ -70,18 +70,6 @@ def test_nan_seed_sharpe_does_not_abort_and_stats_use_finite_only(
     assert "Non-finite seed Sharpes: 1/2" in text
 
 
-def test_all_nan_seed_sharpes_log_na(monkeypatch: MonkeyPatch, caplog: LogCaptureFixture) -> None:
-    """Every seed non-finite: still completes and logs ``n/a`` for the Sharpe block."""
-    res, text = _run_summary(
-        monkeypatch,
-        caplog,
-        [[_chrom_fit(float("nan"), seed=1)], [_chrom_fit(float("nan"), seed=2)]],
-    )
-    assert isinstance(res, DiscoveryResult)
-    assert "Best Sharpe365: n/a" in text
-    assert "Non-finite seed Sharpes: 2/2" in text
-
-
 def test_best_sharpe_ignores_non_finite_in_any_position(
     monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:

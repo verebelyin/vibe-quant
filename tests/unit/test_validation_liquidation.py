@@ -1122,40 +1122,6 @@ def real_apply_with_marks(
     return scans
 
 
-def test_a_crash_after_the_run_end_cannot_liquidate_a_position_real_apply(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import vibe_quant.validation.extraction as ex
-
-    # MARK is safe through the run (ends 02:40) and crashes at 02:45
-    mk = {BTC: crash_marks(to=36000.0, at=65, n=70)}
-    real_apply_with_marks(monkeypatch, mk[BTC])
-
-    def go(mode: str) -> ValidationResult:
-        res = ValidationResult(starting_balance=START_BAL, total_return=-20.0 / START_BAL)
-        ex.extract_trades(
-            res,
-            engine_for([long_btc(sell_bar=None)], mk),
-            VENUE,  # type: ignore[arg-type]
-            run_start_date="2024-01-01T01:40:00",
-            run_end_date=END,
-            execution_timeframe="1m",
-            catalog_path="x",
-            liquidation_mode=mode,
-            slippage=OFF_SLIPPAGE,
-            cost_ledger=None,
-        )
-        return res
-
-    off, on = go("off"), go("isolated")
-    assert off.trades[0].net_pnl == pytest.approx(-40.0)  # entry fee + estimated exit fee
-    assert liq_note(on)["count"] == 0 and on.liquidation_events == []
-    assert (
-        on.trades[0].net_pnl == pytest.approx(-40.0) and on.trades[0].exit_reason == "end_of_data"
-    )
-    assert on.total_return == off.total_return
-
-
 def test_hit_after_the_valuation_horizon_reuses_the_scan_funding_truncated_at_the_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

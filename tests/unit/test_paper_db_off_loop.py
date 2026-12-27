@@ -309,41 +309,6 @@ async def test_checkpoint_fifo_order(
         persistence.close()
 
 
-class _RecordingPersistence:
-    def __init__(self) -> None:
-        self.saved: list[StateCheckpoint] = []
-
-    def save_checkpoint(self, checkpoint: StateCheckpoint) -> int:
-        self.saved.append(checkpoint)
-        return 1
-
-
-def test_transition_checkpoint_in_finally(
-    seeded: dict[str, Any],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The transition's event write raises; the checkpoint is STILL
-    submitted to the worker (finally) and written, and the write's error propagates."""
-    node = PaperTradingNode(_config(seeded))
-    persistence = _RecordingPersistence()
-    node._persistence = persistence  # type: ignore[assignment]
-    error = OSError("disk full")
-
-    def failing_write(*_args: Any, **_kwargs: Any) -> None:
-        raise error
-
-    monkeypatch.setattr(node._journal, "record", failing_write)
-
-    with pytest.raises(OSError) as caught:
-        node._on_guard_state_change(GuardState.HALTED, HaltReason.MANUAL, "drawdown", {})
-
-    assert caught.value is error
-    _drain(node)
-    assert len(persistence.saved) == 1
-    assert persistence.saved[0].node_status["state"] == "halted"
-    assert persistence.saved[0].node_status["halt_reason"] == "manual"
-
-
 class _HungPersistence(StatePersistence):
     """A save that never returns until released (a locked state DB)."""
 

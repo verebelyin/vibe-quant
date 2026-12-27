@@ -75,19 +75,6 @@ describe("results RunsTable sorting", () => {
     ]);
   });
 
-  it("sorts by created_at (the page default, newest first)", () => {
-    expect(rowOrder([{ id: "created_at", desc: true }])).toEqual(["strat-a", "strat-c", "strat-b"]);
-  });
-
-  it("sorts text columns alphabetically", () => {
-    const reversed = [...RUNS].reverse();
-    expect(rowOrder([{ id: "strategy_name", desc: false }], reversed)).toEqual([
-      "strat-a",
-      "strat-b",
-      "strat-c",
-    ]);
-  });
-
   it("renders every column's formatted cell for a row", () => {
     const html = renderToStaticMarkup(
       createElement(RunsTable, {

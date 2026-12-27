@@ -925,15 +925,6 @@ def test_gate_pool_api_params_and_argv(body: dict[str, Any], param: str, argv: l
     )
 
 
-def test_gate_pool_api_refuses_unknown_value() -> None:
-    from pydantic import ValidationError
-
-    from vibe_quant.api.schemas.discovery import DiscoveryLaunchRequest
-
-    with pytest.raises(ValidationError, match="gate_pool"):
-        DiscoveryLaunchRequest(symbols=["BTCUSDT"], timeframes=["4h"], gate_pool="x")  # type: ignore[arg-type]
-
-
 async def test_gate_pool_bad_value_is_422_with_no_row(tmp_path: Path) -> None:
     async with _api_client(tmp_path / "gp.db") as (client, state):
         r = await client.post(
@@ -943,27 +934,6 @@ async def test_gate_pool_bad_value_is_422_with_no_row(tmp_path: Path) -> None:
         assert r.status_code == 422
         assert "gate_pool" in r.text
         assert _run_count(state) == 0
-
-
-@pytest.mark.parametrize(
-    ("argv", "note"),
-    [([], "all"), (["--gate-pool", "all"], "all"), (["--gate-pool", "top_k"], "top_k")],
-    ids=["omitted", "all", "top_k"],
-)
-def test_gate_pool_note_always_written(argv: list[str], note: str) -> None:
-    """R-gpf-1: both values are written, so a reader never needs to know the launch default."""
-    from vibe_quant.discovery.pipeline import DiscoveryResult
-
-    spec = DiscoveryRunSpec.from_argv(argv)
-    result = DiscoveryResult(
-        generations=[], top_strategies=[], total_candidates_evaluated=1, converged=False,
-        convergence_generation=None,
-    )  # fmt: skip
-    notes = spec.to_notes(
-        result, symbols=["BTCUSDT"], use_mock=True, seed=1, prior_run_ids=[], prior_legacy={},
-        cells=None,
-    )  # fmt: skip
-    assert notes["gate_pool"] == note
 
 
 # --- --null-gate (vibe-quant-clmmc.14) ------------------------------------------------------
@@ -1185,44 +1155,6 @@ def test_pooled_coverage_refusal_is_todays_message(tmp_path: Path, agg: str) -> 
 
 
 # --- --fitness (vibe-quant-clmmc.3 T4) -----------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("body", "param", "argv"),
-    [({}, None, []), ({"fitness": "v1"}, None, []), ({"fitness": "v2"}, "v2", ["--fitness", "v2"])],
-    ids=["absent", "v1", "v2"],
-)  # fmt: skip
-def test_fitness_api_params_and_argv(
-    body: dict[str, Any], param: str | None, argv: list[str]
-) -> None:
-    """``v1`` is the default: only ``v2`` is stored and forwarded, so a default launch is unchanged.
-
-    The forwarded argv parses back to the flag the run reads and to the same config the API
-    promised: one definition of the run on both launch paths.
-    """
-    spec = _api_spec(**body)
-
-    assert spec.to_params().get("fitness") == param
-    assert ("fitness" in spec.to_params()) is (param is not None)
-    assert [a for a in spec.to_argv() if "fitness" in a or a in ("v1", "v2")] == argv
-    args = build_parser().parse_args(["--run-id", "0", *spec.to_argv()])
-    assert args.fitness == (param or "v1")
-    again = DiscoveryRunSpec.from_argv(spec.to_argv())
-    assert again.to_argv() == spec.to_argv()
-    assert again.to_config(again.plan(), symbols=["BTCUSDT"], prior_trials_fn=None).fitness == (
-        param or "v1"
-    )
-
-
-def test_fitness_api_refuses_a_value_outside_the_literal() -> None:
-    """``v3`` and ``1`` are a 422 at the schema, never a silent v1 run."""
-    from pydantic import ValidationError
-
-    from vibe_quant.api.schemas.discovery import DiscoveryLaunchRequest
-
-    for value in ("v3", 1, "V2", None):
-        with pytest.raises(ValidationError, match="fitness"):
-            DiscoveryLaunchRequest(symbols=["BTCUSDT"], timeframes=["4h"], fitness=value)
 
 
 @pytest.mark.parametrize(

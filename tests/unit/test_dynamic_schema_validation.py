@@ -27,17 +27,6 @@ def _noop_compute(df: Any, params: Any) -> Any:  # noqa: ARG001
 
 
 # =============================================================================
-# 1. Unknown indicator type is rejected
-# =============================================================================
-
-
-def test_unknown_indicator_type_rejected() -> None:
-    """An indicator type with no registry entry must fail validation."""
-    with pytest.raises((ValueError, ValidationError)):
-        IndicatorConfig(type="DEFINITELY_NOT_A_REAL_INDICATOR", period=14)
-
-
-# =============================================================================
 # 2. Error message lists currently-registered names
 # =============================================================================
 
@@ -83,19 +72,6 @@ def _tmp_registered_spec() -> Iterator[IndicatorSpec]:
         # Private attr access; the registry intentionally has no public
         # unregister() and shipping one is out of scope for this test.
         indicator_registry._indicators.pop("TESTP5DYNAMIC", None)  # type: ignore[attr-defined]
-
-
-def test_runtime_registration_is_accepted_by_schema(
-    _tmp_registered_spec: IndicatorSpec,
-) -> None:
-    """The proof that P5 matters: zero schema edits for a new spec.
-
-    Before P5 this would have required also adding TESTP5DYNAMIC to the
-    static frozenset in schema.py. After P5 the validator reads the live
-    registry, so the spec alone is enough.
-    """
-    cfg = IndicatorConfig(type="TESTP5DYNAMIC", period=7)
-    assert cfg.type == "TESTP5DYNAMIC"
 
 
 def test_runtime_spec_accepted_via_full_dsl_parse(

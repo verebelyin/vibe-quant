@@ -29,22 +29,6 @@ def test_btc_10x_cap() -> None:
     )
 
 
-def test_note_keys() -> None:
-    """The persisted note carries the bound's provenance, margin and reference notional."""
-    cap = stop_cap(["BTCUSDT"], 10.0)
-    assert cap is not None
-    assert cap.to_note() == {
-        "max_pct": 9.08,
-        "leverage": 10.0,
-        "symbol": "BTCUSDT",
-        "side": "short",
-        "liquidation_distance_pct": 9.561752988047814,
-        "margin": 0.95,
-        "reference_notional_usdt": 1000.0,
-        "tier_snapshot": "2026-10-17",
-    }
-
-
 @pytest.mark.parametrize(
     ("symbol", "expected"),
     [

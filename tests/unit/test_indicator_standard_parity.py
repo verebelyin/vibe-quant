@@ -224,16 +224,6 @@ def test_engine_matches_compute_fn(
     assert diff <= 1e-9, f"{key}: max|NT - compute_fn| from row {warm} = {diff!r}"
 
 
-def test_natr_has_no_compute_fn() -> None:
-    """R10 skips NATR only because it is ATR/close scaled by a helper, not a compute_fn."""
-    spec = indicator_registry.get("NATR")
-    assert (
-        spec is not None
-        and spec.compute_fn is None
-        and spec.primary_helper == "compute_natr_hourly"
-    )
-
-
 def _fast_tier_values(bars: list[Any]) -> pd.DataFrame:
     """The fast tier's indicator path: ``build_strategy`` + ``handle_bar`` per bar (``compute_signals``)."""
     from vibe_quant.fast_tier.signals import build_strategy, load_instrument

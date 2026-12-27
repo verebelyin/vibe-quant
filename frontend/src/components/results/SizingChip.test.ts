@@ -116,12 +116,6 @@ describe("sizingChipForRun notes.sizing fallback", () => {
       "Max exposure 0.5× · Risk 2% (default)",
     );
   });
-
-  it("paper still renders nothing", () => {
-    expect(
-      sizingChipForRun(run({ run_mode: "paper" }), notes({ sizing: { max_position_pct: 1 } })),
-    ).toBeNull();
-  });
 });
 
 /**
@@ -192,15 +186,6 @@ describe("sizingChipForRun notes.margin_limit", () => {
       ),
     ).toBe("Max exposure 0.5× · Risk 2% (default) · 3 entries refused");
   });
-
-  it("paper still renders nothing", () => {
-    expect(
-      sizingChipForRun(
-        run({ run_mode: "paper" }),
-        notes({ margin_limit: { max_margin_pct: 0.5, refused_entries: 3 } }),
-      ),
-    ).toBeNull();
-  });
 });
 
 /**
@@ -217,12 +202,6 @@ describe("sizingChipForRun margin limit by run type", () => {
     );
     expect(sizingChipForRun(run({ parameters: { max_margin_pct: 0.255 } }))).toBe(
       "Max exposure 0.5× · Risk 2% (default) · Max margin 25.5%",
-    );
-  });
-
-  it("screening: a margin key alone does not make the sizing explicit", () => {
-    expect(sizingChipForRun(run({ parameters: { max_position_pct: 1, max_margin_pct: 1 } }))).toBe(
-      "Max exposure 1× · Risk 2% · Max margin 100%",
     );
   });
 

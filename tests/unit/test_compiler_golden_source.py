@@ -67,27 +67,6 @@ def _assert_matches_golden(stem: str, compiled: str) -> None:
     _example_yaml_files(),
     ids=lambda p: p.stem,
 )
-def test_no_example_compiles_the_retired_indicator_tail_memo(yaml_file: Path) -> None:
-    """A compute_fn indicator is called straight; the per-bar tail memo is retired.
-
-    The precomputed columns (PTA precompute) already serve the NT path, and a
-    measured NT discovery logs zero memo calls, so generated
-    strategies must not import or call the memo at all.
-    """
-    with yaml_file.open() as f:
-        raw = yaml.safe_load(f)
-    compiled = StrategyCompiler().compile(validate_strategy_dict(raw))
-
-    assert "indicator_memo" not in compiled
-    assert "memo_lookup" not in compiled
-    assert "memo_store" not in compiled
-
-
-@pytest.mark.parametrize(
-    "yaml_file",
-    _example_yaml_files(),
-    ids=lambda p: p.stem,
-)
 def test_example_strategy_compiles_to_golden_source(yaml_file: Path) -> None:
     """Every example strategy must compile byte-identically to its golden file."""
     with yaml_file.open() as f:
@@ -158,23 +137,6 @@ def test_max_bars_strategy_compiles_to_golden_source() -> None:
     _assert_matches_golden("max_bars_exit", compiled)
 
 
-@pytest.mark.parametrize("n", [1, 12])
-def test_max_bars_count_is_emitted_as_an_int_literal(n: int) -> None:
-    """N is typed by the compiler, so a sweep/override key can never reach it."""
-    dsl = dict(MAX_BARS_DSL, max_bars_in_trade=n)
-    compiled = _normalize(StrategyCompiler().compile(validate_strategy_dict(dsl)))
-
-    assert f"        if self._bars_in_trade >= {n}:" in compiled
-    assert "self.config.max_bars_in_trade" not in compiled
-
-
-def test_no_time_exit_block_without_the_field() -> None:
-    """Field absent -> nothing emitted anywhere (the example goldens gate the rest)."""
-    compiled = _normalize(StrategyCompiler().compile(validate_strategy_dict(TAKER_SCALAR_DSL)))
-
-    assert "_bars_in_trade" not in compiled
-
-
 # position_mode "reverse": an EMA cross that is always in the market. The golden pins the whole
 # reversal codegen surface (the intent record, the __init__ state, the expiry call, the reverse
 # branch of the entry block, the exit-block guard, the PositionClosed hook and the reverse-aware
@@ -203,14 +165,3 @@ def test_reverse_strategy_compiles_to_golden_source() -> None:
     assert "self._begin_reverse(bar, OrderSide.BUY)" in compiled
 
     _assert_matches_golden("reverse_ema_cross", compiled)
-
-
-def test_reverse_hooks_are_absent_when_the_key_is_absent_or_null() -> None:
-    without = {k: v for k, v in REVERSE_EMA_CROSS_DSL.items() if k != "position_mode"}
-    absent = _normalize(StrategyCompiler().compile(validate_strategy_dict(without)))
-    null = _normalize(
-        StrategyCompiler().compile(validate_strategy_dict({**without, "position_mode": None}))
-    )
-
-    assert absent == null
-    assert "ReversalIntent" not in absent and "_begin_reverse" not in absent

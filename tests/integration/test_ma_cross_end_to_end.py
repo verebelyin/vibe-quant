@@ -103,23 +103,6 @@ def test_cross_chrom_emits_two_indicators_for_every_ma_kind(ma_kind: str) -> Non
 
 
 # ---------------------------------------------------------------------------
-# 2. Schema validation
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("ma_kind", sorted(MA_POOL.keys()))
-def test_cross_dsl_validates_against_schema(ma_kind: str) -> None:
-    chrom = _make_cross_chrom(ma_kind, 10.0, 30.0)
-    dsl_dict = chromosome_to_dsl(chrom)
-    dsl_dict["timeframe"] = "5m"
-    dsl_dict["name"] = f"e2e_cross_{ma_kind.lower()}"
-    dsl = validate_strategy_dict(dsl_dict)
-    assert dsl.name == f"e2e_cross_{ma_kind.lower()}"
-    assert f"{ma_kind.lower()}_ma_entry_0_fast" in dsl.indicators
-    assert f"{ma_kind.lower()}_ma_entry_0_slow" in dsl.indicators
-
-
-# ---------------------------------------------------------------------------
 # 3. Source compile
 # ---------------------------------------------------------------------------
 

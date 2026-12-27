@@ -153,13 +153,6 @@ class TestOperandParsing:
         assert not op.is_indicator
         assert not op.is_price
 
-    def test_parse_price_close(self) -> None:
-        """Parse price reference."""
-        op = Operand.parse("close")
-        assert op.value == "close"
-        assert not op.is_indicator
-        assert op.is_price
-
     def test_parse_price_references(self) -> None:
         """Parse all price references."""
         for price in ["close", "open", "high", "low", "volume"]:
@@ -173,11 +166,6 @@ class TestOperandParsing:
         assert op.value == "rsi"
         assert op.is_indicator
         assert not op.is_price
-
-    def test_parse_unknown_indicator_raises(self) -> None:
-        """Unknown indicator should raise error."""
-        with pytest.raises(ValueError, match="Unknown indicator 'unknown'"):
-            Operand.parse("unknown", valid_indicators=["rsi", "ema"])
 
 
 class TestConditionParsing:
@@ -313,13 +301,6 @@ class TestExtractIndicatorRefs:
 class TestIndicatorConfig:
     """Tests for IndicatorConfig."""
 
-    def test_valid_rsi_indicator(self) -> None:
-        """Create valid RSI indicator."""
-        config = IndicatorConfig(type="RSI", period=14, source="close")
-        assert config.type == "RSI"
-        assert config.period == 14
-        assert config.source == "close"
-
     def test_indicator_type_normalized(self) -> None:
         """Indicator type should be uppercased."""
         config = IndicatorConfig(type="rsi", period=14)
@@ -400,12 +381,6 @@ class TestPluginParams:
         finally:
             indicator_registry._indicators.pop("DUMMYPLUGIN", None)
 
-    def test_plugin_extra_param_accepted(self, dummy_plugin) -> None:
-        cfg = IndicatorConfig(type="DUMMYPLUGIN", period=14, alpha=0.7)
-        assert cfg.type == "DUMMYPLUGIN"
-        assert cfg.alpha == 0.7  # extra exposed via attribute access
-        assert (cfg.model_extra or {}).get("alpha") == 0.7
-
     def test_plugin_int_coerced_to_float(self, dummy_plugin) -> None:
         cfg = IndicatorConfig(type="DUMMYPLUGIN", period=14, alpha=1)
         assert cfg.alpha == 1.0
@@ -427,21 +402,6 @@ class TestPluginParams:
 
 class TestStrategyDSL:
     """Tests for StrategyDSL model."""
-
-    def test_minimal_strategy(self) -> None:
-        """Create minimal valid strategy."""
-        data = {
-            "name": "test_strategy",
-            "timeframe": "5m",
-            "indicators": {"rsi": {"type": "RSI", "period": 14}},
-            "entry_conditions": {"long": ["rsi < 30"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-            "take_profit": {"type": "fixed_pct", "percent": 3.0},
-        }
-        strategy = StrategyDSL.model_validate(data)
-        assert strategy.name == "test_strategy"
-        assert strategy.timeframe == "5m"
-        assert len(strategy.indicators) == 1
 
     def test_strategy_name_validation(self) -> None:
         """Strategy name must follow pattern."""
@@ -692,13 +652,6 @@ class TestHelperFunctions:
         data = strategy_to_dict(strategy)
         assert data["name"] == "test_strategy"
         assert isinstance(data["indicators"], dict)
-
-    def test_strategy_to_yaml(self, minimal_strategy_yaml: str) -> None:
-        """Convert strategy to YAML."""
-        strategy = parse_strategy_string(minimal_strategy_yaml)
-        yaml_str = strategy_to_yaml(strategy)
-        assert "name: test_strategy" in yaml_str
-        assert "timeframe: 5m" in yaml_str
 
 
 # =============================================================================

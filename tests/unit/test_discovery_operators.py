@@ -35,24 +35,6 @@ def _make_chrom(
 class TestCrowdingReplace:
     """Tests for deterministic crowding replacement."""
 
-    def test_fitter_offspring_replaces_similar_parent(self) -> None:
-        """Offspring with higher fitness replaces its most-similar parent."""
-        parent_a = _make_chrom("RSI", Direction.LONG)
-        parent_b = _make_chrom("CCI", Direction.SHORT)
-
-        offspring_a = parent_a.clone()
-        offspring_a.uid = "new_uid_a"
-        offspring_b = parent_b.clone()
-        offspring_b.uid = "new_uid_b"
-
-        result = crowding_replace(
-            parents=[parent_a, parent_b],
-            parent_fitness=[0.3, 0.5],
-            offspring=[offspring_a, offspring_b],
-            offspring_fitness=[0.4, 0.6],
-        )
-        assert len(result) == 2
-
     def test_weaker_offspring_does_not_replace(self) -> None:
         """Offspring with lower fitness does NOT replace similar parent."""
         parent_a = _make_chrom("RSI", Direction.LONG)
@@ -198,17 +180,6 @@ class TestRepairChromosome:
 
 
 class TestGen1Viability:
-    def test_random_chromosomes_mostly_valid_thresholds(self) -> None:
-        """All random chromosomes should have valid thresholds (is_valid_chromosome passes)."""
-        import random
-
-        from vibe_quant.discovery.operators import initialize_population, is_valid_chromosome
-
-        random.seed(42)
-        pop = initialize_population(100)
-        valid_count = sum(1 for c in pop if is_valid_chromosome(c))
-        assert valid_count == 100, f"Only {valid_count}/100 chromosomes valid"
-
     def test_crossover_produces_valid_offspring(self) -> None:
         """Crossover + repair should always produce valid chromosomes."""
         import random

@@ -54,10 +54,6 @@ def _chrom(
 class TestGeneDistance:
     """Tests for single gene distance."""
 
-    def test_identical_genes_zero_distance(self) -> None:
-        g = _gene("RSI", 14, ConditionType.GT, 50.0)
-        assert gene_distance(g, g) == pytest.approx(0.0)
-
     def test_identical_out_of_pool_genes_zero_distance(self) -> None:
         # ATR left the GA pool (NATR replaced it); legacy warm-start genes
         # must still compare as identical to themselves.

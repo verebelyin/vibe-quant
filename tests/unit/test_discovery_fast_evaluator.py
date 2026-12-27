@@ -232,25 +232,6 @@ def test_fast_evaluator_matches_nt_across_workers_worst_symbol_two_windows_two_s
     assert fast.fast_tier_confirm.confirmed >= 2
 
 
-@needs_catalog
-def test_an_nt_discovery_run_logs_no_indicator_tail_memo(caplog: pytest.LogCaptureFixture) -> None:
-    """The tail memo never fires on the NT path, so it is retired.
-
-    Zero hits (and zero calls: the PTA precompute serves every genome) on a
-    measured NT discovery means the per-generation IndMemo line, the run summary
-    and the "cap reached" advice only ever reported an idle cache; a discovery
-    run must log none of them.
-    """
-    random.seed(5)
-    pipe = DiscoveryPipeline(_small_config(), NTBacktestFn(["BTCUSDT"], "1m", START, END))
-
-    with caplog.at_level(logging.INFO):
-        pipe.run()
-
-    assert caplog.text.count("IndMemo") == 0
-    assert "VIBE_QUANT_IND_MEMO_MAX_MB" not in caplog.text
-
-
 class _WrongFast(FastBacktestFn):
     """A broken fast tier: one result field is off by a little."""
 

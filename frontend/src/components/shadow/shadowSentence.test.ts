@@ -117,29 +117,6 @@ describe("shadowSentence", () => {
     );
   });
 
-  it("names the drawdown limit when dropped on drawdown", () => {
-    const row: ShadowSentenceRow = {
-      ...base,
-      state: "futile",
-      state_reason: "max drawdown 15.30% > limit 15.00%",
-      verdict_day: "2027-01-09",
-      max_dd_limit: 0.15,
-      stats: {
-        days: 46,
-        total_return: -0.1402,
-        sharpe_ann: -3.05,
-        se_ann: 2.9,
-        ub95: 1.72,
-        max_dd: 0.153,
-        blocks: 6,
-        e_value: 1,
-      },
-    };
-    expect(shadowSentence(row)).toBe(
-      "Dropped on 2027-01-09 by the futility rule: max drawdown 15.30% > limit 15.00%. Tracked 46 days (6 full weeks). Forward return -14.0 %, Sharpe -3.0 (365-day basis), worst drawdown 15.3 % on daily closes (limit 15 %). Evidence 1.0 of 100 needed (slot 2 of 5).",
-    );
-  });
-
   it("a test row's pass is never proposed", () => {
     const row: ShadowSentenceRow = {
       ...base,

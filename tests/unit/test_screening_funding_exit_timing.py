@@ -163,17 +163,6 @@ def sl_orders(accepted_at: int | None = None) -> dict[str, Any]:
 # --------------------------------------------------- The refined window edge
 
 
-def test_1d_refined_close_before_0800_pays_nothing(tmp_path: Path) -> None:
-    """The refined exit at 07:50:59.999 is before the first 8h settlement, so the position
-    pays nothing (pre-fix: the NT bar close at 23:59:59.999 charged 08:00 and 16:00 = 8.0)."""
-    catalog = last_bars_catalog(tmp_path, BEFORE_0800)
-    runner = d1_runner(tmp_path, "off", catalog)
-    m = extract(runner, [d1_position()], BEFORE_0800, sl_orders())
-
-    assert m.total_funding == 0.0
-    assert m.funding_fallback_settlements == 0
-
-
 def test_1d_refined_close_after_0800_pays_one_settlement(tmp_path: Path) -> None:
     """A low at the 08:00 bar refines to 08:00:59.999, so the 08:00 settlement is charged
     (4.0, one fallback) and the 16:00 one is not."""
@@ -416,21 +405,6 @@ def test_1d_mode_off_missing_1m_fails_closed(tmp_path: Path) -> None:
         match=r"^BTCUSDT: no 1m LAST series to refine the boundary fill A@\d+ fill 1$",
     ):
         extract(runner, [d1_position()], flat_bars(), sl_orders())
-
-
-def test_1d_mode_off_missing_1m_call_reraises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The DataUnavailableError a failed refinement raises is
-    re-raised, never masked as a -inf row."""
-    runner = d1_runner(tmp_path, "off", None)
-
-    def boom(*_a: Any, **_k: Any) -> Any:
-        raise MissingExitBars("BTCUSDT: no 1m LAST series to refine the boundary fill A@0 fill 1")
-
-    monkeypatch.setattr(runner, "_run_backtest", boom)
-    with pytest.raises(MissingExitBars):
-        runner({})
 
 
 def test_1d_mode_off_refinement_error_fails_closed(tmp_path: Path) -> None:

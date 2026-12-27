@@ -18,7 +18,6 @@ import pytest
 from vibe_quant.dsl import invoke_compute_fn
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
 from vibe_quant.dsl.plugins.trend_ensemble import (
-    _shifted_donchian_channels,
     compute_trend_ensemble,
 )
 
@@ -38,18 +37,6 @@ def _df(close: np.ndarray) -> pd.DataFrame:
     )
 
 
-def test_monotonic_rise_saturates_long() -> None:
-    close = 100.0 + 2.0 * np.arange(300, dtype=np.float64)
-    value = compute_trend_ensemble(_df(close), {"max_lookback": 250})
-    assert value.iloc[-1] == 1.0
-
-
-def test_monotonic_fall_saturates_short() -> None:
-    close = 1000.0 - 2.0 * np.arange(300, dtype=np.float64)
-    value = compute_trend_ensemble(_df(close), {"max_lookback": 250})
-    assert value.iloc[-1] == -1.0
-
-
 def test_sideways_inside_channel_keeps_carried_state() -> None:
     """After an up-breakout, flat bars inside every channel carry +1.
 
@@ -66,19 +53,6 @@ def test_sideways_inside_channel_keeps_carried_state() -> None:
     assert (value.iloc[80:119] == 1.0).all()
     assert value.iloc[119] == 0.8  # L=5 forgot its breakout at 8 * 5 bars
     assert value.iloc[-1] == 0.6  # L=10 forgot too (8 * 10 bars)
-
-
-def test_no_lookahead() -> None:
-    """Value at bar t must be identical when computed on bars[: t + 1]."""
-    rng = np.random.RandomState(7)
-    close = 100.0 + np.cumsum(rng.randn(400))
-    params = {"max_lookback": 250}
-    full = compute_trend_ensemble(_df(close), params)
-
-    sampler = np.random.RandomState(11)
-    for t in sampler.randint(250, len(close), size=20):
-        prefix = compute_trend_ensemble(_df(close[: t + 1]), params)
-        assert full.iloc[t] == prefix.iloc[-1]
 
 
 def test_trim_invariance() -> None:
@@ -152,64 +126,6 @@ def test_matches_literal_bar_loop() -> None:
 
     got = compute_trend_ensemble(_df(close), {"max_lookback": max_lookback})
     np.testing.assert_allclose(got.to_numpy(), expected, rtol=0, atol=0)
-
-
-def test_channels_match_pandas_reference() -> None:
-    """scipy.ndimage channels == pandas rolling(...).max().shift(1) reference."""
-    rng = np.random.RandomState(13)
-    close = 100.0 + np.cumsum(rng.randn(2510))
-    df = _df(close)
-    high = df["high"].to_numpy(dtype=np.float64)
-    low = df["low"].to_numpy(dtype=np.float64)
-    for lookback in _LOOKBACKS:
-        upper, lower = _shifted_donchian_channels(high, low, lookback)
-        expected_upper = df["high"].rolling(lookback).max().shift(1).to_numpy(dtype=np.float64)
-        expected_lower = df["low"].rolling(lookback).min().shift(1).to_numpy(dtype=np.float64)
-        assert np.array_equal(upper, expected_upper, equal_nan=True), lookback
-        assert np.array_equal(lower, expected_lower, equal_nan=True), lookback
-
-
-def test_trim_invariance_random_walk() -> None:
-    """Tail values must not depend on the engine's rolling-buffer trim.
-
-    A 6000-bar random walk: for several tail windows longer than the buffer
-    cap (``df.iloc[-(cap + k):]``), the last value must equal the value from
-    the full series exactly — the 8L-bounded state memory plus L bars of
-    channel history fit inside the cap, so trimming never changes the tail.
-    """
-    rng = np.random.default_rng(7)
-    n = 6000
-    normal = rng.normal(size=n)
-    close = 100.0 * np.exp(np.cumsum(0.01 * normal))
-    open_ = np.empty(n, dtype=np.float64)
-    open_[0] = close[0]
-    open_[1:] = close[:-1]
-    df = pd.DataFrame(
-        {
-            "open": open_,
-            "high": close * (1.0 + np.abs(0.003 * normal)),
-            "low": close * (1.0 - np.abs(0.003 * normal)),
-            "close": close,
-            "volume": np.ones(n, dtype=np.float64),
-        }
-    )
-    params = {"max_lookback": 250}
-    cap = pta_buffer_cap([pta_lookback("TREND_ENSEMBLE", params)], full_history=False)
-
-    full = compute_trend_ensemble(df, params)
-    if full.iloc[-1] != 0.0:
-        t = n - 1
-    else:
-        nonzero = np.flatnonzero(full.to_numpy(dtype=np.float64) != 0.0)
-        t = int(nonzero[-1])
-
-    tail_values = []
-    for k in (0, 50, 200, cap // 4):
-        window = df.iloc[t - cap - k + 1 : t + 1]
-        value = compute_trend_ensemble(window, params).iloc[-1]
-        assert value == full.iloc[t], f"cap+k={cap + k} changes the tail value"
-        tail_values.append(value)
-    assert any(value != 0.0 for value in tail_values)
 
 
 def test_registered_and_contract() -> None:

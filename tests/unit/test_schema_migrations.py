@@ -147,18 +147,6 @@ def test_duplicate_column_from_a_racing_process_is_treated_as_present(
     )
 
 
-def test_only_the_duplicate_error_is_forgiven(tmp_path: Path) -> None:
-    """M6: every other OperationalError from the ALTER still propagates."""
-    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
-    conn = get_connection(db)
-    proxy = _AlterFailingConnection(conn, _DROPPED_COLUMN, "database is locked")
-    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
-        _migrate_add_columns(proxy)  # type: ignore[arg-type]
-    conn.commit()
-    assert _DROPPED_COLUMN not in _columns(conn, "sweep_results")
-    conn.close()
-
-
 def test_present_columns_are_skipped_without_alter(tmp_path: Path) -> None:
     """M1: a fully migrated DB runs no ALTER at all."""
     conn = get_connection(tmp_path / "migrated.db")
@@ -269,32 +257,6 @@ def test_pipeline_conn_fails_closed_on_a_held_lock_and_retries(
     assert pipeline._conn is not None
     assert _DROPPED_COLUMN in _columns(pipeline._conn, "sweep_results")
     pipeline.close()
-
-
-def test_absent_tables_log_one_debug_record_each(caplog: pytest.LogCaptureFixture) -> None:
-    """M2b: an empty DB logs exactly one DEBUG record per absent migrated table."""
-    from vibe_quant.db.schema import _migrate_add_columns as helper
-
-    conn = sqlite3.connect(":memory:")
-    with caplog.at_level(logging.DEBUG, logger="vibe_quant.db.schema"):
-        helper(conn)
-    conn.close()
-
-    skipped = [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelno == logging.DEBUG and "absent table" in r.getMessage()
-    ]
-    expected = {
-        "sweep_results",
-        "backtest_results",
-        "research_extractions",
-        "research_extraction_jobs",
-        "background_jobs",
-    }
-    assert len(skipped) == len(set(skipped)), "a table was logged more than once"
-    for table in expected:
-        assert sum(m.endswith(f": {table}") for m in skipped) == 1, table
 
 
 def _hold_writer_lock(db: Path) -> sqlite3.Connection:

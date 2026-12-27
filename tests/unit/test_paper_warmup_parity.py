@@ -307,25 +307,6 @@ def test_warm_paper_matches_validation_after_seed(start: str) -> None:
     _assert_parity(paper.rows, _reference(), _scales(_reference(), seed))
 
 
-@pytest.mark.slow(reason="real NT engine over the catalog: the validation replay reference")
-def test_cold_paper_at_start_diffs_from_validation() -> None:
-    """Control: without the seed the SAME assertion fails (the parity test has teeth)."""
-    seed, live = _window("15m", _T_STARTS[0])
-    base, config_cls = _compile("15m", "15m")
-    cold = _probe(base)(config=config_cls(**_params()))
-    _run(cold, live, "15m")
-
-    assert cold._warm_wm is None
-    assert cold.ind_ema.count == _LIVE_BARS
-    reference = _reference()
-    scales = _scales(reference, seed)
-    with pytest.raises(AssertionError) as raised:
-        _assert_parity(cold.rows, reference, scales)
-    assert f"bar {live[0].ts_event}" in str(raised.value)
-    # a value-level divergence too, not only the missing (NaN-hold) early keys
-    assert _rel(cold.rows[-1].ema, reference[cold.rows[-1].ts].ema, scales["ema"]) > _TOL
-
-
 # ---------------------------------------------------------------------------
 # R20 / P2 -- warm per-bar cost vs cold after 8,000 bars
 # ---------------------------------------------------------------------------

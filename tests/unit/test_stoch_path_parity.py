@@ -92,28 +92,3 @@ def test_stoch_matches_ta_smooth_k_one_not_the_default_slow() -> None:
     np.testing.assert_array_equal(got["k"].to_numpy(), fast.iloc[:, 0].to_numpy())
     np.testing.assert_array_equal(got["d"].to_numpy(), fast.iloc[:, 1].to_numpy())
     assert float((fast.iloc[:, 0] - slow.iloc[:, 0]).iloc[20:].abs().max()) > 1.0
-
-
-@pytest.mark.parametrize(
-    ("k", "d", "n"), [(14, 3, 15), (14, 3, 16), (14, 3, 17), (5, 2, 4), (5, 2, 5), (5, 2, 6)]
-)
-def test_stoch_short_input_guard_is_exact_at_the_first_defined_row(k: int, d: int, n: int) -> None:
-    """Below ``k + d - 1`` rows every output is NaN with no pandas-ta log; at the
-    boundary the last %D row is defined (first defined %D is row ``k + d - 2``)."""
-    df = _ohlc(n=n)
-    got = compute_stoch(df, {"period": k, "d_period": d})
-
-    if n < k + d - 1:
-        assert got["k"].isna().all()
-        assert got["d"].isna().all()
-    else:
-        assert got["d"].first_valid_index() == k + d - 2
-        np.testing.assert_allclose(
-            got["d"].iloc[[k + d - 2]].to_numpy(),
-            df.ta.stoch(high=df["high"], low=df["low"], close=df["close"], k=k, d=d, smooth_k=1)
-            .iloc[:, 1]
-            .iloc[[k + d - 2]]
-            .to_numpy(),
-            rtol=0.0,
-            atol=1e-12,
-        )

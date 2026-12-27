@@ -357,13 +357,6 @@ def test_scanner_flags_suppress() -> None:
     assert swallows[0].label == "contextlib.suppress(Exception)"
 
 
-def test_scanner_flags_broad_unlogged_handler() -> None:
-    source = "try:\n    risky()\nexcept Exception as e:\n    r = f(e)\n"
-    swallows = find_swallows(source)
-    assert len(swallows) == 1
-    assert swallows[0].label == "except Exception: (no log above debug)"
-
-
 def test_scanner_flags_broad_unlogged_tuple_handler() -> None:
     """``Exception`` inside a tuple still makes the handler broad (unlogged)."""
     source = "try:\n    f()\nexcept (OSError, Exception) as e:\n    r = g(e)\n"

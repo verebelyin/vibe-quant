@@ -337,28 +337,6 @@ def test_mode_off_is_a_noop_at_module_level() -> None:
         )
 
 
-async def test_mode_off_never_loads_mark(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-) -> None:
-    """M5: mode off opens no MARK file, leaves the stored params unchanged, 201."""
-    ac, state, job_mgr = client
-    body = _launch_body(state, "off_mode")
-
-    with (
-        patch.object(mark_precheck, "precheck_screening") as precheck,
-        patch.object(mark_bars, "load_mark_series", side_effect=AssertionError("loaded MARK")),
-        _PopenPatch(job_mgr) as popen,
-    ):
-        r = await ac.post("/api/backtest/screening", json=body)
-
-    assert r.status_code == 201, r.text
-    run = state.get_backtest_run(r.json()["id"])
-    assert run is not None
-    assert run["parameters"] == {"initial_balance": 1000}
-    assert popen.call_count == 1
-    assert precheck.call_count == 0
-
-
 async def test_detail_reuses_mark_text(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:

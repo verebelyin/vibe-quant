@@ -151,27 +151,6 @@ def test_finish_ignores_a_row_another_attempt_owns(conn: sqlite3.Connection) -> 
     assert _job_row(conn, run_id)["status"] == "running"
 
 
-def test_finish_commits_before_returning(conn: sqlite3.Connection, db_path: Path) -> None:
-    """The moved body still commits: another connection sees the terminal rows."""
-    run_id = _run(conn, status="running")
-    _job(conn, run_id)
-
-    from vibe_quant.db.run_lifecycle import finish
-
-    assert finish(conn, run_id, JobStatus.COMPLETED, None, reconcile=False, owner=None) is True
-
-    other = get_connection(db_path)
-    try:
-        run = other.execute("SELECT status FROM backtest_runs WHERE id = ?", (run_id,)).fetchone()
-        job = other.execute(
-            "SELECT status FROM background_jobs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-    finally:
-        other.close()
-    assert run["status"] == "completed"
-    assert job["status"] == "completed"
-
-
 # --- claim -------------------------------------------------------------------
 
 

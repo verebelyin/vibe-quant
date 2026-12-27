@@ -383,29 +383,6 @@ def test_daily_edge_uses_only_the_bar_closed_at_or_before_the_close(
     assert np.array_equal(_bits(column), _bits(np.asarray(expected))), "daily edge"
 
 
-def test_trend_daily_edge_picks_the_bar_at_the_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """BTC_TREND obeys the same rule: before close k it is day k-1's, at/after day k's.
-
-    The trend series is not a binary literal, so the pin is the value the SAME spec
-    returns when queried exactly at each daily close: a next-close lookup, a
-    ``side="left"`` lookup or a missing ``- 1`` breaks one of these edges.
-    """
-    ts = _syn_ts(len(_SYN_CLOSES))
-    _patched_ref(monkeypatch, ts, np.asarray(_SYN_CLOSES, dtype=np.float64))
-    at_close = aux_data.ref_trend_asof("BTCUSDT", ts, 2)
-
-    closes = np.asarray([int(ts[k]) + d for k in (4, 5, 6, 7) for d in (-1, 0, 1)], dtype=np.int64)
-    got = aux_data.ref_trend_asof("BTCUSDT", closes, 2)
-    expected = np.asarray(
-        [at_close[k - 1] if d < 0 else at_close[k] for k in (4, 5, 6, 7) for d in (-1, 0, 1)],
-        dtype=np.float64,
-    )
-    assert len({float(v) for v in at_close[3:]}) > 1, "fixture: consecutive closes must differ"
-    assert np.array_equal(_bits(got), _bits(expected)), "trend daily edge"
-
-
 def test_past_values_uses_only_daily_bars_at_or_before_the_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

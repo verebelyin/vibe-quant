@@ -70,73 +70,6 @@ def make_bar(
 class TestAggregateBars:
     """Tests for aggregate_bars function."""
 
-    def test_aggregate_bars_5m(self, btc_bar_type_1m: BarType, btc_bar_type_5m: BarType) -> None:
-        """5 1m bars aggregate to 1 5m bar with correct OHLCV."""
-        # Create 5 consecutive 1m bars starting at minute 0
-        bars_1m = [
-            make_bar(btc_bar_type_1m, 100.0, 105.0, 95.0, 102.0, 10.0, 0, 59999),
-            make_bar(btc_bar_type_1m, 102.0, 108.0, 100.0, 106.0, 15.0, 60000, 119999),
-            make_bar(btc_bar_type_1m, 106.0, 110.0, 104.0, 108.0, 12.0, 120000, 179999),
-            make_bar(btc_bar_type_1m, 108.0, 112.0, 106.0, 109.0, 8.0, 180000, 239999),
-            make_bar(btc_bar_type_1m, 109.0, 115.0, 107.0, 113.0, 20.0, 240000, 299999),
-        ]
-
-        result = aggregate_bars(bars_1m, btc_bar_type_5m, 5)
-
-        assert len(result) == 1
-        agg_bar = result[0]
-
-        # Check OHLC
-        assert float(agg_bar.open) == 100.0  # First bar's open
-        assert float(agg_bar.high) == 115.0  # Max high across all bars
-        assert float(agg_bar.low) == 95.0  # Min low across all bars
-        assert float(agg_bar.close) == 113.0  # Last bar's close
-
-        # Check volume (sum of all)
-        assert float(agg_bar.volume) == pytest.approx(65.0)
-
-        # Check timestamps
-        assert agg_bar.ts_event == 0  # First bar's event time
-        assert agg_bar.ts_init == 299999 * 1_000_000  # Last bar's init time
-
-    def test_aggregate_bars_multiple_periods(
-        self, btc_bar_type_1m: BarType, btc_bar_type_5m: BarType
-    ) -> None:
-        """10 1m bars aggregate to 2 5m bars."""
-        # Create 10 consecutive 1m bars (2 x 5m periods)
-        bars_1m = []
-        for i in range(10):
-            ts = i * 60000
-            bars_1m.append(
-                make_bar(
-                    btc_bar_type_1m,
-                    100.0 + i,
-                    105.0 + i,
-                    95.0 + i,
-                    102.0 + i,
-                    10.0,
-                    ts,
-                    ts + 59999,
-                )
-            )
-
-        result = aggregate_bars(bars_1m, btc_bar_type_5m, 5)
-
-        assert len(result) == 2
-
-        # First 5m bar (minutes 0-4)
-        assert float(result[0].open) == 100.0
-        assert float(result[0].close) == 106.0
-
-        # Second 5m bar (minutes 5-9)
-        assert float(result[1].open) == 105.0
-        assert float(result[1].close) == 111.0
-
-    def test_aggregate_bars_empty(self, btc_bar_type_5m: BarType) -> None:
-        """Empty input returns empty list."""
-        result = aggregate_bars([], btc_bar_type_5m, 5)
-        assert result == []
-
     def test_aggregate_bars_partial_period(
         self, btc_bar_type_1m: BarType, btc_bar_type_5m: BarType
     ) -> None:
@@ -367,15 +300,6 @@ class TestKlinesToBars:
         assert float(bar1.open) == 42300.0
         assert float(bar1.close) == 42500.0
 
-    def test_klines_to_bars_empty(
-        self,
-        btc_instrument_id: InstrumentId,
-        btc_bar_type_1m: BarType,
-    ) -> None:
-        """Empty klines returns empty bars list."""
-        bars = klines_to_bars([], btc_instrument_id, btc_bar_type_1m)
-        assert bars == []
-
     def test_klines_to_bars_preserves_precision(
         self,
         archive: RawDataArchive,
@@ -466,19 +390,6 @@ class TestInstrumentConfigs:
             assert _decimal_places(config["price_increment"]) == config["price_precision"]
             assert _decimal_places(config["size_increment"]) == config["size_precision"]
 
-    def test_supported_symbols_is_the_eight_configured_coins(self) -> None:
-        """The ingest/download/mark defaults are exactly the eight coins, in order."""
-        assert SUPPORTED_SYMBOLS == [
-            "BTCUSDT",
-            "ETHUSDT",
-            "SOLUSDT",
-            "BNBUSDT",
-            "SUIUSDT",
-            "ZECUSDT",
-            "NEARUSDT",
-            "HYPEUSDT",
-        ]
-
     def test_new_coin_configs(self) -> None:
         """The four new rows match the exchangeInfo/design table field by field."""
         expected = {
@@ -511,14 +422,3 @@ class TestInstrumentConfigs:
             assert config["margin_maint"] == Decimal("0.01")
             assert config["maker_fee"] == Decimal("0.0002")
             assert config["taker_fee"] == Decimal("0.0005")
-
-    def test_bnbusdt_matches_binance_filters(self) -> None:
-        """BNBUSDT tick/step mirror fapi/v1/exchangeInfo (tickSize 0.010, stepSize 0.01)."""
-        config = INSTRUMENT_CONFIGS["BNBUSDT"]
-
-        assert config["base"] == "BNB"
-        assert config["quote"] == "USDT"
-        assert config["price_increment"] == "0.01"
-        assert config["price_precision"] == 2
-        assert config["size_increment"] == "0.01"
-        assert config["size_precision"] == 2

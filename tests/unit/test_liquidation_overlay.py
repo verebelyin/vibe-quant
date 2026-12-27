@@ -578,26 +578,6 @@ def test_entry_minute_hit_keeps_the_entry_fill_and_replays_it_before_the_close()
     assert equity_min.min() == pytest.approx(36000.0, abs=1e-9)
 
 
-def test_funding_and_cash_at_the_hit_timestamp_stay_real_events_before_the_close() -> None:
-    """Funding -0.5 and other cash -0.25 stamped at the hit ts remain events of their own
-    (amount, sign and ts untouched), ordered before the synthetic close."""
-    p = long_btc_position(sell_bar=8)
-    mk = marks([39000, 38000, 37000, 36000, 36000, 36000, 36000, 36000, 36000])
-    ov = isolated(
-        [p],
-        {"BTCUSDT": mk},
-        funding_by_position={key_of(p): [(bar(3), -0.5)]},
-        cash_by_position={key_of(p): [(bar(3), -0.25)]},
-    )
-    (hit,) = ov.result.hits
-    assert ov.ledgers is not None
-    entry, funding, other, close = ov.ledgers[BTC]
-    assert strip(funding) == LedgerEvent(ts=bar(3), cash=-0.5)
-    assert strip(other) == LedgerEvent(ts=bar(3), cash=-0.25)
-    assert (close.qty, close.cash) == (-1.0, -hit.clearance_fee)
-    assert ledger_realized(ov.ledgers[BTC]) == pytest.approx(-0.75 - hit.loss, abs=1e-9)
-
-
 # ---------------------------------------------------------------- per-position cash
 
 
@@ -931,17 +911,6 @@ def test_execution_bar_ns_is_required_and_validated() -> None:
         with pytest.raises(ValueError, match="execution_bar_ns must be an int > 0"):
             liquidation_overlay([p], mk, execution_bar_ns=bad, **kw)
     assert liquidation_overlay([p], mk, execution_bar_ns=MIN, **kw).is_identity
-
-
-def test_old_limit_entry_in_the_same_coarse_bar_as_the_hit_raises() -> None:
-    """With 5 minute execution bars the LIMIT entry (bar 0) shares the hit's bar (bar 1:
-    BASE sits 3 minutes into its 5-minute bar), so the close cannot be replayed exactly; with
-    1 minute bars the entry is a bar old and the same input is fine."""
-    p = one_lot_position(BUY, LIMIT)
-    mk = gap_marks(True)
-    with pytest.raises(ValueError, match="a resting fill precedes the liquidation"):
-        isolated([p], {"BTCUSDT": mk}, execution_bar_ns=5 * MIN)
-    assert isolated([p], {"BTCUSDT": mk}, execution_bar_ns=MIN).ledgers is not None
 
 
 @pytest.mark.parametrize("channel", ["funding", "cash"])

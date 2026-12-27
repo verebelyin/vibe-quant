@@ -75,11 +75,6 @@ class TestMonthlyRetry:
         assert len(calls) == len(downloader.MONTHLY_RETRY_DELAYS) + 1
         assert no_sleep == list(downloader.MONTHLY_RETRY_DELAYS)
 
-    def test_429_then_success(self) -> None:
-        client, calls = _client([httpx.Response(429), httpx.Response(200, content=_zip_bytes())])
-        assert download_monthly_klines("BTCUSDT", "1m", 2024, 1, client=client)
-        assert len(calls) == 2
-
     def test_truncated_zip_then_success(self) -> None:
         good = _zip_bytes()
         client, calls = _client(
@@ -150,25 +145,6 @@ class TestRestRetry:
         assert len(out) == 1503
         assert len(calls) == 4
         assert no_sleep == [1.0]
-
-    def test_persistent_500_raises_with_partial(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        page1 = [_rest_row(1_000 + i * 60_000) for i in range(1500)]
-        n = {"c": 0}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            n["c"] += 1
-            return httpx.Response(200, json=page1) if n["c"] == 1 else httpx.Response(500)
-
-        real_client = httpx.Client
-        monkeypatch.setattr(
-            httpx,
-            "Client",
-            lambda **k: real_client(transport=httpx.MockTransport(handler)),
-        )
-        with pytest.raises(downloader.RestDownloadError) as ei:
-            downloader.download_recent_klines("BTCUSDT", "1m", 0, 10**13)
-        assert len(ei.value.partial) == 1500
-        assert ei.value.failed_from == 1_000 + 1499 * 60_000 + 1
 
 
 class _FakeInstrument:

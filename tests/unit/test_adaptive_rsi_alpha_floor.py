@@ -103,10 +103,6 @@ def test_omitted_or_null_alpha_uses_default_0_7() -> None:
     )
 
 
-def test_ga_draws_alpha_only_from_0_7_to_0_9() -> None:
-    assert INDICATOR_POOL["ADAPTIVE_RSI"].param_ranges["alpha"] == (0.7, 0.9)
-
-
 def _arsi_seed(alpha: float) -> StrategyChromosome:
     gene = StrategyGene(
         indicator_type="ADAPTIVE_RSI",

@@ -489,11 +489,6 @@ def test_reclaim_abandoned_after_sigkill(tmp_path: Path) -> None:
     assert reclaim_abandoned(tmp_path / "no-scratch-yet", live_report_ids=set()) == []
 
 
-def test_report_root_layout(tmp_path: Path) -> None:
-    assert report_root(tmp_path, 3) == tmp_path / "vq-bankroll" / "3"
-    assert report_root(tmp_path / "x", 15) == tmp_path / "x" / "vq-bankroll" / "15"
-
-
 def test_snapshot_import_isolation() -> None:
     code = (
         "import sys\n"

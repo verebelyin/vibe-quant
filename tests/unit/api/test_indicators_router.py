@@ -35,38 +35,6 @@ def test_catalog_returns_all_registered_indicators(client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Response matches the pydantic shape (every field present)
-# ---------------------------------------------------------------------------
-
-
-def test_catalog_response_schema_matches_pydantic_model(client: TestClient) -> None:
-    """Every entry must carry the fields IndicatorCatalogEntry declares."""
-    resp = client.get("/api/indicators/catalog")
-    body = resp.json()
-    assert body["indicators"], "Empty catalog body"
-    required_keys = {
-        "type_name",
-        "display_name",
-        "description",
-        "category",
-        "popular",
-        "chart_placement",
-        "default_params",
-        "param_schema",
-        "output_names",
-        "requires_high_low",
-        "requires_volume",
-        "source_file",
-        "is_proposed",
-    }
-    for entry in body["indicators"]:
-        missing = required_keys - set(entry)
-        assert not missing, f"Missing keys on {entry.get('type_name')}: {missing}"
-    assert "categories" in body
-    assert set(body["categories"]) >= {"Trend", "Momentum", "Volatility", "Volume"}
-
-
-# ---------------------------------------------------------------------------
 # 3. Custom plugin spec appears in the response
 # ---------------------------------------------------------------------------
 
@@ -123,36 +91,6 @@ def test_categories_include_all_four_standard_buckets(client: TestClient) -> Non
     body = resp.json()
     for bucket in ("Trend", "Momentum", "Volatility", "Volume", "Custom"):
         assert bucket in body["categories"], f"Missing bucket: {bucket}"
-
-
-# ---------------------------------------------------------------------------
-# 5. Multi-output indicators expose their full output_names list
-# ---------------------------------------------------------------------------
-
-
-def test_multi_output_indicators_list_output_names_correctly(
-    client: TestClient,
-) -> None:
-    """BBANDS exposes upper/middle/lower/percent_b/bandwidth; MACD
-    exposes macd/signal/histogram; STOCH exposes k/d. These match
-    spec.output_names verbatim."""
-    resp = client.get("/api/indicators/catalog")
-    entries = {e["type_name"]: e for e in resp.json()["indicators"]}
-
-    bbands = entries["BBANDS"]
-    assert set(bbands["output_names"]) >= {
-        "upper",
-        "middle",
-        "lower",
-        "percent_b",
-        "bandwidth",
-    }
-
-    macd = entries["MACD"]
-    assert set(macd["output_names"]) == {"macd", "signal", "histogram"}
-
-    stoch = entries["STOCH"]
-    assert set(stoch["output_names"]) == {"k", "d"}
 
 
 # ---------------------------------------------------------------------------

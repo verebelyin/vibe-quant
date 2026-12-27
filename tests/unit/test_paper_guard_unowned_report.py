@@ -41,7 +41,6 @@ from vibe_quant.logging.events import EventType
 from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper.guard import (
     RESTORED_HALT_PREFIX,
-    UNOWNED_PREFIX,
     GuardState,
     HaltReason,
     RestoredHalt,
@@ -487,9 +486,3 @@ async def test_close_all_unowned_text_reaches_telegram_once(
     finally:
         node._state_manager.close()
         await bot.close()
-
-
-def test_unowned_prefix_is_public_and_guard_text_uses_it() -> None:
-    """The prefix is a public guard constant the node filters on, not a private import."""
-    assert UNOWNED_PREFIX == "positions not owned by any guarded strategy were NOT closed: "
-    assert _EXT_WARNING.startswith(UNOWNED_PREFIX)

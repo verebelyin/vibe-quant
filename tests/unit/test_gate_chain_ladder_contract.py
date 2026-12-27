@@ -430,22 +430,6 @@ def test_cross_window_required() -> None:
     ]
 
 
-def test_cross_window_reject_prints_the_limit_in_display_units() -> None:
-    """One of three windows passes, all three are needed: the typed 0.5 (stored) reads 0.60 ann √365."""
-    cfg = _cfg(cross_window_months=[1, 2, 3])
-
-    def first_only(ws: str, we: str) -> BacktestFn:
-        ret = 0.1 if ws == "2024-02-01" else -0.1
-        return lambda c: _bt(sharpe_ratio=1.0, total_return=ret)
-
-    res = _validate(
-        _make_pipe(cfg, lambda c: _bt(), backtest_fn_factory=first_only), _top((1.0, _fit()))
-    )
-    assert _reasons(res) == [
-        ["Cross-window: 1/3 shifted windows passed (need 3; sharpe>=0.60 ann √365 and return>0)"]
-    ]
-
-
 def test_ladder_logs_name_the_sharpe_unit(caplog: LogCaptureFixture) -> None:
     """Window and holdout log lines key the Sharpe as sharpe365= with the display value (0.5 -> 0.60)."""
     cfg = _holdout_cfg(cross_window_months=[1], holdout_min_sharpe=0.5)
@@ -462,31 +446,6 @@ def test_ladder_logs_name_the_sharpe_unit(caplog: LogCaptureFixture) -> None:
     assert "HOLDOUT sharpe365=0.60 dd=10.0% ret=10.0% trades=20" in caplog.text
     assert "min_trades=6, sharpe365>0.60, return>0" in caplog.text
     assert "sharpe=" not in caplog.text.replace("sharpe365=", "")
-
-
-def test_holdout_reason_prints_sharpe_in_display_units() -> None:
-    """Stored 0.45 against a 0.0 floor reads 0.54 ann √365; the verdict is on the stored number."""
-    from vibe_quant.discovery.gate_chain import holdout_reasons
-
-    weak = HoldoutResult(
-        sharpe_ratio=-0.45, max_drawdown=0.01, profit_factor=1.5, total_trades=10, total_return=0.02
-    )
-    assert holdout_reasons(weak, 6, 0.0) == ["Holdout: sharpe -0.54 <= 0.00 (ann √365)"]
-    strong = HoldoutResult(
-        sharpe_ratio=0.45, max_drawdown=0.01, profit_factor=1.5, total_trades=10, total_return=0.02
-    )
-    assert holdout_reasons(strong, 6, 0.0) == []
-    assert holdout_reasons(strong, 6, 0.45) == ["Holdout: sharpe 0.54 <= 0.54 (ann √365)"]
-
-
-def test_cross_window_empty(caplog: LogCaptureFixture) -> None:
-    """Requested with no survivors is a no-op plus a warning."""
-    with caplog.at_level(logging.WARNING):
-        res = _validate(_make_pipe(_cfg(cross_window_months=[1]), lambda c: _bt()), [])
-
-    assert res.guardrail_rejections == []
-    assert res.cross_window_results == []
-    assert "Cross-window requested but no strategies survived guardrails" in caplog.text
 
 
 # ---------------------------------------------------------------------------

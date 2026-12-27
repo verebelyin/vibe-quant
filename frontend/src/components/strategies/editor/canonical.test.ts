@@ -93,14 +93,6 @@ describe("parseDslConfig on canonical StrategyDSL", () => {
 
 describe("toCanonicalDsl keeps what the editor cannot show", () => {
   it.each(TEMPLATES.map((t) => [t.name, t.dsl_config] as const))(
-    "%s: unedited config round-trips to the stored dict",
-    (_name, raw) => {
-      const cfg = parseDslConfig(raw);
-      expect(toCanonicalDsl(cfg, raw, cfg)).toEqual(raw);
-    },
-  );
-
-  it.each(TEMPLATES.map((t) => [t.name, t.dsl_config] as const))(
     "%s: rebuilding every editable field from the editor model is lossless",
     (_name, raw) => {
       const cfg = parseDslConfig(raw);
@@ -552,17 +544,6 @@ describe("YAML tab round trip (a keystroke must not change the stored strategy)"
       expect(toCanonicalDsl(back, raw, cfg)).toEqual(raw);
     },
   );
-
-  it("keeps an indicator's timeframe override and name through YAML", () => {
-    const raw = byName("mtf_trend_scalp");
-    const back = typeIntoYaml(parseDslConfig(raw));
-    const trend = back.indicators.find((i) => i.name === "ema_trend_4h");
-    expect(trend?.timeframe_override).toBe("4h");
-    expect(
-      asDict(asDict(toCanonicalDsl(back, raw, parseDslConfig(raw)).indicators).ema_trend_4h)
-        .timeframe,
-    ).toBe("4h");
-  });
 
   it("a UI-format YAML indicator without a name still gets a derived canonical name", () => {
     const { config } = parseYamlToDsl("indicators:\n  - type: RSI\n    params: {period: 14}\n");

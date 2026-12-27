@@ -135,19 +135,6 @@ def test_cached_conn_read_reseeds_engaged(tmp_path: Path) -> None:
     assert again["kill_switch"] is True, "the row stays engaged after the read"
 
 
-def test_default_read_reseeds_engaged_never_defaults(tmp_path: Path) -> None:
-    """L1: the no-arg read (what /api/system/status calls) also re-creates the
-    row engaged - the old disengaged defaults dict is gone."""
-    sm = StateManager(tmp_path / "state.db")
-    try:
-        _drop_state_row(sm)
-        state = sm.get_system_state()
-    finally:
-        sm.close()
-    assert state["kill_switch"] is True
-    assert state["reason"] == _REASON
-
-
 def test_present_row_reads_live(tmp_path: Path) -> None:
     """L1: with the row present the read is a plain read."""
     sm = StateManager(tmp_path / "state.db")

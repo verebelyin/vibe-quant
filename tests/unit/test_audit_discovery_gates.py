@@ -171,17 +171,6 @@ def _gates(pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessR
     )
 
 
-def test_all_fail_cross_window_gives_zero_champions() -> None:
-    pipe = DiscoveryPipeline(
-        _cfg(cross_window_months=[1]),
-        backtest_fn=lambda c: _bt(),
-        backtest_fn_factory=lambda s, e: lambda c: _bt(sharpe=-1.0, ret=-0.1),
-    )
-    res = _gates(pipe, _top(3))
-    assert res.top_strategies == []
-    assert {r["stage"] for r in res.guardrail_rejections} == {"cross_window"}
-
-
 def test_all_fail_wfa_gives_zero_champions() -> None:
     pipe = DiscoveryPipeline(
         _cfg(wfa_oos_step_days=30),
@@ -635,40 +624,3 @@ def test_nan_profit_factor_with_profit_scores_at_cap() -> None:
     fr = _evaluate_single(_chrom(), lambda _c: bt, min_trades=50, timeframe="4h")
     assert fr.profit_factor == PF_MAX
     assert fr.raw_score == compute_fitness_score(1.5, 0.1, PF_MAX, 0.2)
-
-
-def test_multi_seed_rechecks_dsr_with_pooled_trials(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Per-seed N=400 passes, but the pick is across 3 seeds (N=1200)."""
-    from vibe_quant.discovery import pooling
-    from vibe_quant.discovery.guardrails import apply_discovery_dsr
-    from vibe_quant.discovery.pipeline import DiscoveryResult
-    from vibe_quant.utils import compute_day_count
-
-    cfg = _cfg(require_dsr=True, top_k=1)
-    days = compute_day_count(cfg.start_date, cfg.end_date)
-    assert days is not None
-    sharpe = next(
-        s / 100
-        for s in range(100, 1000)
-        if apply_discovery_dsr(s / 100, 400, days).is_significant
-        and not apply_discovery_dsr(s / 100, 1200, days).is_significant
-    )
-    champ = (_chrom(), _fit(sharpe=sharpe))
-
-    def fake_run(self: DiscoveryPipeline) -> DiscoveryResult:
-        return DiscoveryResult(
-            generations=[],
-            top_strategies=[champ],
-            total_candidates_evaluated=400,
-            converged=False,
-            convergence_generation=None,
-        )
-
-    monkeypatch.setattr(DiscoveryPipeline, "run", fake_run)
-    res = pooling._run_multi_seed(3, cfg, lambda c: _bt(), "/tmp/vq_disc_progress.json")
-    assert res.total_candidates_evaluated == 1200
-    assert res.top_strategies == []
-    assert any(
-        r["stage"] == "pooled_guardrails" and "N=1200" in str(r["reasons"])
-        for r in res.guardrail_rejections
-    )

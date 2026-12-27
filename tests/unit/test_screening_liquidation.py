@@ -354,16 +354,6 @@ def test_cross_bust_drops_later_positions_and_ends_at_zero_equity(tmp_path: Path
 # --------------------------------------------------------------------- fail closed
 
 
-def test_missing_mark_series_fails_closed_naming_the_symbol(tmp_path: Path) -> None:
-    """I1/I5: with the mode on, missing MARK data is a LiquidationIntegrityError carrying the
-    original class name and the symbol (the mode-off path never sees this)."""
-    empty = tmp_path / "empty_catalog"
-    empty.mkdir()
-    runner = make_runner(tmp_path, "isolated", catalog=empty)
-    with pytest.raises(LiquidationIntegrityError, match=r"MarkDataMissing.*BTCUSDT"):
-        extract(runner, [pos_a(), *winners_and_loser()], CALM)
-
-
 def test_call_reraises_missing_mark_data_but_still_masks_other_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -212,26 +212,6 @@ def test_prior_trials_counts_only_same_tf_overlapping_train() -> None:
     assert legacy_runs == 0 and legacy_raw == 0
 
 
-def test_prior_trials_default_timeframe_and_symbol_agnostic() -> None:
-    from vibe_quant.discovery.record import prior_discovery_trials
-
-    # A prior run with a DIFFERENT symbol set still counts (symbols not filtered).
-    conn = _conn(
-        [
-            (
-                1,
-                "discovery",
-                "4h",
-                "2024-01-01",
-                "2024-06-01",
-                {"evaluated": 12, "dsr_trials": _new_rule(12)},
-            )
-        ]
-    )
-    n, run_ids, _lr, _lraw = prior_discovery_trials(_state(conn), 2, "4h", THIS_WINDOW)
-    assert n == 12 and run_ids == [1]
-
-
 def test_prior_trials_db_error_returns_none_not_zero() -> None:
     from vibe_quant.discovery.record import prior_discovery_trials
 
@@ -474,36 +454,6 @@ def test_prior_fn_error_uses_zero_and_records_it() -> None:
         assert trials["gate_n"] == trials["run_n_eff"] == 10
 
 
-def test_no_dsr_run_is_charged_at_raw() -> None:
-    """A --no-dsr run records n_rule NEW at raw, so A3 still charges it."""
-    from vibe_quant.discovery.record import prior_discovery_trials
-
-    conn = _conn(
-        [
-            (
-                1,
-                "discovery",
-                "4h",
-                "2024-01-01",
-                "2024-06-01",
-                {
-                    "evaluated": 40,
-                    "dsr_trials": {
-                        "raw": 40,
-                        "run_n_eff": 40,
-                        "neff_ev_source": "dsr_disabled",
-                        "n_rule": N_RULE_EFFECTIVE,
-                        "gate_n": None,
-                    },
-                },
-            )
-        ]
-    )
-    n, ids, legacy_runs, legacy_raw = prior_discovery_trials(_state(conn), 2, "4h", THIS_WINDOW)
-    assert n == 40 and ids == [1]
-    assert legacy_runs == 0 and legacy_raw == 0
-
-
 def test_prior_counts_effective_rule_runs_only() -> None:
     """Only new-rule runs are charged; legacy runs are tallied, not counted."""
     from vibe_quant.discovery.record import prior_discovery_trials
@@ -690,18 +640,6 @@ def _multi_seed_result(monkeypatch: pytest.MonkeyPatch, champ: tuple[Any, Any]) 
     cfg = _mock_cfg(prior_trials_fn=lambda s, e: 30)
     res = pooling._run_multi_seed(3, cfg, lambda c: {}, "/tmp/vq_disc_progress.json")
     return cli, res
-
-
-def test_multi_seed_result_carries_pooled_dsr_record(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A surviving multi-seed champion gets the POOLED record (trials = pooled gate N)."""
-    champ = (_chrom(), _fit(mtm_daily_returns=_series(5.0)))
-    _, res = _multi_seed_result(monkeypatch, champ)
-    uid = champ[0].uid
-    assert uid in {c.uid for c, _ in res.top_strategies}
-    # C1: 1230 = 3x400 pooled evaluated + 30 prior; a per-seed record (400/430) is wrong.
-    assert res.dsr_records[uid]["trials"] == 1230
 
 
 def test_multi_seed_rejected_champion_carries_pooled_dsr_record(

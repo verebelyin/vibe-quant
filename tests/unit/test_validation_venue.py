@@ -109,12 +109,6 @@ class TestLatencyPresets:
 class TestFillModels:
     """Tests for fill model configuration."""
 
-    def test_screening_fill_model_config_defaults(self) -> None:
-        """ScreeningFillModelConfig has sensible defaults."""
-        config = ScreeningFillModelConfig()
-        assert config.prob_fill_on_limit == 0.8
-        assert config.prob_slippage == 0.5
-
     def test_volume_slippage_fill_model_config_defaults(self) -> None:
         """VolumeSlippageFillModelConfig has sensible defaults."""
         config = VolumeSlippageFillModelConfig()

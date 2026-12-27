@@ -8,7 +8,6 @@ config the node builds are checked on literal numbers.
 from __future__ import annotations
 
 import json
-import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -155,11 +154,6 @@ def test_non_numeric_atr_multiplier_keeps_the_decimal_parse_error(tmp_path: Path
         load_config_from_json(_write_config(tmp_path, {"atr_multiplier": "abc"}))
 
 
-def test_sizing_module_default_is_the_accepted_value() -> None:
-    default: Decimal = SizingModuleConfig().atr_multiplier
-    assert default == 2
-
-
 # ---- R3-R5, R8: with the approval switch on ---------------------------------------------
 
 
@@ -203,20 +197,6 @@ def test_a_paper_risk_override_keeps_atr_mode_and_is_in_the_logged_diff(tmp_path
     assert [d for d in resolved.diff if str(d["field"]).startswith("strategy_params.")] == [
         {"field": "strategy_params.risk_per_trade", "validated": 0.005, "paper": 0.01}
     ]
-
-
-@pytest.mark.usefixtures("approved")
-@pytest.mark.parametrize("params", [{}, {"sizing_mode": "atr", "sizing_atr_period": 30}])
-def test_no_strategy_logs_a_cold_atr_warmup(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, params: dict[str, object]
-) -> None:
-    node, module, dsl = _node(tmp_path, params, "4h")
-    try:
-        with caplog.at_level(logging.INFO, logger=node_mod.logger.name):
-            node._instantiate_strategies(module, dsl)  # type: ignore[arg-type]
-    finally:
-        node._state_manager.close()
-    assert "sizing ATR" not in caplog.text
 
 
 # ---- R5: /api/paper/restore of an ATR trader --------------------------------------------

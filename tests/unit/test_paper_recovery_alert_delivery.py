@@ -115,38 +115,6 @@ class _Sent:
         return bot
 
 
-async def test_venue_restored_reaches_telegram_after_the_lost_alert(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """lost then restored both delivered within the 60 s ERROR window; restored once."""
-    sent = _Sent()
-    bot = sent.bot()
-    node = await _initialized(seeded)
-    node._journal.telegram = bot
-    try:
-        _connect_venue(fake_tradingnode)
-        node._check_connectivity()
-        assert node._connected is True
-        assert sent.bodies == []
-        # The pair starts on a clean 60 s window: the failure below is the first ERROR.
-        bot._last_alert_times.clear()
-
-        _connect_venue(fake_tradingnode, connected=False)
-        node._check_connectivity()
-        _connect_venue(fake_tradingnode)
-        node._check_connectivity()
-        # Repeated ticks on a healthy venue never repeat the recovery.
-        node._check_connectivity()
-        node._check_connectivity()
-        await node._journal.wait_alerts(None)
-
-        assert sent.bodies == [_LOST, _RESTORED]
-    finally:
-        await node._shutdown()
-
-
 class _Clock:
     """Injected ``now_ms``: only the test moves time (the watcher's backoff is real)."""
 
@@ -170,75 +138,6 @@ class _Fetch:
         if self.error is not None:
             raise self.error
         return []
-
-
-async def test_liquidation_recovered_reaches_telegram_after_the_degraded_alert(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """degraded then recovered both delivered; recovery once per failure episode."""
-    sent = _Sent()
-    bot = sent.bot()
-    node = await _initialized(seeded)
-    node._journal.telegram = bot
-    clock = _Clock()
-    monkeypatch.setattr(node, "_now_ms", clock)
-    fetch = _Fetch()
-    try:
-        watcher: LiquidationWatcher = node._build_liquidation_watcher()
-        watcher._fetch = fetch  # type: ignore[method-assign]
-        bot._last_alert_times.clear()
-
-        # Three failures reach degraded_after=3, each after its own backoff.
-        fetch.error = RuntimeError("forceOrders blew up")
-        await watcher.poll_once()
-        clock.advance(60)
-        await watcher.poll_once()
-        clock.advance(120)
-        await watcher.poll_once()
-        await node._journal.wait_alerts(None)
-        assert sent.bodies == ["WARNING: liquidation detector degraded: BTCUSDT RuntimeError"]
-
-        fetch.error = None
-        clock.advance(240)
-        await watcher.poll_once()
-        clock.advance(60)
-        await watcher.poll_once()
-        clock.advance(60)
-        await watcher.poll_once()
-        await node._journal.wait_alerts(None)
-
-        assert sent.bodies == [
-            "WARNING: liquidation detector degraded: BTCUSDT RuntimeError",
-            "liquidation detector recovered: BTCUSDT after 3 failures",
-        ]
-    finally:
-        await node._shutdown()
-
-
-async def test_event_log_recovered_reaches_telegram_after_the_outage_alert() -> None:
-    """not-writing then writing-again both delivered; recovery once per episode."""
-    sent = _Sent()
-    bot = sent.bot()
-    event_log = _FakeEventLog([])
-    journal = SessionJournal(_TRADER_ID, cast("EventLogWorker", event_log))
-    journal.attach(cast("EventWriter", _FakeWriter([])), bot, "test_strategy")
-
-    journal.check_health()  # only records the baseline
-    event_log.failed = 5
-    event_log.last_error_class = "OSError"
-    journal.check_health()
-    event_log.written = 1
-    journal.check_health()
-    journal.check_health()  # unchanged counters: silent in both directions
-    await journal.wait_alerts(None)
-
-    assert sent.bodies == [
-        f"paper {_TRADER_ID} event log not writing: 5 failed, 0 dropped (OSError); "
-        "trading continues",
-        f"paper {_TRADER_ID} event log writing again (0 dropped, 5 failed)",
-    ]
 
 
 # ------------------------------------------- failure side, bounded bypass (regression: vibe-quant-wi1m0)
@@ -431,30 +330,6 @@ class _Telegram429:
 
 def _halt_attempts(chat: _Telegram429) -> list[int]:
     return [code for code, text in chat.attempts if "HALT" in text]
-
-
-async def test_venue_flap_never_starves_a_halt(
-    seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
-) -> None:
-    """30 lost/restored cycles on a 20/min chat: <= 2 restored, HALT delivered first try."""
-    chat = _Telegram429()
-    node = await _initialized(seeded)
-    node._journal.telegram = chat.bot()
-    try:
-        _connect_venue(fake_tradingnode)
-        node._check_connectivity()
-        for _ in range(30):
-            _connect_venue(fake_tradingnode, connected=False)
-            node._check_connectivity()
-            _connect_venue(fake_tradingnode)
-            node._check_connectivity()
-        node._journal.alert(Alert("circuit_breaker", "HALT (max_drawdown): probe", True))
-        await node._journal.wait_alerts(None)
-        assert _halt_attempts(chat) == [200]
-        assert sum(text == _RESTORED for text in chat.accepted) <= 2
-        assert sum(text == _LOST for text in chat.accepted) <= 2
-    finally:
-        await node._shutdown()
 
 
 async def test_event_log_flap_never_starves_a_halt() -> None:

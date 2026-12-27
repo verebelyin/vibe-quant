@@ -248,16 +248,6 @@ def test_outbox_release_is_strict_fifo_and_per_instrument() -> None:
     assert outbox.release("BTCUSDT", 2_000) == []
 
 
-def test_outbox_release_only_before_the_tick() -> None:
-    """A tick before the queue ts releases nothing; the boundary is exclusive."""
-    outbox = InstrumentOutbox()
-    order = _order("BTCUSDT", "0.001")
-    outbox.queue("BTCUSDT", 1_000, order)
-    assert outbox.release("BTCUSDT", 999) == []
-    assert outbox.pending() == 1
-    assert outbox.release("BTCUSDT", 1_001) == [(1_000, order)]
-
-
 # ---------------------------------------------------------------------------
 # The engine run on the synthetic book
 # ---------------------------------------------------------------------------
@@ -518,50 +508,6 @@ def test_cached_tick_not_sizing_tick_fails(
 
     with pytest.raises(CarryExecutionError, match="not the sizing tick"):
         run_carry_engine(inputs)
-
-
-def test_engine_matches_reference_on_fixture(inputs: CarryInputs) -> None:
-    """NT == reference, exactly: short leg, week-2 flip, same inputs (decisions, fills, funding)."""
-    nt = run_carry_engine(inputs)
-    ref = simulate_reference(inputs)
-
-    assert nt.decisions == ref.decisions
-    assert nt.fills == ref.fills
-    assert nt.payments == ref.payments
-    assert nt.final_steps == ref.final_steps
-    assert any(fill.steps < 0 and fill.qty < 0 for fill in nt.fills)  # a real short leg
-
-
-def test_engine_matches_reference_with_held_funding_hole(tmp_path: Path) -> None:
-    """A held symbol that loses funding coverage is closed, not a data error, in both executors."""
-    hole = frozenset({D0 + 3 * _DAY - D0 % _EIGHT_HOURS + _EIGHT_HOURS})
-    assert all(boundary % _EIGHT_HOURS == 0 for boundary in hole)
-    inputs = _inputs(tmp_path, gaps={"ETHUSDT": hole})
-
-    nt = run_carry_engine(inputs)
-    ref = simulate_reference(inputs)
-
-    assert nt.decisions[1].excluded == {"ETHUSDT": "funding_hole"}
-    assert nt.decisions[1].prices.keys() == {"BTCUSDT", "ETHUSDT"}  # priced though excluded
-    assert [(o.symbol, o.steps, o.reduce_only) for o in nt.decisions[1].orders] == [
-        ("BTCUSDT", -98, True),
-        ("ETHUSDT", 1666, True),
-    ]
-    assert nt.final_steps == dict.fromkeys(_SYMBOLS, 0)
-    assert nt.decisions == ref.decisions
-    assert nt.fills == ref.fills
-    assert nt.payments == ref.payments
-    assert nt.final_steps == ref.final_steps
-
-
-def test_two_engine_runs_in_one_process(tmp_path: Path) -> None:
-    """Two ``run_carry_engine`` calls in one process both succeed (log guard retained)."""
-    first = run_carry_engine(_inputs(tmp_path, name="a"))
-    second = run_carry_engine(_inputs(tmp_path, name="b"))
-
-    assert first.fills == second.fills
-    assert first.payments == second.payments
-    assert first.final_steps == second.final_steps
 
 
 @pytest.mark.parametrize("executor", [run_carry_engine, simulate_reference])

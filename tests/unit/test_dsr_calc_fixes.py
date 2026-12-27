@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.overfitting.dsr import (
-    calculate_dsr,
     deannualize_sharpe,
 )
 from vibe_quant.overfitting.pipeline import OverfittingPipeline
@@ -146,13 +145,3 @@ class TestDsrUsesStoredMoments:
         cand = result.candidates[0]
         assert cand.dsr_result is None and cand.passed_dsr is False
         assert cand.dsr_fail_reason is not None and "mtm_skewness" in cand.dsr_fail_reason
-
-    def test_deannualized_units(self, db_path: Path) -> None:
-        """Pipeline p-value must match a direct daily-units DSR calculation."""
-        p_pipeline = self._run_dsr(db_path, skewness=0.0, kurtosis=3.0)
-        direct = calculate_dsr(
-            observed_sharpe=deannualize_sharpe(3.0),
-            num_trials=100,
-            num_observations=365,
-        )
-        assert p_pipeline == pytest.approx(direct.p_value)

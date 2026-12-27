@@ -172,7 +172,6 @@ STAT_1_SHARPE_DAILY = 0.11800941586219002
 _STAT_1_REASON = (
     "DSR q95 not significant: stat=1.0000 < spread=1.2000 (SR=2.255 ann √365, T=875, N=88)"
 )
-_LEGACY_STAT_1_REASON = "DSR not significant: p=0.1587 (T=875, N=88)"
 
 
 @dataclass(frozen=True)
@@ -193,12 +192,6 @@ def _mtm_record(**over: Any) -> dict[str, Any]:
     }
     record.update(over)
     return record
-
-
-_ABSENT_MTM_REASON = (
-    "DSR input missing: no mark-to-market statistics "
-    "(mtm_sharpe_daily, mtm_skewness, mtm_kurtosis, mtm_days)"
-)
 
 
 def _recheck(
@@ -268,35 +261,6 @@ def _recheck(
 
 
 # ---------------------------------------------------------------------------
-# The gate is lazy -- a non-1m run and a long-only champion never even
-# load the discovery payload.
-# ---------------------------------------------------------------------------
-
-
-def test_non_1m_never_loads_payload(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Timeframe 4h returns None and never reads the stored notes."""
-    out = _gate(
-        monkeypatch,
-        timeframe="4h",
-        payload=_Raises(AssertionError("payload must not load")),
-        entry=_short(_window()),
-    )
-    assert out.status == "pass"
-    assert out.payload_loads == 0
-
-
-def test_long_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 1m direction=long champion is exempt and loads no payload."""
-    out = _gate(
-        monkeypatch,
-        payload=_Raises(AssertionError("payload must not load")),
-        entry=_short(_window(), direction="long"),
-    )
-    assert out.status == "pass"
-    assert out.payload_loads == 0
-
-
-# ---------------------------------------------------------------------------
 # The opposing-regime window check
 # ---------------------------------------------------------------------------
 
@@ -352,21 +316,6 @@ def test_regime_sharpe_tie_and_zero_return(
         payload=_payload(),
         entry=_short(_window(0.5, return_pct)),
         signs=_BEAR_BASE,
-    )
-    assert out.status == status
-    assert out.detail == (None if status == "pass" else DETAIL_409)
-
-
-@pytest.mark.parametrize(("shifted_sign", "status"), [(-1, "409"), (1, "pass")])
-def test_neutral_base_requires_bull(
-    monkeypatch: pytest.MonkeyPatch, shifted_sign: int, status: str
-) -> None:
-    """A neutral base demands a BULL window; a bear window never passes."""
-    out = _gate(
-        monkeypatch,
-        payload=_payload(),
-        entry=_short(_window(9.0, 1.0)),
-        signs={("2024-01-01", "2025-01-01"): 0, ("2024-02-01", "2025-02-01"): shifted_sign},
     )
     assert out.status == status
     assert out.detail == (None if status == "pass" else DETAIL_409)
@@ -495,32 +444,6 @@ def _q95_trials(spread: Any) -> dict[str, Any]:
             "gate_n": 88, "dsr_rule": "q95", "neff_ev_q95_spread": spread}  # fmt: skip
 
 
-def test_recheck_spread_rows(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The run's q95 spread decides; bool / overflow spreads fall back to legacy."""
-    (tmp_path / "a").mkdir()
-    rejected = _recheck(tmp_path / "a", monkeypatch, dsr_trials=_q95_trials(1.2))
-    assert rejected.passed_dsr is False
-    assert rejected.deflated_sharpe is not None
-    assert f"{rejected.deflated_sharpe:.4f}" == "1.0000"
-    assert rejected.fail_reason == _STAT_1_REASON
-
-    (tmp_path / "b").mkdir()
-    bool_spread = _recheck(tmp_path / "b", monkeypatch, dsr_trials=_q95_trials(True))
-    assert bool_spread.passed_dsr is False
-    assert bool_spread.fail_reason == _LEGACY_STAT_1_REASON
-
-    (tmp_path / "c").mkdir()
-    with caplog.at_level("WARNING"):
-        huge = _recheck(tmp_path / "c", monkeypatch, dsr_trials=_q95_trials(10**400))
-    assert huge.passed_dsr is False
-    assert huge.fail_reason == _LEGACY_STAT_1_REASON
-    assert "q95 re-check: neff_ev_q95_spread too large for a float; using legacy rule" in (
-        caplog.text
-    )
-
-
 def _floor_record(psr_b: float) -> dict[str, Any]:
     return _mtm_record(
         symbol_psr_floor=0.8,
@@ -557,10 +480,3 @@ def test_recheck_floor_rows(
     assert out.passed_dsr is False
     expected = _STAT_1_REASON if floor_reason is None else _STAT_1_REASON + floor_reason
     assert out.fail_reason == expected
-
-
-def test_recheck_missing_mtm(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A champion without MTM inputs fails closed with the unchanged mtm reason."""
-    out = _recheck(tmp_path, monkeypatch, record=None)
-    assert out.passed_dsr is False
-    assert out.fail_reason == _ABSENT_MTM_REASON

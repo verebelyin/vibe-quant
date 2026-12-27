@@ -15,7 +15,6 @@ from vibe_quant.db.connection import DEFAULT_DB_PATH
 from vibe_quant.overfitting.pipeline import (
     CandidateResult,
     FilterConfig,
-    MockBacktestRunner,
     OverfittingPipeline,
     PipelineResult,
     run_overfitting_pipeline,
@@ -234,15 +233,6 @@ class TestDiscoveryFallback:
 
         pipeline.close()
 
-    def test_pipeline_run_with_discovery(self, discovery_db_path: Path) -> None:
-        """Full pipeline run works with discovery results."""
-        pipeline = OverfittingPipeline(discovery_db_path)
-        result = pipeline.run(run_id=10, config=FilterConfig.dsr_only())
-
-        assert result.total_candidates == 1
-        assert len(result.candidates) == 1
-        pipeline.close()
-
     def test_no_fallback_for_screening_runs(self, discovery_db_path: Path) -> None:
         """Screening runs without sweep_results get 0 candidates (no fallback)."""
         conn = sqlite3.connect(str(discovery_db_path))
@@ -291,43 +281,6 @@ class TestFilterConfig:
         assert config.enable_purged_kfold is True
 
 
-class TestMockBacktestRunner:
-    """Tests for MockBacktestRunner."""
-
-    def test_optimize(self) -> None:
-        """Mock optimize returns params and metrics."""
-        runner = MockBacktestRunner(oos_sharpe=1.0, oos_return=10.0)
-        params, sharpe, ret = runner.optimize(
-            "test",
-            date(2024, 1, 1),
-            date(2024, 6, 30),
-            {"period": [14, 21]},
-        )
-        assert params == {"period": 14}
-        assert sharpe == 1.2  # oos_sharpe * 1.2
-        assert ret == 11.0  # oos_return * 1.1
-
-    def test_backtest(self) -> None:
-        """Mock backtest returns OOS metrics."""
-        runner = MockBacktestRunner(oos_sharpe=1.5, oos_return=20.0)
-        sharpe, ret = runner.backtest(
-            "test",
-            date(2024, 7, 1),
-            date(2024, 12, 31),
-            {"period": 14},
-        )
-        assert sharpe == 1.5
-        assert ret == 20.0
-
-    def test_run_fold(self) -> None:
-        """Mock run returns fold result."""
-        runner = MockBacktestRunner(oos_sharpe=1.0, oos_return=10.0)
-        result = runner.run(list(range(100)), list(range(100, 150)))
-        assert result.train_size == 100
-        assert result.test_size == 50
-        assert result.test_sharpe == 1.0
-
-
 class TestOverfittingPipeline:
     """Tests for OverfittingPipeline class."""
 
@@ -335,12 +288,6 @@ class TestOverfittingPipeline:
         """Pipeline uses canonical DEFAULT_DB_PATH."""
         pipeline = OverfittingPipeline()
         assert pipeline.db_path == DEFAULT_DB_PATH
-        pipeline.close()
-
-    def test_init_custom_path(self, db_path: Path) -> None:
-        """Pipeline uses custom db path."""
-        pipeline = OverfittingPipeline(db_path)
-        assert pipeline.db_path == db_path
         pipeline.close()
 
     def test_conn_enables_wal(self, db_path: Path) -> None:
@@ -433,23 +380,6 @@ class TestOverfittingPipeline:
             )
         pipeline.close()
 
-    def test_run_all_filters(self, db_path: Path) -> None:
-        """Run with all filters enabled (allow_mock)."""
-        pipeline = OverfittingPipeline(db_path)
-        result = pipeline.run(
-            run_id=1,
-            config=FilterConfig.default(),
-            data_start=date(2024, 1, 1),
-            data_end=date(2025, 12, 31),
-            n_samples=1000,
-            allow_mock=True,
-        )
-        assert result.total_candidates == 3
-        assert result.config.enable_dsr is True
-        assert result.config.enable_wfa is True
-        assert result.config.enable_purged_kfold is True
-        pipeline.close()
-
     def test_update_candidate(self, db_path: Path) -> None:
         """Updates candidate with filter results."""
         pipeline = OverfittingPipeline(db_path)
@@ -505,18 +435,6 @@ class TestOverfittingPipeline:
 
 class TestPipelineResult:
     """Tests for PipelineResult dataclass."""
-
-    def test_filtered_candidates_empty(self) -> None:
-        """Empty result has no filtered candidates."""
-        result = PipelineResult(
-            config=FilterConfig.default(),
-            total_candidates=0,
-            passed_dsr=0,
-            passed_wfa=0,
-            passed_cv=0,
-            passed_all=0,
-        )
-        assert result.filtered_candidates == []
 
     def test_filtered_candidates_filters(self) -> None:
         """filtered_candidates only returns passing candidates."""

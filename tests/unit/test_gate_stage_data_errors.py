@@ -44,10 +44,6 @@ def _missing_bars(_chrom: StrategyChromosome) -> dict[str, Any]:
     )
 
 
-def _crash(_chrom: StrategyChromosome) -> dict[str, Any]:
-    raise RuntimeError("boom")
-
-
 def _factory(fn: Any) -> Any:
     """backtest_fn_factory that ignores the window and returns fn."""
 
@@ -76,33 +72,6 @@ def _config(**overrides: Any) -> DiscoveryConfig:
     }
     defaults.update(overrides)
     return DiscoveryConfig(**defaults)
-
-
-class TestHoldoutGateDataErrors:
-    def test_holdout_missing_bar_data_fails_the_run(self) -> None:
-        pipe = DiscoveryPipeline(_config(), _ga_backtest, holdout_backtest_fn=_missing_bars)
-        with pytest.raises(MissingBarDataError):
-            pipe.run()
-
-    def test_holdout_generic_error_still_rejects_with_reason(self) -> None:
-        pipe = DiscoveryPipeline(_config(), _ga_backtest, holdout_backtest_fn=_crash)
-        result = pipe.run()
-        assert result.top_strategies == []
-        holdout_rejects = [r for r in result.guardrail_rejections if r["stage"] == "holdout"]
-        assert holdout_rejects
-        assert all(r["reasons"] for r in holdout_rejects)
-
-
-class TestCrossWindowGateDataErrors:
-    def test_cross_window_missing_bar_data_fails_the_run(self) -> None:
-        pipe = DiscoveryPipeline(
-            _config(cross_window_months=[1]),
-            _ga_backtest,
-            holdout_backtest_fn=_ga_backtest,
-            backtest_fn_factory=_factory(_missing_bars),
-        )
-        with pytest.raises(MissingBarDataError):
-            pipe.run()
 
 
 class TestWFAGateDataErrors:

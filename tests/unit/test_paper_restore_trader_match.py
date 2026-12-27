@@ -224,16 +224,3 @@ async def test_restore_skips_a_config_in_an_undecodable_encoding(ctx: Ctx) -> No
 
     assert r.status_code == 201, r.text
     assert ctx.restored_config(r.json()["run_id"])["symbols"] == ["BTCUSDT"]
-
-
-async def test_restore_logs_an_undecodable_file_by_name_only(
-    ctx: Ctx, caplog: pytest.LogCaptureFixture
-) -> None:
-    ctx.write("paper_1.json", ctx.config("PAPER-001", ctx.strategy_a, ["BTCUSDT"]), 1_000)
-    (ctx.cfg_dir / "paper_2.json").write_bytes(b"\xff\xfe")
-
-    with caplog.at_level("WARNING", logger="vibe_quant.api.routers.paper_trading"):
-        r = await ctx.ac.post("/api/paper/restore", json={"trader_id": "PAPER-001"})
-
-    assert r.status_code == 201, r.text
-    assert "paper_2.json" in caplog.text

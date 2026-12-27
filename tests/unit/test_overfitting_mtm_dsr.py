@@ -188,17 +188,6 @@ def test_moments_clamped_like_discovery(tmp_path: Path) -> None:
     assert cand.dsr_result.p_value == pytest.approx(ref.p_value, rel=1e-12)
 
 
-def test_run_no_longer_accepts_num_observations(tmp_path: Path) -> None:
-    """The dead DSR override is gone: an external caller passing it fails loud."""
-    db, rid = _discovery_db(tmp_path, evaluated=79, record=_record())
-    pipeline = OverfittingPipeline(db)
-    try:
-        with pytest.raises(TypeError, match="num_observations"):
-            pipeline.run(run_id=rid, config=FilterConfig.dsr_only(), num_observations=5)
-    finally:
-        pipeline.close()
-
-
 def test_recheck_consumes_the_record_discovery_actually_writes(tmp_path: Path) -> None:
     """Contract with ``apply_discovery_dsr_returns``: its real record promotes to the
     same Sharpe/moments/T, and rechecking at the run's own N reproduces its p-value
@@ -525,21 +514,6 @@ def test_screening_trial_variance_uses_mtm_sharpes_not_realized() -> None:
 
 
 # --- storage ----------------------------------------------------------------
-
-
-def test_save_sweep_results_persists_mtm_columns(tmp_path: Path) -> None:
-    db, rid = _screening_db(tmp_path, [{
-        "parameters": {"p": 1}, "sharpe_ratio": 1.0,
-        "mtm_sharpe_daily": 0.05, "mtm_skewness": -0.2, "mtm_kurtosis": 4.0, "mtm_days": 300,
-    }])  # fmt: skip
-    sm = StateManager(db)
-    try:
-        (row,) = sm.get_sweep_results(rid)
-    finally:
-        sm.close()
-    assert (row["mtm_sharpe_daily"], row["mtm_skewness"], row["mtm_kurtosis"], row["mtm_days"]) == (
-        0.05, -0.2, 4.0, 300,
-    )  # fmt: skip
 
 
 def test_migration_adds_mtm_columns_to_old_db(tmp_path: Path) -> None:

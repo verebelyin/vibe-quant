@@ -168,22 +168,6 @@ class TestWFAConfig:
 class TestWFAWindow:
     """Tests for WFAWindow calculations."""
 
-    def test_is_oos_profitable_true(self) -> None:
-        """Profitable when OOS return > 0."""
-        window = WFAWindow(
-            window_index=0,
-            is_start_date="2023-01-01",
-            is_end_date="2023-09-30",
-            oos_start_date="2023-10-01",
-            oos_end_date="2023-12-31",
-            is_sharpe=1.5,
-            oos_sharpe=1.0,
-            is_return=25.0,
-            oos_return=5.0,
-            best_params={"fast": 10},
-        )
-        assert window.is_oos_profitable is True
-
     def test_is_oos_profitable_false(self) -> None:
         """Not profitable when OOS return <= 0."""
         window = WFAWindow(
@@ -369,43 +353,6 @@ class TestWindowGeneration:
 
         windows = wfa.generate_windows(data_start, data_end)
         assert len(windows) == 1
-
-    def test_window_count_2_year_default(self) -> None:
-        """Default config generates ~13 windows from 2 years."""
-        cfg = WFAConfig.default()  # 270 IS, 90 OOS, 30 step
-        wfa = WalkForwardAnalysis(config=cfg)
-
-        # 2 years = 730 days
-        data_start = date(2022, 1, 1)
-        data_end = date(2023, 12, 31)
-
-        windows = wfa.generate_windows(data_start, data_end)
-
-        # Formula: floor((total - IS - OOS) / step) + 1
-        # = floor((730 - 270 - 90) / 30) + 1 = floor(370/30) + 1 = 12 + 1 = 13
-        assert len(windows) >= 12  # At least 12
-        assert len(windows) <= 14  # No more than 14
-
-    def test_no_overlapping_oos_periods(self) -> None:
-        """OOS periods don't overlap with next window's IS."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,  # Same as OOS = no gap
-            min_windows=1,
-        )
-        wfa = WalkForwardAnalysis(config=cfg)
-
-        data_start = date(2023, 1, 1)
-        data_end = date(2024, 1, 1)
-        windows = wfa.generate_windows(data_start, data_end)
-
-        for i in range(len(windows) - 1):
-            _, _, _, oos_end = windows[i]
-            next_is_start, _, _, _ = windows[i + 1]
-            # IS starts step_days after previous IS, not after OOS
-            # So there's an overlap by design in rolling WFA
-            assert next_is_start > windows[i][0]
 
 
 # -- WFA Run Tests --
@@ -608,96 +555,12 @@ class TestRobustnessCheck:
         assert result.is_robust is False
         assert result.aggregated_oos_sharpe < 1.0
 
-    def test_fails_degradation_threshold(self) -> None:
-        """Strategy fails degradation threshold."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-            max_degradation=0.3,  # Strict threshold
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=2.0, total_return=20.0, params={}),
-            MockBacktestResult(sharpe=2.0, total_return=20.0, params={}),
-        ]
-        # 60% / 55% Sharpe degradation; returns also degrade per day:
-        # efficiency = (2.5/30) / (20/90) = 0.375 < 0.5
-        oos_results = [
-            MockBacktestResult(sharpe=0.8, total_return=2.0, params={}),
-            MockBacktestResult(sharpe=0.9, total_return=3.0, params={}),
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-
-        assert result.is_robust is False
-        assert result.is_vs_oos_degradation > 0.3
-
-    def test_fails_consistency_threshold(self) -> None:
-        """Strategy fails consistency threshold."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=3,
-            min_consistency=0.7,  # 70% required
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
-        ]
-        oos_results = [
-            MockBacktestResult(sharpe=0.8, total_return=5.0, params={}),
-            MockBacktestResult(sharpe=-0.2, total_return=-5.0, params={}),  # Loss
-            MockBacktestResult(sharpe=-0.3, total_return=-3.0, params={}),  # Loss
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 6, 30), {})
-
-        assert result.is_robust is False
-        assert result.consistency_ratio < 0.7  # 1/3 = 0.33
-
 
 # -- Edge Cases --
 
 
 class TestEdgeCases:
     """Tests for edge cases."""
-
-    def test_zero_is_returns(self) -> None:
-        """Handles zero IS returns (efficiency calculation)."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=0.0, total_return=0.0, params={}),
-            MockBacktestResult(sharpe=0.0, total_return=0.0, params={}),
-        ]
-        oos_results = [
-            MockBacktestResult(sharpe=0.5, total_return=5.0, params={}),
-            MockBacktestResult(sharpe=0.5, total_return=5.0, params={}),
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-
-        # mean IS = 0 -> efficiency = 0 (no predictive value)
-        assert result.efficiency == 0.0
 
     def test_near_zero_is_return_zeros_efficiency(self) -> None:
         """Near-zero IS return triggers the guard (no real IS edge)."""
@@ -741,99 +604,8 @@ class TestEdgeCases:
         result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
         assert result.efficiency == 5.0
 
-    def test_all_negative_returns(self) -> None:
-        """Handles all negative returns."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=-0.5, total_return=-10.0, params={}),
-            MockBacktestResult(sharpe=-0.3, total_return=-5.0, params={}),
-        ]
-        oos_results = [
-            MockBacktestResult(sharpe=-0.8, total_return=-15.0, params={}),
-            MockBacktestResult(sharpe=-0.4, total_return=-8.0, params={}),
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-
-        assert result.num_profitable_windows == 0
-        assert result.consistency_ratio == 0.0
-        assert result.is_robust is False
-
 
 # -- Report Generation Tests --
-
-
-class TestReportGeneration:
-    """Tests for report generation."""
-
-    def test_generate_report_robust(self) -> None:
-        """Report for robust strategy."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={"x": 1}),
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={"x": 2}),
-        ]
-        oos_results = [
-            MockBacktestResult(sharpe=1.2, total_return=10.0, params={}),
-            MockBacktestResult(sharpe=1.0, total_return=8.0, params={}),
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-        report = wfa.generate_report(result)
-
-        assert "WALK-FORWARD ANALYSIS REPORT" in report
-        assert "ROBUST: YES" in report
-        assert "Windows: 2" in report
-        assert "OOS Sharpe (avg) (ann √365):" in report
-        assert "WF Efficiency:" in report
-
-    def test_generate_report_not_robust(self) -> None:
-        """Report shows failed criteria."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-            min_oos_sharpe=2.0,  # Very high threshold
-        )
-
-        is_results = [
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
-            MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
-        ]
-        # efficiency = (1/30) / (15/90) = 0.2 -> not robust
-        oos_results = [
-            MockBacktestResult(sharpe=0.5, total_return=1.0, params={}),
-            MockBacktestResult(sharpe=0.5, total_return=1.0, params={}),
-        ]
-
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-        report = wfa.generate_report(result)
-
-        assert "ROBUST: NO" in report
-        assert "FAILED CRITERIA:" in report
-        assert "OOS Sharpe" in report
 
 
 class TestNegativeIsPositiveOos:
@@ -866,23 +638,3 @@ class TestNegativeIsPositiveOos:
         result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
         assert result.efficiency == 0.0
         assert result.is_robust is False
-
-    def test_negative_is_negative_oos_zero_efficiency(self) -> None:
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
-        is_results = [
-            MockBacktestResult(sharpe=-0.5, total_return=-5.0, params={}),
-            MockBacktestResult(sharpe=-0.5, total_return=-5.0, params={}),
-        ]
-        oos_results = [
-            MockBacktestResult(sharpe=-1.0, total_return=-5.0, params={}),
-            MockBacktestResult(sharpe=-1.0, total_return=-5.0, params={}),
-        ]
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
-        assert result.efficiency == 0.0

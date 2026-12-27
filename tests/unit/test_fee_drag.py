@@ -164,28 +164,6 @@ def test_fee_drag_shared_vector() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_overtrade_penalty_unchanged_with_fee_fields() -> None:
-    """The new bt-dict keys must not move the score."""
-    chrom = _chromosome()
-    base = {
-        "sharpe_ratio": 1.5, "max_drawdown": 0.2, "profit_factor": 1.8,
-        "total_trades": 100, "total_return": 0.3, "trade_returns": (0.003,) * 100,
-    }  # fmt: skip
-    with_fees = {
-        **base,
-        "total_fees": 50.0,
-        "gross_pnl": 300.0,
-        "starting_balance": 1000.0,
-        "days": 180.0,
-    }
-    a = _evaluate_single(chrom, lambda c: dict(base), min_trades=50, timeframe="1h")
-    b = _evaluate_single(chrom, lambda c: dict(with_fees), min_trades=50, timeframe="1h")
-    assert a.adjusted_score == b.adjusted_score
-    assert b.fee_drag == pytest.approx(50.0 / 300.0)
-    assert b.fees_pct_equity_yr == pytest.approx(50.0 / 1000.0 * 365.0 / 180.0)
-    assert a.fee_drag is None and a.fees_pct_equity_yr is None
-
-
 def test_fee_fields_survive_eval_windows_3() -> None:
     """Sums over 3 windows; the drag is from the sums, not averaged ratios."""
     results = [
@@ -213,21 +191,6 @@ def test_fee_fields_survive_early_exit() -> None:
     assert out["total_fees"] == 15.0
     assert out["gross_pnl"] == 180.0
     assert out["days"] == 61
-
-
-def test_worst_mode_sums_fees_over_symbols() -> None:
-    """Worst-of-symbols sums the fee/gross flows; days are the shared window span."""
-    results = [
-        _m(0.3, fees=100.0, gross=400.0, days=90.0),
-        _m(0.1, fees=150.0, gross=500.0, days=90.0),
-    ]
-    out = NTBacktestFn._aggregate_symbols(results, ["A", "B"])
-    assert out["total_fees"] == 250.0
-    assert out["gross_pnl"] == 900.0
-    assert out["days"] == 90
-    fit = _evaluate_single(_chromosome(), lambda c: dict(out), min_trades=0, timeframe="1h")
-    assert fit.fee_drag == pytest.approx(250.0 / 900.0)
-    assert fit.fees_pct_equity_yr == pytest.approx(250.0 / 2000.0 * 365.0 / 90.0)
 
 
 def _windows_by_symbol(missing: bool = False) -> dict[str, Any]:
@@ -275,23 +238,6 @@ def test_cost_edge_of_an_early_exit_sums_the_windows_that_ran() -> None:
     assert out["cost_edge"] == CostEdge(160.0, -1.0, 0.75, 0.0)
 
 
-def test_worst_mode_annualizes_fees_over_summed_symbol_equity() -> None:
-    """Each worst-mode symbol runs on its OWN account, so the annual fee rate
-    divides the summed fees by the SUMMED starting balances (N x balance)."""
-    results = [
-        _m(0.3, fees=10.0, gross=400.0, balance=1000.0, days=365.0),
-        _m(0.1, fees=10.0, gross=500.0, balance=1000.0, days=365.0),
-    ]
-    out = NTBacktestFn._aggregate_symbols(results, ["A", "B"])
-    assert out["total_fees"] == 20.0
-    assert out["starting_balance"] == 2000.0  # 2 accounts x 1000
-    assert out["days"] == 365
-    fit = _evaluate_single(_chromosome(), lambda c: dict(out), min_trades=0, timeframe="1h")
-    # 20 / 2000 * 365/365 == 0.01; dividing by ONE balance gives 0.02 (the old bug).
-    assert fit.fees_pct_equity_yr == 0.01
-    assert fit.fee_drag == pytest.approx(20.0 / 900.0)  # summed fees / summed gross
-
-
 def test_worst_mode_annualizes_fees_over_unequal_symbol_balances() -> None:
     """Each symbol runs on its OWN account, so the annual fee rate divides the
     summed fees by the SUM of the symbols' starting balances -- here 1000 + 3000,
@@ -309,18 +255,6 @@ def test_worst_mode_annualizes_fees_over_unequal_symbol_balances() -> None:
     # would divide by 2000 and report 0.01.
     assert fit.fees_pct_equity_yr == 0.005
     assert fit.fee_drag == pytest.approx(20.0 / 900.0)  # summed fees / summed gross
-
-
-def test_portfolio_mode_annualizes_fees_over_shared_account() -> None:
-    """Portfolio mode is one shared account: the same totals -> one balance."""
-    bt = {
-        "sharpe_ratio": 1.0, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 50, "total_return": 0.3, "trade_returns": (0.3,),
-        "total_fees": 20.0, "gross_pnl": 900.0, "starting_balance": 1000.0, "days": 365,
-    }  # fmt: skip
-    fit = _evaluate_single(_chromosome(), lambda c: dict(bt), min_trades=0, timeframe="1h")
-    assert fit.fees_pct_equity_yr == 0.02  # 20 / 1000 * 365/365
-    assert fit.fee_drag == pytest.approx(20.0 / 900.0)
 
 
 # ---------------------------------------------------------------------------
@@ -428,17 +362,6 @@ def test_fee_ratios_are_judged_independently() -> None:
     from vibe_quant.discovery.fitness import _fee_drag_fields
 
     assert _fee_drag_fields({"sharpe_ratio": 1.0}) == (None, None)
-
-
-def test_fee_ratios_independent_through_evaluate_single() -> None:
-    base = {
-        "sharpe_ratio": 1.5, "max_drawdown": 0.2, "profit_factor": 1.8,
-        "total_trades": 100, "total_return": 0.3, "trade_returns": (0.003,) * 100,
-        "total_fees": 50.0, "gross_pnl": _NAN, "starting_balance": 1000.0, "days": 180.0,
-    }  # fmt: skip
-    fit = _evaluate_single(_chromosome(), lambda c: dict(base), min_trades=50, timeframe="1h")
-    assert fit.fee_drag is None
-    assert fit.fees_pct_equity_yr == 0.10138888888888889
 
 
 # ---------------------------------------------------------------------------

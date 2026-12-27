@@ -124,16 +124,6 @@ async def test_valid_defaults_accepted(client) -> None:
     assert _run_count(state) == 1
 
 
-async def test_valid_cross_window_and_wfa_accepted(client) -> None:
-    ac, _state, job_mgr = client
-    r = await _post(
-        ac,
-        job_mgr,
-        {**_OK_BODY, "cross_window_months": [1, 2], "wfa_oos_step_days": 60},
-    )
-    assert r.status_code == 201
-
-
 async def test_malformed_own_command_is_500_with_stderr(client, monkeypatch) -> None:
     ac, state, job_mgr = client
     real = DiscoveryRunSpec.to_argv
@@ -220,16 +210,6 @@ async def test_exit_genes_refusal_precedes_fitness_like_the_cli(client) -> None:
     assert detail.startswith("--exit-genes extended lets the stop pick the position size")
     assert "--fitness" not in detail
     assert _run_count(state) == 0
-
-
-async def test_fitness_v2_mock_is_not_an_api_knob(client) -> None:
-    """The API never mocks, so the mock refusal is the CLI's alone; a clean v2 body is a 201."""
-    ac, state, job_mgr = client
-    r = await _post(ac, job_mgr, {**_OK_BODY, "fitness": "v2"})
-    assert r.status_code == 201, r.text
-    run = state.get_backtest_run(r.json()["run_id"])
-    assert run is not None
-    assert run["parameters"]["fitness"] == "v2"
 
 
 @pytest.mark.parametrize("value", ["v3", 1, "V2", None], ids=["v3", "int", "upper", "null"])

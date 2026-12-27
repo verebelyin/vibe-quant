@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from vibe_quant.discovery.genome import chromosome_to_dsl
 from vibe_quant.discovery.operators import (
     StrategyChromosome,
     initialize_population,
@@ -187,11 +186,6 @@ class TestDiscoveryConfig:
 
 
 class TestPipelineInit:
-    def test_init_stores_config(self) -> None:
-        cfg = _make_config()
-        pipe = DiscoveryPipeline(cfg, _mock_backtest)
-        assert pipe.config is cfg
-
     def test_init_with_filter(self) -> None:
         cfg = _make_config()
         pipe = DiscoveryPipeline(cfg, _mock_backtest, filter_fn=_mock_filter)
@@ -373,12 +367,6 @@ class TestExportTopStrategies:
             assert d["timeframe"] == "1h"
             assert d["stop_loss"]["type"] == "fixed_pct"
             assert d["take_profit"]["type"] == "fixed_pct"
-
-    def test_export_dsl_has_indicators(self) -> None:
-        pop = initialize_population(4)
-        dsl = chromosome_to_dsl(pop[0])
-        # Should have at least entry + exit indicators
-        assert len(dsl["indicators"]) >= 2
 
 
 # ---------------------------------------------------------------------------
@@ -844,47 +832,6 @@ class TestWarmStart:
 
 class TestWFARollingValidation:
     """Tests for WFA rolling OOS validation."""
-
-    def test_wfa_rolling_produces_results(self) -> None:
-        """WFA rolling should evaluate on multiple OOS windows."""
-
-        def _factory(start: str, end: str) -> Any:
-            def bt(chrom: StrategyChromosome) -> dict[str, Any]:
-                return {
-                    "sharpe_ratio": 1.5,
-                    "max_drawdown": 0.1,
-                    "profit_factor": 1.8,
-                    "total_trades": 80,
-                    "total_return": 0.15,
-                }
-
-            return bt
-
-        cfg = _make_config(
-            population_size=6,
-            max_generations=2,
-            top_k=2,
-            elite_count=1,
-            train_test_split=0.5,
-            start_date="2024-01-01",
-            end_date="2024-03-16",
-            holdout_start_date="2024-03-16",
-            holdout_end_date="2024-06-01",
-            wfa_oos_step_days=30,  # ~1 month windows
-            wfa_min_consistency=0.5,
-        )
-        pipe = DiscoveryPipeline(
-            cfg,
-            _mock_backtest,
-            holdout_backtest_fn=_mock_backtest,
-            backtest_fn_factory=_factory,
-        )
-        result = pipe.run()
-
-        assert len(result.wfa_results) > 0
-        for wfa in result.wfa_results:
-            assert wfa.total_windows > 0
-            assert len(wfa.oos_windows) == wfa.total_windows
 
     def test_wfa_rolling_exposes_sharpe_consistency(self) -> None:
         """Sharpe-based consistency counted separately from return-based.

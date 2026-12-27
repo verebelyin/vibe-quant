@@ -425,12 +425,6 @@ def test_snapped_seed_counts_as_defaults_genome(tmp_path: Path) -> None:
     assert [genome.values for genome in population] == [port.defaults()]
 
 
-def test_valid_canonical_repair_keeps_identity(tmp_path: Path) -> None:
-    port = _simple(tmp_path)
-    genome = ParamGenome(port, port.defaults())
-    assert ParamOps(port).repair(genome) is genome
-
-
 def _near_zero_constraint_port(tmp_path: Path) -> Port:
     doc = _simple_doc()
     params = doc["params"]

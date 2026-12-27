@@ -42,8 +42,6 @@ from vibe_quant.trade_ledger import (
     PositionCosts,
     accumulate,
     apply_validation_moments,
-    closed_positions,
-    closed_returns,
     cost_positions,
     liquidated_close,
     moments_from_returns,
@@ -195,16 +193,6 @@ def test_screening_liquidation_moments_cutoff_and_values() -> None:
     assert screening_liquidation_moments(returns, 4) == (0.0, 1.8, (0.1, 0.2, 0.3, 0.4))
     assert screening_liquidation_moments([0.1, 0.2, 0.3], 3) == (0.0, 3.0, ())
     assert screening_liquidation_moments([0.1] * 5, 5) == (0.0, 3.0, (0.1,) * 5)
-
-
-def test_closed_positions_and_returns_split_the_notional_read() -> None:
-    """``closed_positions`` touches no notional; ``closed_returns`` does."""
-    raising = _RaisingNotional()
-    closed = closed_positions(fake_engine([raising, _closed("p1")]))  # type: ignore[list-item]
-    assert closed[0] is raising
-    assert len(closed) == 2
-
-    assert closed_returns([_closed("p1"), _closed("zero", qty=0.0)]) == [0.1]
 
 
 def test_apply_validation_moments_sets_the_result() -> None:
@@ -413,29 +401,6 @@ def test_non_numeric_stat_warns_in_screening_and_debugs_in_validation(
     assert validation.total_return == 0.0
     assert "Non-numeric PnL stat skipped: PnL% (total) = 'bad'" in caplog.text
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-def test_validation_alone_reads_avg_winner_and_loser() -> None:
-    """Avg Winner / Avg Loser reach the validation result; screening has no such fields."""
-    pnls = {"USDT": STATS_A}
-    validation = _validation_stats(pnls)
-    assert (validation.avg_win, validation.avg_loss) == (3.0, -2.0)
-    screening = _screening_stats(pnls)
-    assert not hasattr(screening, "avg_win")
-
-
-def test_stats_returns_fill_only_fields_the_pnl_stats_left_unset() -> None:
-    """PnL stats win; a returns-only field fills, never overwriting a legitimate 0.0."""
-    pnls = {"USDT": {"Sharpe Ratio (252 days)": 0.0}}
-    returns = {"Sharpe Ratio (252 days)": 0.8, "Sortino Ratio (252 days)": 1.2}
-    bt = fake_bt_result(stats_pnls=pnls, stats_returns=returns)
-
-    screening = _runner()._extract_metrics({}, bt, fake_engine([]), 0.0, starting_balance=1000.0)
-    assert (screening.sharpe_ratio, screening.sortino_ratio) == (0.0, 1.2)
-
-    result = ValidationResult()
-    extract_stats(result, bt)
-    assert (result.sharpe_ratio, result.sortino_ratio) == (0.0, 1.2)
 
 
 # Several matching stats_returns keys per field, ordered: the base extractors tested

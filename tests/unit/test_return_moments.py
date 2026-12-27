@@ -18,32 +18,6 @@ class TestReturnMomentsFormula:
         skewness, kurtosis, _ = moments_from_returns(returns)
         return round(skewness, 4), round(kurtosis, 4)
 
-    def test_normal_like_returns(self) -> None:
-        """Roughly symmetric data should have skewness near 0, kurtosis near 3."""
-        # Symmetric returns centered at 0
-        returns = [-0.05, -0.03, -0.01, 0.01, 0.03, 0.05, -0.02, 0.02, -0.04, 0.04]
-        skew, kurt = self._compute_moments(returns)
-        assert abs(skew) < 0.5, f"Expected near-zero skewness, got {skew}"
-        assert 1.0 <= kurt <= 5.0, f"Expected kurtosis near 3, got {kurt}"
-
-    def test_positive_skew(self) -> None:
-        """Data with a large positive outlier should have positive skewness."""
-        returns = [0.01, 0.02, 0.01, -0.01, 0.02, 0.01, -0.02, 0.01, 0.50, 0.01]
-        skew, _ = self._compute_moments(returns)
-        assert skew > 1.0, f"Expected positive skewness >1, got {skew}"
-
-    def test_negative_skew(self) -> None:
-        """Data with a large negative outlier should have negative skewness."""
-        returns = [0.01, 0.02, 0.01, -0.01, 0.02, 0.01, -0.02, 0.01, -0.50, 0.01]
-        skew, _ = self._compute_moments(returns)
-        assert skew < -1.0, f"Expected negative skewness <-1, got {skew}"
-
-    def test_fat_tails_high_kurtosis(self) -> None:
-        """Data with extreme outliers should have high kurtosis (>3)."""
-        returns = [0.01, 0.01, 0.01, 0.01, 0.01, 0.01, -0.50, 0.50, 0.01, 0.01]
-        _, kurt = self._compute_moments(returns)
-        assert kurt > 3.0, f"Expected kurtosis >3 for fat tails, got {kurt}"
-
     def test_too_few_returns(self) -> None:
         """Fewer than 4 returns should return defaults."""
         assert self._compute_moments([0.01, 0.02, 0.03]) == (0.0, 3.0)

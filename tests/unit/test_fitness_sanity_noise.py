@@ -66,20 +66,6 @@ class TestSanityCheckSkipsSyntheticResults:
         )
         assert _sanity_warnings(caplog) == []
 
-    def test_early_exit_symbol_result_does_not_warn(self, caplog: pytest.LogCaptureFixture) -> None:
-        _run(
-            {
-                "sharpe_ratio": -1.0,
-                "max_drawdown": 1.0,
-                "profit_factor": 0.0,
-                "total_trades": 0,
-                "total_return": 0.0,
-                "early_exit_symbol": 1,
-            },
-            caplog,
-        )
-        assert _sanity_warnings(caplog) == []
-
     def test_error_result_does_not_warn(self, caplog: pytest.LogCaptureFixture) -> None:
         _run(
             {

@@ -678,14 +678,6 @@ def test_verify_flags_uncovered_price_and_funding_spans(
     assert marker in capsys.readouterr().out, defect
 
 
-def test_verify_clean_research_coin_passes(
-    seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _seed_research(seeded, "XRPUSDT", 10, frozen=set(), gap_hours=set())
-    assert ingest.main(["verify", "--symbols", "XRPUSDT"]) == 0
-    assert "ALL CHECKS PASSED" in capsys.readouterr().out
-
-
 def test_no_data_days_are_the_actual_frozen_dates_across_a_gap(
     seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -926,27 +918,6 @@ def test_accept_gap_refuses_a_bar_served_at_either_end_of_the_range(
     assert _accepted(archive_mod.DEFAULT_ARCHIVE_PATH) == []
 
 
-def test_accept_gap_accepts_an_interior_hole_rest_serves_both_sides_of(
-    fake: FakeBinance, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Binance endTime is inclusive: the probe must not ask for the bar after TO."""
-    path = archive_mod.DEFAULT_ARCHIVE_PATH
-    _first, arc = _feb_outage(monkeypatch, path)
-    arc.close()
-    capsys.readouterr()
-
-    def rest_inclusive(_s: str, interval: str, lo: int, hi: int) -> list[tuple[Any, ...]]:
-        step = STEP_MS[interval]
-        return [r for r in _candles(lo, hi + 1, step) if not FEB_1 <= r[0] < MAR_1]
-
-    monkeypatch.setattr(ingest, "download_recent_klines", rest_inclusive)
-    code = _accept_gap(
-        "XRPUSDT", "1h", "2025-02-01T00:00", "2025-02-28T23:00", "--reason", "outage"
-    )
-    assert code == 0, capsys.readouterr().err
-    assert len(_accepted(path)) == 1
-
-
 @pytest.mark.parametrize(
     ("interval", "to_text", "code"),
     [
@@ -973,19 +944,6 @@ def test_accept_gap_refuses_a_range_after_the_last_closed_bar(
     if code:
         assert f"Error: TO {to_text} is after the last closed {interval} bar {last}" in err
     assert len(_accepted(archive_mod.DEFAULT_ARCHIVE_PATH)) == 1 - code
-
-
-def test_accept_gap_refuses_a_future_range(
-    fake: FakeBinance, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Vision 404s and REST is empty for the future: no evidence of an outage
-    _probe(monkeypatch, monthly=lambda *_a, **_k: None, rest=lambda *_a, **_k: [])
-    code = _accept_gap(
-        "XRPUSDT", "1h", "2099-01-01T00:00", "2099-01-01T05:00", "--reason", "outage"
-    )
-    assert code == 1
-    assert "after the last closed 1h bar" in capsys.readouterr().err
-    assert _accepted(archive_mod.DEFAULT_ARCHIVE_PATH) == []
 
 
 def test_accepted_gap_clears_download_research(

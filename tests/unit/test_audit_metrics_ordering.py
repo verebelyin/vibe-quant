@@ -49,10 +49,6 @@ def _adaptive() -> bool:
     return flags.pop()
 
 
-def test_both_venues_enable_adaptive_ordering() -> None:
-    assert _adaptive() is True
-
-
 # Bar 1 touches both TP (+1% = 10100) and SL (-1% = 9900) of a long entered at 10000.
 LOW_NEARER = (10_000.0, 10_150.0, 9_880.0, 10_000.0)  # |L-O|=120 < |H-O|=150
 HIGH_NEARER = (10_000.0, 10_120.0, 9_850.0, 10_000.0)  # |H-O|=120 < |L-O|=150

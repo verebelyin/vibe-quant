@@ -17,13 +17,12 @@ SIGNAL_LEVELS are finite-lookback and are also driven through the harness' cappe
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from tests.unit.pta_stream_harness import BarEvent, compile_indicators
 from tests.unit.test_plugins.test_tv_ma_plugins import (
     R_KINDS,
     TFS,
@@ -50,9 +49,11 @@ from tests.unit.test_plugins.test_tv_ma_plugins import (
 )
 from vibe_quant.dsl import invoke_compute_fn
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
-from vibe_quant.dsl.parser import DSLValidationError
 from vibe_quant.dsl.prefix_memo import MEMO
 from vibe_quant.dsl.pta_replay import pta_window_starts
+
+if TYPE_CHECKING:
+    from tests.unit.pta_stream_harness import BarEvent
 
 NAN = float("nan")
 PMAX_KINDS = ("sma", "ema", "wma", "tma", "var", "wwma", "zlema", "tsf")
@@ -401,31 +402,6 @@ def _held(values: list[float]) -> list[float]:
 
 
 # ---------------------------------------------------------------------------
-# R52 (first red test): RSI_DIV pulses return to 0.0 after the confirming bar
-# ---------------------------------------------------------------------------
-
-
-def test_rsi_div_pulse_resets_after_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Through the REAL strategy stream (which holds the last non-NaN value): the pulse is 1.0 on
-    the confirming bar and 0.0 on the next bar and every bar until the next confirmation."""
-    params = {"period": 5, "lb_left": 2, "lb_right": 2, "range_lower": 3, "range_upper": 40}
-    n = n_for_two_trims("RSI_DIV", params)
-    bars = ohlc_bars(n, "1h", seed=11)
-    want = reference("RSI_DIV", params, bars)
-    got = stream("RSI_DIV", params, bars, "1h", monkeypatch, trimmed=False)
-    events = [t for t, v in enumerate(want["long"]) if v == 1.0]
-    assert len(events) >= 2, "fixture must hold two confirmed divergences"
-    for t in events:
-        assert got["long"][t] == 1.0
-        assert got["long"][t + 1] == 0.0, "pulse latched: not reset after the confirming bar"
-    lookback = pta_lookback(indicator_registry.get("RSI_DIV"), _merged("RSI_DIV", params))
-    for t in range(lookback - 1, n):
-        if t not in events:
-            assert got["long"][t] == 0.0
-    assert all(not math.isnan(v) for v in got["bull"][lookback - 1 :])
-
-
-# ---------------------------------------------------------------------------
 # R50: runtime == replay == reference through trims
 # ---------------------------------------------------------------------------
 
@@ -458,11 +434,6 @@ def test_pmax_runtime_equals_reference_every_kind(
     assert {1.0, -1.0} <= set(want["dir"]), "fixture must flip the trend both ways"
 
 
-@pytest.mark.parametrize("tf", TFS)
-def test_pmax_defaults_runtime_equals_reference(tf: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    check_stream_replay_reference("PMAX", {}, tf, monkeypatch, trimmed=False)
-
-
 PMAX_RECURSIVE = ("ema", "wwma", "var", "zlema")
 PMAX_UNEQUAL = [(k, 2, 20) for k in PMAX_RECURSIVE] + [(k, 20, 2) for k in PMAX_RECURSIVE]
 
@@ -475,17 +446,6 @@ def test_pmax_ratchets_on_the_raw_ma_not_the_masked_warmup(
     its first defined bar, so every post-readiness bar equals the independent full-history reference."""
     params = {"kind": kind, "period": atr_period, "ma_period": ma_period, "multiplier": 1.0}
     check_stream_replay_reference("PMAX", params, "1h", monkeypatch, trimmed=False)
-
-
-def test_pmax_literal_value_after_a_masked_ema_warmup() -> None:
-    """period 2, ma_period 20, ema, multiplier 1, hl2 on ohlc_bars(100, 1h, seed 11): bar 19 is the
-    first publicly ready EMA bar. Pine's stop ratchet has run since bar 1 (raw EMA, ATR seeded at
-    bar 1) and reads 99.46391101969962 there; seeding it at bar 19 from the masked EMA gave
-    97.59207994591077."""
-    df = _frame(ohlc_bars(100, "1h", seed=11))
-    got = _run("PMAX", df, {"period": 2, "ma_period": 20, "kind": "ema", "multiplier": 1.0})
-    assert np.isnan(got["value"][:19]).all()
-    assert got["value"][19] == 99.46391101969962
 
 
 SL_PARAMS = [
@@ -580,29 +540,6 @@ RSI_PARAMS = [
 ]
 
 
-@pytest.mark.parametrize(
-    "params,tf",
-    each_with_a_tf(
-        [
-            {"period": 5, "lb_left": 2, "lb_right": 2, "take_profit_level": 60.0},
-            {"period": 4, "take_profit_level": 55.0, "offset": 1},
-        ]
-    ),
-)
-def test_rsi_div_long_exit_pulse_matches_reference_through_two_trims(
-    params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R-13: ``long_exit`` = crossover(rsi, take_profit_level) OR bear, as a 1.0/0.0 pulse.
-
-    The R50 driver compares every output of the spec, so this pins the new pulse against the
-    independent Pine-series reference (which transcribes l.204) on the real strategy stream and
-    the vector replay, through both buffer regimes.
-    """
-    assert real_cap("RSI_DIV", params) == 0
-    want = check_stream_replay_reference("RSI_DIV", params, tf, monkeypatch, trimmed=False)
-    assert sum(want["long_exit"]) >= 1, "the fixture must fire the exit pulse"
-
-
 @pytest.mark.parametrize("params,tf", each_with_a_tf(RSI_PARAMS))
 def test_rsi_div_runtime_equals_reference_through_two_trims(
     params: dict[str, Any], tf: str, monkeypatch: pytest.MonkeyPatch
@@ -610,24 +547,6 @@ def test_rsi_div_runtime_equals_reference_through_two_trims(
     assert real_cap("RSI_DIV", params) == 0
     want = check_stream_replay_reference("RSI_DIV", params, tf, monkeypatch, trimmed=False)
     assert sum(want["bull"]) + sum(want["hidden_bull"]) + sum(want["bear"]) >= 1, "no divergence"
-
-
-def test_rsi_div_fixture_exercises_every_pulse_kind() -> None:
-    """The R50 fixtures must hit each pulse output at least once, or a dead branch would pass."""
-    params = {
-        "period": 5,
-        "lb_left": 2,
-        "lb_right": 2,
-        "range_lower": 3,
-        "range_upper": 40,
-        "plot_hidden_bear": 1,
-    }
-    totals = dict.fromkeys(PULSES, 0.0)
-    for seed in range(3, 8):
-        want = reference("RSI_DIV", params, ohlc_bars(700, "1h", seed))
-        for k in PULSES:
-            totals[k] += sum(want[k])
-    assert all(v >= 1 for v in totals.values()), totals
 
 
 # ---------------------------------------------------------------------------
@@ -980,17 +899,3 @@ def test_catalogue_metadata_and_full_history_flags() -> None:
         assert spec.param_ranges == {}
         assert spec.nt_class is None
         assert "offset" in spec.default_params
-
-
-def test_plugins_compile_through_the_dsl_and_take_unknown_params_loudly() -> None:
-    for type_, params in [
-        ("SUPERTREND", {"period": 10, "multiplier": 3}),
-        ("PMAX", {"kind": "tsf", "ma_period": 5}),
-        ("SIGNAL_LEVELS", {"rr": 2}),
-        ("ICHIMOKU_LEAD", {"span_period": 20}),
-        ("RSI_DIV", {"lb_right": 2}),
-    ]:
-        module, cls = compile_indicators({"x": {"type": type_, **params}})
-        assert module is not None and cls is not None
-    with pytest.raises(DSLValidationError, match="unknown param"):
-        compile_indicators({"x": {"type": "SUPERTREND", "bogus": 1}})

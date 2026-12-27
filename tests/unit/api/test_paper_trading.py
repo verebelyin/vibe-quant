@@ -84,61 +84,6 @@ async def test_positions_empty_when_no_trader_id(
     assert r.json() == []
 
 
-async def test_positions_returns_from_checkpoint(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-) -> None:
-    ac, _state, _jobs = client
-    trader_id = "PAPER-TEST-POS"
-    _write_checkpoint(
-        trader_id,
-        positions={
-            "p1": {
-                "symbol": "BTCUSDT",
-                "direction": "long",
-                "quantity": 0.5,
-                "entry_price": 50000.0,
-                "unrealized_pnl": 120.5,
-                "leverage": 10.0,
-            }
-        },
-    )
-
-    r = await ac.get(f"/api/paper/positions?trader_id={trader_id}")
-    assert r.status_code == 200
-    data = r.json()
-    assert len(data) == 1
-    assert data[0]["symbol"] == "BTCUSDT"
-    assert data[0]["direction"] == "long"
-    assert data[0]["quantity"] == 0.5
-    assert data[0]["leverage"] == 10.0
-
-
-async def test_orders_returns_from_checkpoint(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-) -> None:
-    ac, _state, _jobs = client
-    trader_id = "PAPER-TEST-ORD"
-    _write_checkpoint(
-        trader_id,
-        orders={
-            "o1": {
-                "symbol": "ETHUSDT",
-                "side": "BUY",
-                "quantity": 1.0,
-                "price": 2500.0,
-                "status": "NEW",
-            }
-        },
-    )
-    r = await ac.get(f"/api/paper/orders?trader_id={trader_id}")
-    assert r.status_code == 200
-    data = r.json()
-    assert len(data) == 1
-    assert data[0]["order_id"] == "o1"
-    assert data[0]["symbol"] == "ETHUSDT"
-    assert data[0]["side"] == "BUY"
-
-
 async def test_checkpoints_newest_first(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
@@ -164,14 +109,6 @@ async def test_checkpoints_empty_when_no_trader_id(
     r = await ac.get("/api/paper/checkpoints")
     assert r.status_code == 200
     assert r.json() == []
-
-
-async def test_restore_404_when_no_config(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-) -> None:
-    ac, _state, _jobs = client
-    r = await ac.post("/api/paper/restore", json={"trader_id": "NONEXISTENT"})
-    assert r.status_code == 404
 
 
 async def test_restore_409_when_active(

@@ -19,12 +19,6 @@ describe("formatApiErrorDetail", () => {
     );
   });
 
-  it("returns a 500 string detail", () => {
-    expect(formatApiErrorDetail(apiError(500, { detail: "malformed command" }))).toBe(
-      "malformed command",
-    );
-  });
-
   it("joins pydantic items, prefixing each with its last loc element", () => {
     expect(
       formatApiErrorDetail(

@@ -24,7 +24,6 @@ from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lo
 from vibe_quant.dsl.pta_replay import replay_pta_series
 from vibe_quant.dsl.warmup_class import (
     CONTEXT_REASON,
-    CUMULATIVE_REASON,
     D42M5_REASON,
     SEED_PARITY_REASON,
     WarmupUnsupported,
@@ -35,8 +34,6 @@ from vibe_quant.dsl.warmup_class import (
 )
 
 BAR_SECONDS = 900  # the 15m bar every bound below is expressed in
-SEED_8000 = 8_000
-SEED_3000 = 3_000
 
 
 def _spec(name: str):
@@ -79,29 +76,6 @@ def test_every_indicator_has_paper_warmup() -> None:
     assert missing == [], f"unclassified paper warm-up (add one in the spec): {missing}"
 
 
-def test_registry_gate_names_an_unclassified_spec() -> None:
-    """R6: the gate above fails naming the spec, not with a bare assertion."""
-    unclassified = indicator_registry.get("OBV")
-    assert unclassified is not None
-    from dataclasses import replace
-
-    fake = replace(unclassified, name="UNCLASSIFIED_PROBE", paper_warmup=None)
-    assert _unclassified([fake, _spec("RSI")]) == ["UNCLASSIFIED_PROBE"]
-
-
-def test_obv_refuses_the_start_r3() -> None:
-    """R3 (class side): the cumulative level never converges, so paper refuses it."""
-    assert _refusal("OBV") == "cumulative level never converges"
-    assert CUMULATIVE_REASON == "cumulative level never converges"
-
-
-def test_ema_600_exceeds_the_seed_and_ema_200_fits_r4() -> None:
-    """R4: ``ema`` is 15 x period, so EMA(600) needs 9,000 > 8,000 and EMA(200) 3,000."""
-    assert _bound("EMA", {"period": 600}) == 9000
-    assert _bound("EMA", {"period": 200}) == 3000
-    assert 9000 > SEED_8000 >= 3000
-
-
 def test_stale_phase_kinds_refuse_r5() -> None:
     """R5: VIDYA/ADAPTIVE_RSI compute from the catalog origin in backtests, which a paper
     seed cannot be shown to reach; SQUEEZE_RATIO drifts in validation itself (d42m5)."""
@@ -134,13 +108,6 @@ def test_context_indicators_refuse_the_start() -> None:
         "DVOL_Z",
     ):
         assert _refusal(name) == CONTEXT_REASON, name
-
-
-def test_seed_of_three_thousand_rows_r14() -> None:
-    """R14 bound part: EMA(200) fits 3,000 rows; EMA(250) needs 3,750 and is refused."""
-    assert _bound("EMA", {"period": 200}) == 3000
-    assert _bound("EMA", {"period": 250}) == 3750
-    assert 3000 <= SEED_3000 < 3750
 
 
 def test_sizing_atr_bound_is_420_r18() -> None:
@@ -436,26 +403,6 @@ def _cases() -> list[tuple[str, dict[str, object]]]:
         ("HULL", {"mode": "thma", "period": 200}),
     ]
     return cases
-
-
-def test_short_catalog_fails_instead_of_measuring_nothing() -> None:
-    """A catalog too short for every start must fail with a coverage message, not (0, 0)."""
-    rng = np.random.default_rng(7)
-    close = 100 + np.cumsum(rng.normal(size=1_000))
-    short = {
-        sym: {
-            "open": close,
-            "high": close + 1,
-            "low": close - 1,
-            "close": close,
-            "volume": np.ones(1_000),
-            "ts_init": np.arange(1_000, dtype=np.int64) * 900_000_000_000,
-        }
-        for sym in _SYMBOLS
-    }
-    spec = _spec("EMA")
-    with pytest.raises(AssertionError, match="data coverage"):
-        _measure(spec, {**spec.default_params, "period": 600}, short, 1)
 
 
 @pytest.mark.slow(

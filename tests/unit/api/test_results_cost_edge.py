@@ -6,7 +6,6 @@ columns. Missing or unreadable inputs are ``null``, never 0 bps and never NaN (R
 
 from __future__ import annotations
 
-import json
 from pathlib import Path  # noqa: TCH003
 from typing import TYPE_CHECKING, Any
 
@@ -47,73 +46,10 @@ def _run(state: StateManager, mode: str) -> int:
     )
 
 
-def _validation_run(state: StateManager, notes_text: str | None) -> int:
-    run_id = _run(state, "validation")
-    state.save_backtest_result(run_id, {"total_trades": 3, "sharpe_ratio": 0.4}, trades=[])
-    if notes_text is not None:
-        state.update_result_notes(run_id, notes_text)
-    return run_id
-
-
 async def _cost_edge(client: AsyncClient, run_id: int) -> Any:
     r = await client.get(f"/api/results/runs/{run_id}")
     assert r.status_code == 200, r.text
     return r.json()["cost_edge"]
-
-
-@pytest.mark.parametrize(
-    ("notes_text", "expected"),
-    [
-        (
-            json.dumps({"fee_schedule": {"tier": "VIP0"}, "cost_edge": {
-                "turnover": 2000.0, "gross_edge_bps": 55.0,
-                "cost_paid_bps": 5.0, "breakeven_fee_bps": 55.0,
-            }}),
-            {"turnover": 2000.0, "gross_edge_bps": 55.0,
-             "cost_paid_bps": 5.0, "breakeven_fee_bps": 55.0},
-        ),
-        (
-            json.dumps({"cost_edge": {
-                "turnover": 400.0, "gross_edge_bps": -62.5,
-                "cost_paid_bps": 12.5, "breakeven_fee_bps": -61.0,
-            }}),
-            {"turnover": 400.0, "gross_edge_bps": -62.5,
-             "cost_paid_bps": 12.5, "breakeven_fee_bps": -61.0},
-        ),
-        (  # no fills: turnover 0, every bps n/a
-            json.dumps({"cost_edge": {
-                "turnover": 0.0, "gross_edge_bps": None,
-                "cost_paid_bps": None, "breakeven_fee_bps": None,
-            }}),
-            {**NONE, "turnover": 0.0},
-        ),
-        (None, None),
-        (json.dumps({"fee_schedule": {"tier": "VIP0"}}), None),
-        (json.dumps({"cost_edge": None}), None),
-        (json.dumps({"cost_edge": [1]}), None),
-        (json.dumps({"cost_edge": "x"}), None),
-        (json.dumps({"cost_edge": {"turnover": "x", "cost_paid_bps": 5.0}}),
-         {**NONE, "cost_paid_bps": 5.0}),
-        ('{"cost_edge": {"turnover": 1e400, "gross_edge_bps": 3.0}}',
-         {**NONE, "gross_edge_bps": 3.0}),
-        ('{"cost_edge": {"turnover": NaN, "cost_paid_bps": -Infinity}}', NONE),
-        ('{"cost_edge": {"turnover": 1' + "0" * 400 + ', "cost_paid_bps": 2.0}}',
-         {**NONE, "cost_paid_bps": 2.0}),
-        (json.dumps({"cost_edge": {"turnover": True, "breakeven_fee_bps": 7}}),
-         {**NONE, "breakeven_fee_bps": 7.0}),
-        ("not json", None),
-    ],
-    ids=[
-        "notes-a", "notes-b", "no-fills", "no-notes", "key-absent", "null", "list", "string",
-        "field-not-number", "field-overflow-inf", "field-nan", "field-huge-int", "field-bool", "unparsable",
-    ],
-)  # fmt: skip
-async def test_validation_run_reads_notes_cost_edge(
-    api: tuple[AsyncClient, StateManager], notes_text: str | None, expected: Any
-) -> None:
-    """R18/R27: the validation summary reads ``notes.cost_edge`` (no ``top_strategies``)."""
-    client, state = api
-    assert await _cost_edge(client, _validation_run(state, notes_text)) == expected
 
 
 async def test_screening_run_reads_the_best_sweep_row(

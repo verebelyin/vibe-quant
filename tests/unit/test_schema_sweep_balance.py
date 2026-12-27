@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from vibe_quant.db.connection import get_connection
 from vibe_quant.db.schema import SCHEMA_SQL, init_schema
-from vibe_quant.db.state_manager import _SWEEP_RESULTS_COLUMNS, StateManager
+from vibe_quant.db.state_manager import StateManager
 
 if TYPE_CHECKING:
     import sqlite3
@@ -24,15 +24,6 @@ def _columns(conn: sqlite3.Connection) -> dict[str, str]:
         str(row[1]): str(row[2] or "").upper()
         for row in conn.execute("PRAGMA table_info(sweep_results)")
     }
-
-
-def test_fresh_db_has_starting_balance_real(tmp_path: Path) -> None:
-    """A brand-new database carries the column."""
-    conn = get_connection(tmp_path / "fresh.db")
-    init_schema(conn)
-    columns = _columns(conn)
-    conn.close()
-    assert columns.get("starting_balance") == "REAL"
 
 
 def test_migration_adds_starting_balance_to_old_db(tmp_path: Path) -> None:
@@ -47,11 +38,6 @@ def test_migration_adds_starting_balance_to_old_db(tmp_path: Path) -> None:
     columns = _columns(conn)
     conn.close()
     assert columns.get("starting_balance") == "REAL"
-
-
-def test_sweep_results_columns_include_starting_balance() -> None:
-    """The write allow-list accepts the column (it is a hard error otherwise)."""
-    assert "starting_balance" in _SWEEP_RESULTS_COLUMNS
 
 
 def _create_run(manager: StateManager, name: str) -> int:

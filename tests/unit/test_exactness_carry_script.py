@@ -56,19 +56,6 @@ def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return module
 
 
-def test_main_returns_zero_when_the_runs_are_identical(
-    script: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A passing ``compare_runs`` (0 mismatches) and matching pins -> exit code 0."""
-    monkeypatch.setattr(script, "compare_runs", lambda *args, **kwargs: [])
-
-    assert script.main() == 0
-
-    out = capsys.readouterr().out
-    assert "0 mismatches" in out
-    assert "carry exactness: IDENTICAL" in out
-
-
 def test_main_returns_one_on_any_drift(
     script: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

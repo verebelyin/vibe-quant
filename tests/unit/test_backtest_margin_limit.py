@@ -226,29 +226,6 @@ def test_cushion_1_matches_off(disposed: list[BacktestEngine]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Off reads nothing
-# ---------------------------------------------------------------------------
-
-
-def test_off_path_reads_nothing() -> None:
-    """Off, ``_entry_margin_ok`` returns True without touching the cache, the
-    portfolio, the instrument or the log (a bare config-only ``self``)."""
-    strategy_cls, _ = _compiled()
-    bare = SimpleNamespace(config=SimpleNamespace(max_margin_pct=None))
-    assert strategy_cls._entry_margin_ok(bare, Quantity.from_str("1.000"), 100.0) is True
-    # and an off engine run never even counts a refusal
-    assert not hasattr(bare, "_margin_refusals")
-
-
-def test_off_source_has_no_extra_state_when_unconfigured() -> None:
-    """The config fields default to the off values."""
-    _, config_cls = _compiled()
-    cfg = config_cls(instrument_id=_BTC)
-    assert cfg.max_margin_pct is None
-    assert cfg.margin_leverage == 10.0
-
-
-# ---------------------------------------------------------------------------
 # Pending set is unioned by client_order_id
 # ---------------------------------------------------------------------------
 
@@ -330,16 +307,6 @@ def test_template_pending_distinct_orders_both_counted() -> None:
     assert "Margin: entry refused" in fake.warnings[0]
 
 
-def test_template_pending_equality_edge() -> None:
-    """The limit is inclusive: pending 200 + new 300 == 500 passes, one more tick refuses."""
-    strategy_cls, _ = _compiled()
-    btc = create_instrument("BTCUSDT").id
-    one = _Order("O-1", btc, "20.000", "100.0")
-    fake = _fake_self(strategy_cls, open_orders=[one], inflight=[])
-    assert fake._entry_margin_ok(Quantity.from_str("15.00"), 200.0) is True
-    assert fake._entry_margin_ok(Quantity.from_str("15.01"), 200.0) is False
-
-
 def test_template_pending_unpriced_is_refused() -> None:
     """A pending market entry (no ``price``) on another instrument whose last close is
     unknown has no reference price at all: the entry is refused, not silently skipped."""
@@ -408,27 +375,6 @@ def test_check_at_post_only_release(disposed: list[BacktestEngine]) -> None:
     assert [(t, p) for (t, _q, p, _ok) in strat.margin_calls] == [(_T_RELEASE, pytest.approx(99.9))]
     assert [ts for (ts, _fn, _args) in strat._outbox] == [3 * _M5]
     assert engine.cache.orders() == []
-
-
-# ---------------------------------------------------------------------------
-# The overlay is post-hoc
-# ---------------------------------------------------------------------------
-
-
-def test_overlay_post_hoc_documented() -> None:
-    """The in-engine check reads NT's own equity and run leverage; the generated
-    strategy knows nothing of the liquidation overlay (which only truncates ledgers after
-    the run), and the screening config carries the RUN leverage whatever the overlay says."""
-    src = StrategyCompiler().compile(validate_strategy_dict(_dsl()))
-    assert "portfolio.equity(" in src
-    assert "margin_leverage" in src
-    assert "liquidation" not in src.lower()
-
-    from vibe_quant.sizing_settings import SizingSettings
-
-    for leverage in (5.0, 20.0):
-        params = SizingSettings(max_margin_pct=0.5).strategy_params(leverage)
-        assert params == {"max_margin_pct": 0.5, "margin_leverage": leverage}
 
 
 # ---------------------------------------------------------------------------

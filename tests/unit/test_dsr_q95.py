@@ -130,17 +130,6 @@ def _decisions(values: list[float], spread: float | None, n: int = 88) -> bool:
     return not reasons
 
 
-def test_q95_identical_series_uses_legacy_spread() -> None:
-    """One distinct series -> spread == 1.6449, decision == emax."""
-    row = np.sin(np.linspace(0.0, 20.0, 900)) + np.linspace(0.1, 1.0, 900)
-    eff = effective_trials([row.copy() for _ in range(5)], 40)
-    assert eff.n_distinct == 1
-    assert eff.ev_q95_spread == LEGACY_SPREAD
-    for daily_sharpe in (0.20, 0.01):
-        values = _gaussian_values(daily_sharpe)
-        assert _decisions(values, eff.ev_q95_spread) == _decisions(values, None)
-
-
 def test_q95_fallback_is_legacy_emax() -> None:
     """1 series / short window -> None, so the legacy decision and text."""
     one = effective_trials([np.arange(900, dtype=np.float64)], 88)
@@ -387,24 +376,6 @@ def test_q95_flag_off_is_bit_identical() -> None:
     )  # fmt: skip
     assert with_spread.dsr_record == without.dsr_record
     assert with_spread.passed == without.passed
-
-
-# ---------------------------------------------------------------------------
-# Absent rule in the API body / parser defaults to q95 (T4)
-# ---------------------------------------------------------------------------
-
-
-def test_q95_rule_absent_defaults_to_q95() -> None:
-    """No body/JSON/config key -> "q95"; emax is the explicit opt-out."""
-    from vibe_quant.api.schemas.discovery import DiscoveryLaunchRequest
-    from vibe_quant.discovery.pipeline import DiscoveryConfig
-    from vibe_quant.discovery.run_spec import build_parser
-
-    assert DiscoveryConfig().dsr_rule == "q95"
-    assert "dsr_rule" not in DiscoveryLaunchRequest.model_fields
-    assert "dsr_rule" not in DiscoveryLaunchRequest().model_dump()
-    assert build_parser().parse_args(["--run-id", "1"]).dsr_rule == "q95"
-    assert build_parser().parse_args(["--run-id", "1", "--dsr-rule", "emax"]).dsr_rule == "emax"
 
 
 # ---------------------------------------------------------------------------

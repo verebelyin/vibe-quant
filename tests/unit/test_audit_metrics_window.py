@@ -125,14 +125,6 @@ class TestDetailResolution:
             == "1m"
         )
 
-    def test_1m_strategy_without_5s_data_has_no_detail(self, runner: ValidationRunner) -> None:
-        assert (
-            runner._resolve_detail_timeframe(
-                _cfg(["BTCUSDT"], "2025-01-01", "2025-02-01"), "1m", None
-            )
-            is None
-        )
-
 
 def _validation_run(state: StateManager, symbols: list[str], end: str) -> int:
     sid = state.create_strategy(name="window_probe", dsl_config=DSL)

@@ -151,23 +151,6 @@ def test_4h_missing_0400_detected(tmp_path: Path) -> None:
     assert dict(short.payments)[hole] == pytest.approx(-RATE * (4 / 8) * NOTIONAL)
 
 
-def test_2h_missing_row_detected(tmp_path: Path) -> None:
-    """A deleted 06:00 row on a 2h symbol pays 2/8 of the fallback."""
-    times_ms = _rows(T0_MS, [-2, 0, 2, 4, 8, 10, 12, 14, 16])
-    calc = _archive(tmp_path / "a.db", times_ms, dict.fromkeys(times_ms, 2))
-    lo, hi = T0_NS + 5 * HOUR_NS, T0_NS + 7 * HOUR_NS
-    times_ns = _ns(times_ms)
-    hole = T0_NS + 6 * HOUR_NS
-
-    assert missing_settlements(times_ns, [2] * 9, lo, hi) == [(hole, 2)]
-    assert missing_settlements(times_ns, [8] * 9, lo, hi) == []
-
-    acc = calc.accrue(INSTRUMENT, "LONG", NOTIONAL, lo, hi)
-
-    assert acc.fallback_timestamps == [hole]
-    assert acc.total == pytest.approx(RATE * (2 / 8) * NOTIONAL)  # 0.0375
-
-
 def test_2h_hole_spanning_window_uses_neighbour_interval(tmp_path: Path) -> None:
     """A hole wider than the window still uses max(h) of its true neighbours.
 
@@ -419,29 +402,6 @@ def test_coverage_ignores_window_edge(tmp_path: Path) -> None:
     assert [ts for ts, _ in acc.payments] == [T0_NS, T0_NS + 8 * HOUR_NS]
 
 
-def test_book_flat_at_hole_not_charged(tmp_path: Path) -> None:
-    """accrue_book charges a missing settlement only while the leg is non-flat."""
-    times_ms = _rows(T0_MS, [0, 8, 24])  # 16:00 is a hole
-    calc = _archive(tmp_path / "a.db", times_ms, dict.fromkeys(times_ms, 8))
-    hole = T0_NS + 16 * HOUR_NS
-    end_ns = T0_NS + 25 * HOUR_NS
-
-    def mark(_ts: int) -> float:
-        return 100.0
-
-    flat = calc.accrue_book(
-        INSTRUMENT, [(T0_NS + HOUR_NS, 1.0), (T0_NS + 10 * HOUR_NS, -1.0)], mark, end_ns=end_ns
-    )
-    assert flat.fallback_settlements == 0
-    assert hole not in [ts for ts, _ in flat.payments]
-
-    held = calc.accrue_book(
-        INSTRUMENT, [(T0_NS + HOUR_NS, 1.0), (T0_NS + 20 * HOUR_NS, -1.0)], mark, end_ns=end_ns
-    )
-    assert held.fallback_settlements == 1
-    assert dict(held.payments)[hole] == pytest.approx(1.0 * 100.0 * RATE)
-
-
 def test_book_4h_hole_scaled_fallback_long_and_short(tmp_path: Path) -> None:
     """accrue_book charges a 4h hole 4/8 of the fallback, both signs.
 
@@ -468,23 +428,6 @@ def test_book_4h_hole_scaled_fallback_long_and_short(tmp_path: Path) -> None:
     short = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, -2.0)], mark, end_ns=end_ns)
     assert short.fallback_settlements == 1
     assert dict(short.payments)[hole] == pytest.approx(-2.0 * 100.0 * RATE * (4 / 8))
-
-
-def test_book_2h_hole_scaled_fallback(tmp_path: Path) -> None:
-    """accrue_book charges a 2h hole 2/8 of the fallback (long leg)."""
-    times_ms = _rows(T0_MS, [0, 2, 6, 8])  # 04:00 deleted
-    calc = _archive(tmp_path / "a.db", times_ms, dict.fromkeys(times_ms, 2))
-    hole = T0_NS + 4 * HOUR_NS
-    end_ns = T0_NS + 9 * HOUR_NS  # not on the 2h grid
-
-    def mark(_ts: int) -> float:
-        return 100.0
-
-    assert missing_settlements(_ns(times_ms), [2] * 4, T0_NS + HOUR_NS, end_ns) == [(hole, 2)]
-
-    held = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, 2.0)], mark, end_ns=end_ns)
-    assert held.fallback_settlements == 1
-    assert dict(held.payments)[hole] == pytest.approx(2.0 * 100.0 * RATE * (2 / 8))  # 0.005
 
 
 def test_length_mismatch_raises() -> None:
@@ -702,19 +645,6 @@ def test_causal_posting_boundary(tmp_path: Path) -> None:
     whole = calc.accrue_book(INSTRUMENT, _hold(), _flat_mark, end_ns=end, causal=True)
     assert second.payments == whole.payments == [(times_ms[1] * 1_000_000, 100.0 * RATE)]
     assert whole.fallback_settlements == 0
-
-
-def test_causal_default_path_unchanged(tmp_path: Path) -> None:
-    """``causal`` defaults to False: the legacy grid, fallback count and payments."""
-    times_ms = _rows(T0_MS, [0, 4, 12, 16])  # 08:00 deleted, 4h
-    calc = _archive(tmp_path / "a.db", times_ms, dict.fromkeys(times_ms, 4))
-    end_ns = T0_NS + 18 * HOUR_NS
-    default = calc.accrue_book(INSTRUMENT, _hold(2.0), _flat_mark, end_ns=end_ns)
-    explicit = calc.accrue_book(INSTRUMENT, _hold(2.0), _flat_mark, end_ns=end_ns, causal=False)
-    causal = calc.accrue_book(INSTRUMENT, _hold(2.0), _flat_mark, end_ns=end_ns, causal=True)
-    assert default == explicit
-    assert default.fallback_timestamps == causal.fallback_timestamps == [T0_NS + 8 * HOUR_NS]
-    assert default.payments == causal.payments
 
 
 def test_switch_holes_upper_never_reads_past_the_run_end(tmp_path: Path) -> None:

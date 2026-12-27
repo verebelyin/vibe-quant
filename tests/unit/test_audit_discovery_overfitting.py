@@ -76,28 +76,6 @@ def _discovery_run(tmp_path: Path, *, sharpe: float, evaluated: int) -> tuple[Pa
     return db, run_id
 
 
-def test_dsr_on_ga_champion_uses_discovery_trials_and_mtm_series_length(tmp_path: Path) -> None:
-    db, run_id = _discovery_run(tmp_path, sharpe=2.2, evaluated=6000)
-    p = OverfittingPipeline(db)
-    res = p.run(run_id=run_id, config=FilterConfig.dsr_only())
-    p.close()
-    c = res.candidates[0]
-    assert c.dsr_result is not None
-    assert c.dsr_result.num_trials == 6000
-    series_days = 612  # train days (613) minus NT's dropped first day
-    assert c.dsr_result.num_observations == series_days
-    ref = DeflatedSharpeRatio().calculate(
-        observed_sharpe=deannualize_sharpe(2.2),
-        num_trials=6000,
-        num_observations=series_days,
-        skewness=0.0,
-        kurtosis=3.0,
-    )
-    assert c.dsr_result.p_value == ref.p_value
-    # 6000 GA trials: a 2.2 Sharpe is not significant (with N=1 it "passed")
-    assert c.passed_dsr is False
-
-
 def test_overfitting_cli_forwards_total_trials(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

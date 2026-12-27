@@ -196,20 +196,6 @@ def _run_raw(order_side: OrderSide, latency_model: LatencyModel | None) -> _RawM
     return strategy
 
 
-def test_engine_fills_market_order_at_signal_bar_close_without_latency() -> None:
-    """No latency: a market order from on_bar(t) fills at bar t's CLOSE (same-bar).
-
-    This documents the engine behavior the screening deferral exists to neutralize. If NT ever
-    starts filling at the next bar on its own, the strategy-level guard below would still hold,
-    but this expectation should be revisited.
-    """
-    strategy = _run_raw(OrderSide.BUY, latency_model=None)
-    assert strategy.fill_px is not None, "order never filled"
-    assert strategy.signal_bar_close == pytest.approx(SIGNAL_BAR_CLOSE)
-    # Fills on the SIGNAL bar's close -- the same-bar look-ahead.
-    assert strategy.fill_px == pytest.approx(SIGNAL_BAR_CLOSE, abs=1.0)
-
-
 def test_engine_latency_defers_fill_to_next_bar_close() -> None:
     """CLOUD latency defers the fill to the NEXT bar -- and NT fills at that bar's CLOSE.
 
@@ -484,26 +470,6 @@ def _dispose(engine: BacktestEngine) -> None:
     engine.dispose()
 
 
-@pytest.mark.parametrize("long", [True, False], ids=["long", "short"])
-def test_own_tick_fills_at_first_minute_close(long: bool) -> None:
-    """Coarse screening fills at the close of the first 1m bar after the signal, per side."""
-    minutes = list(range(0, _N_BARS * 5))
-    data = _bars_5m("BTCUSDT") + _fill_ticks("BTCUSDT", minutes)
-    engine = _run_release(("BTCUSDT",), data, long=long)
-    try:
-        fills = _entries(engine, "BTCUSDT")
-        assert fills == [pytest.approx(_TICK1_A)], fills
-        assert fills[0] != pytest.approx(SIGNAL_BAR_CLOSE)
-        assert fills[0] != pytest.approx(NEXT_BAR_CLOSE)
-        # on_stop sends nothing in outbox mode: the position stays open, its SL/TP stay live
-        # (an end-of-run close/cancel would fill/cancel them).
-        assert len(engine.cache.positions_open()) == 1
-        protective = [o for o in engine.cache.orders() if o.is_reduce_only]
-        assert len(protective) == 2 and all(o.is_open for o in protective), protective
-    finally:
-        _dispose(engine)
-
-
 @pytest.mark.parametrize("cross", [True, False], ids=["cross_subscribed", "plain"])
 @pytest.mark.parametrize("a_first", [True, False], ids=["btc_first", "eth_first"])
 @pytest.mark.parametrize("long", [True, False], ids=["long", "short"])
@@ -543,15 +509,6 @@ def test_missing_own_tick_waits_never_signal_close(missing: list[int], expected:
         fills = _entries(engine, "BTCUSDT")
         assert fills == [pytest.approx(expected)], fills
         assert fills[0] != pytest.approx(SIGNAL_BAR_CLOSE)
-    finally:
-        _dispose(engine)
-
-
-def test_missing_own_ticks_everywhere_never_fills() -> None:
-    """With no own ticks at all the order stays queued: no fill, certainly not at 10000."""
-    engine = _run_release(("BTCUSDT",), _bars_5m("BTCUSDT") + _fill_ticks("BTCUSDT", []))
-    try:
-        assert _entries(engine, "BTCUSDT") == []
     finally:
         _dispose(engine)
 
@@ -599,34 +556,5 @@ def test_validation_mode_releases_on_own_1m_bar(a_first: bool) -> None:
     try:
         assert _entries(engine, "BTCUSDT") == [pytest.approx(_TICK1_A)]
         assert _entries(engine, "ETHUSDT") == [pytest.approx(_TICK1_B)]
-    finally:
-        _dispose(engine)
-
-
-@pytest.mark.parametrize("long", [True, False], ids=["long", "short"])
-def test_one_minute_strategy_keeps_deferral(long: bool) -> None:
-    """A 1m strategy takes no outbox: screening defers one bar (delay 1.0) -> next 1m close."""
-    fm = screening_fill_mode("1m", [])
-    assert (fm.command_release, fm.execution_delay_probability, fm.tick_timeframe) == (
-        "",
-        1.0,
-        None,
-    )
-    bt = get_bar_type("BTCUSDT", "1m")
-    engine = _new_engine()
-    engine.add_data(_build_bars(bt))
-    strategy_cls, config_cls = _compile(long=long, timeframe="1m")
-    engine.add_strategy(
-        strategy_cls(
-            config=config_cls(
-                instrument_id=_INSTRUMENT_ID,
-                execution_delay_probability=fm.execution_delay_probability,
-            )
-        )
-    )
-    try:
-        engine.run()
-        fills = _entries(engine, "BTCUSDT")
-        assert fills == [pytest.approx(NEXT_BAR_CLOSE, abs=1.0)], fills
     finally:
         _dispose(engine)

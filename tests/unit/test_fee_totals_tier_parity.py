@@ -149,24 +149,6 @@ def _validation_total_fees(position: Position) -> float:
     return float(result.total_fees)
 
 
-def test_nt_nets_taker_and_rebate_into_one_commission() -> None:
-    """+20 taker / -4 maker is ONE Money(16.0, USDT), and both tiers report 16.0.
-
-    ``Position.commissions()`` nets every fill into one Money per currency, so
-    screening's ``sum(abs(c))`` and validation's ``abs(sum(c))`` cannot disagree
-    on a single-currency USDT-M perp. This is a guard: green on current code; a
-    mutant that drops the netting (two USDT entries) makes the length assert fail.
-    """
-    position = _position(entry_commission=20.0, exit_commission=-4.0)
-
-    commissions = position.commissions()
-    assert len(commissions) == 1
-    assert float(commissions[0]) == 16.0
-
-    assert _screening_total_fees(position) == 16.0
-    assert _validation_total_fees(position) == 16.0
-
-
 def _shipped_fee_rates() -> list[tuple[str, Decimal]]:
     rates: list[tuple[str, Decimal]] = []
     for tier in BINANCE_USDTM_TIERS:

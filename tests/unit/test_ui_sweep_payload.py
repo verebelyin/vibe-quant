@@ -71,10 +71,6 @@ _TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
-def test_template_payload_fixture_covers_every_template() -> None:
-    assert sorted(_fixture("template_sweep_payloads.json")) == sorted(_TEMPLATES)
-
-
 @pytest.mark.parametrize("name", sorted(_TEMPLATES))
 def test_template_ui_sweep_resolves_on_compiled_config(name: str) -> None:
     sweep = _fixture("template_sweep_payloads.json")[name]

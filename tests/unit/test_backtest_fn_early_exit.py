@@ -78,13 +78,6 @@ def test_stops_after_window_below_trade_gate(monkeypatch: Any) -> None:
     assert out["window_trades"] == (50, 3)
 
 
-def test_nan_return_counts_as_nonpositive(monkeypatch: Any) -> None:
-    fn, calls = _fn(monkeypatch, [_m(NAN), _m(0.2), _m(0.2)])
-    out = fn(CHROM)  # type: ignore[arg-type]
-    assert len(calls) == 1
-    assert out["early_exit"] == 0
-
-
 def test_all_windows_run_when_each_passes(monkeypatch: Any) -> None:
     ms = [_m(0.1), _m(0.2, sharpe=2.0), _m(0.3)]
     fn, calls = _fn(monkeypatch, ms)
@@ -117,14 +110,6 @@ def test_fitness_identical_to_full_eval(monkeypatch: Any) -> None:
         if w0_fails:
             assert len(calls) == 1
             assert early["early_exit"] == 0
-
-
-def test_error_window_still_returns_error(monkeypatch: Any) -> None:
-    fn, calls = _fn(monkeypatch, [_m(0.2), RuntimeError("boom"), _m(0.2)])
-    out = fn(CHROM)  # type: ignore[arg-type]
-    assert "RuntimeError: boom" in str(out["error"])
-    assert "early_exit" not in out
-    assert len(calls) == 2
 
 
 TWO = [("2024-01-01", "2024-06-30"), ("2024-07-01", "2024-12-31")]

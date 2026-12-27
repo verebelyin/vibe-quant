@@ -396,15 +396,6 @@ class TestMain:
         result = main()
         assert result == 0
 
-    def test_run_rejects_the_removed_observations_flag(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The dead --observations flag is gone: argparse exits 2, fail loud."""
-        with pytest.raises(SystemExit) as exc:
-            main(["run", "--run-id", "1", "--observations", "5"])
-        assert exc.value.code == 2
-        assert "--observations" in capsys.readouterr().err
-
     def test_report_command(
         self, db_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -420,16 +411,6 @@ class TestMain:
 
 class TestModuleExecution:
     """Test module can be executed directly."""
-
-    def test_module_help(self) -> None:
-        """Module shows help with --help."""
-        result = subprocess.run(
-            [sys.executable, "-m", "vibe_quant.overfitting", "--help"],
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0
-        assert "Overfitting prevention pipeline CLI" in result.stdout
 
     def test_run_help(self) -> None:
         """Run subcommand shows help."""

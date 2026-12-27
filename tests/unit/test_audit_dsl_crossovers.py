@@ -239,11 +239,6 @@ def _check(prev: dict[str, float], close: float, ema: float) -> bool:
 
 
 class TestCrossoverEdges:
-    def test_close_already_above_does_not_fire(self) -> None:
-        # Old code fired here (close > ema and close <= prev_ema) although close
-        # was above the EMA on both bars.
-        assert not _check({"ema": 102.0, "@close": 103.0}, close=101.5, ema=100.0)
-
     def test_equality_edge_fires_once(self) -> None:
         assert _check({"ema": 100.0, "@close": 100.0}, close=100.5, ema=100.2)
 

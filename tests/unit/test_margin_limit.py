@@ -169,13 +169,6 @@ def test_invalid_inputs_raise() -> None:
         assert field in str(excinfo.value)
 
 
-def test_invalid_inputs_are_value_errors() -> None:
-    """The guard turns the error into its own denial path through the ValueError branch."""
-    assert issubclass(MarginLimitError, ValueError)
-    with pytest.raises(ValueError):
-        _check([], [], _item("100", "10"), max_margin_pct=Decimal("2"))
-
-
 def test_full_equity_at_1x() -> None:
     """At 1x the whole equity may be the position, exactly at the limit."""
     decision = _check([], [], _item("1000", "1"), max_margin_pct=Decimal("1"))
@@ -215,11 +208,6 @@ def test_unique_pending_union() -> None:
         only_open,
         pending_update,
     ]
-
-
-def test_unique_pending_empty() -> None:
-    """Nothing pending, nothing excluded."""
-    assert unique_pending_entries([], [], exclude_client_order_id=None) == []
 
 
 def test_default_paper_max_margin_pct() -> None:

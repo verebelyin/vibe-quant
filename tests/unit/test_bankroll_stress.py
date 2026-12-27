@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import re
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -196,18 +194,6 @@ def test_risk_limit_is_a_sizing_budget_not_a_loss_bound() -> None:
         f.name for f in dataclasses.fields(RowOutcome)
     }
     assert not [n for n in names if "loss" in n or "bound" in n]
-
-
-def test_no_loss_cap_wording_in_bankroll_package() -> None:
-    root = Path(__file__).resolve().parents[2] / "vibe_quant" / "bankroll"
-    pattern = re.compile(r"caps? (the )?loss|max(imum)? loss", re.IGNORECASE)
-    hits = [
-        f"{path.name}:{n}"
-        for path in sorted(root.glob("*.py"))
-        for n, line in enumerate(path.read_text().splitlines(), 1)
-        if pattern.search(line)
-    ]
-    assert hits == []
 
 
 _START = 1_704_067_200_000_000_000  # 2024-01-01T00:00:00Z

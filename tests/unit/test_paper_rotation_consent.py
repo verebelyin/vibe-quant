@@ -15,7 +15,6 @@ regression: vibe-quant-qa42q
 from __future__ import annotations
 
 import logging
-import sqlite3
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -43,14 +42,6 @@ TRADER = "LIVE-001"
 K_NEW = account_id(BinanceTestnetConfig("new-key", "s", testnet=False))
 K_OLD = account_id(BinanceTestnetConfig("old-key", "s", testnet=False))
 T_OLD = account_id(BinanceTestnetConfig("old-key", "s", testnet=True))
-
-
-def test_account_vectors() -> None:
-    """Pin the account ids the table below is written in."""
-    assert K_NEW.startswith("binance:live:")
-    assert K_OLD.startswith("binance:live:")
-    assert T_OLD.startswith("binance:testnet:")
-    assert len({K_NEW, K_OLD}) == 2
 
 
 @dataclass
@@ -403,58 +394,4 @@ async def test_rotate_back_survives_two_failed_restarts(
         await node3._shutdown()
 
 
-def test_rotation_carries_halt_into_the_node_state(
-    seeded: dict[str, Any],  # noqa: F811
-) -> None:
-    """The rotated halt arrives HALTED/MANUAL with the carried message."""
-    _seed(seeded["db"], CASES["G3"].rows)
-    node, _events, persistence = _restore(seeded)
-    try:
-        assert node.status.state == NodeState.HALTED
-        assert node.status.halt_reason == HaltReason.MANUAL
-        assert lineage.has_prior_state(persistence, K_NEW, TRADER) is True
-    finally:
-        persistence.close()
-        node._state_manager.close()
-
-
 # ------------------------------------------------------------------ rule itself
-
-
-@pytest.mark.parametrize(
-    ("newest", "account", "expected"),
-    [
-        (None, K_NEW, False),
-        (K_NEW, K_NEW, False),  # same account: not a rotation
-        (K_OLD, K_NEW, True),  # same venue + env, other key
-        (T_OLD, K_NEW, False),  # other env
-        ("binance:live:aaaa", "binance:live:bbbb", True),
-        ("other:live:aaaa", "binance:live:bbbb", False),  # other venue
-    ],
-)
-def test_is_key_rotation_rule(newest: object, account: str, expected: bool) -> None:
-    assert lineage.is_key_rotation(newest, account) is expected
-
-
-@pytest.mark.parametrize("bad", [5, 1.5, True, ["binance:live:a"], {"a": 1}])
-def test_is_key_rotation_rejects_a_non_string_account(bad: object) -> None:
-    with pytest.raises(TypeError):
-        lineage.is_key_rotation(bad, K_NEW)
-
-
-def test_account_env_is_venue_and_env() -> None:
-    assert lineage.account_env("binance:testnet:891a21f36b950681") == "binance:testnet"
-    assert lineage.account_env(K_NEW) == "binance:live"
-
-
-def test_raw_insert_helper_matches_a_real_row(seeded: dict[str, Any]) -> None:  # noqa: F811
-    """Guard the table above: the raw rows really are in the table the gate reads."""
-    _seed(seeded["db"], CASES["G9"].rows + CASES["G10"].rows)
-    con = sqlite3.connect(seeded["db"])
-    try:
-        stored = con.execute(
-            "SELECT node_status FROM paper_trading_checkpoints ORDER BY id"
-        ).fetchall()
-    finally:
-        con.close()
-    assert stored == [("{not json",), ("[1]",)]

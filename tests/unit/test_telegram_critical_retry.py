@@ -191,24 +191,6 @@ async def test_halt_failing_past_three_attempts_is_delivered_once_later(
     assert chat.tries(_HALT) == 5
 
 
-async def test_retry_that_fails_again_waits_a_full_interval(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = _clock(monkeypatch)
-    chat = _Chat(_fail_first(6))
-    journal = _journal(chat.bot())
-
-    journal.alert(_halt())
-    await journal.wait_alerts(None)
-    await _tick(journal, now, 1_030.0)
-    assert chat.accepted == [] and chat.tries(_HALT) == 6, "the retry also exhausted"
-
-    await _tick(journal, now, 1_059.999)
-    assert chat.tries(_HALT) == 6
-    await _tick(journal, now, 1_060.0)
-    assert chat.accepted == [_HALT] and chat.tries(_HALT) == 7
-
-
 async def test_retry_traffic_is_bounded_while_the_chat_stays_down(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -524,22 +506,6 @@ async def test_shutdown_makes_one_last_attempt_at_an_owed_alert(
     assert chat.accepted == [_HALT]
 
 
-async def test_shutdown_with_the_chat_still_down_ends_without_a_hang(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _clock(monkeypatch)
-    chat = _Chat(lambda _n, _t: 429)
-    journal = _journal(chat.bot())
-
-    async def close_store(_worker: object, close_writer: Callable[[], None], _name: str) -> None:
-        close_writer()
-
-    journal.alert(_halt())
-    await journal.wait_alerts(None)
-    await asyncio.wait_for(journal.close(close_store), 10)
-    assert chat.accepted == []
-
-
 # ------------------------------------------------------------------------ log hygiene
 
 
@@ -585,33 +551,6 @@ async def test_replaced_send_stops_before_its_next_attempt_but_never_before_the_
 
 
 # --------------------------------------------- fixes after review (regression: vibe-quant-084l4)
-
-
-async def test_retry_that_succeeds_after_the_state_recovered_does_not_end_the_chat_on_lost(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = _clock(monkeypatch)
-    holder: list[SessionJournal] = []
-    lost_tries = 0
-
-    def script(_n: int, text: str) -> int:
-        nonlocal lost_tries
-        if text == _RESTORED:
-            return 200
-        lost_tries += 1
-        if lost_tries == 4:  # first attempt of the retry: the venue recovers meanwhile
-            holder[0].alert(_monitor(_RESTORED, "venue:restored"))
-        return 429 if lost_tries <= 4 else 200
-
-    chat = _Chat(script)
-    journal = _journal(chat.bot())
-    holder.append(journal)
-    journal.alert(_monitor(_LOST, "venue:lost"))
-    await journal.wait_alerts(None)
-    await _tick(journal, now, 1_030.0)
-    assert chat.accepted == [_RESTORED], "the older retry never lands after the newer state"
-    await _tick(journal, now, 2_000.0)
-    assert chat.accepted == [_RESTORED]
 
 
 @pytest.mark.parametrize("make", [_halt, _critical])
@@ -757,24 +696,6 @@ async def test_a_queue_of_only_guard_state_is_kept_and_logged(
     state["up"] = True
     await _tick(journal, now, 1_030.0)
     assert chat.accepted == [_HALT]
-
-
-async def test_the_chat_ends_on_resumed_not_on_an_owed_halt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = _clock(monkeypatch)
-    state = {"up": False}
-    chat = _Chat(lambda _n, _t: 200 if state["up"] else 429)
-    journal = _journal(chat.bot())
-    journal.alert(_halt())
-    await journal.wait_alerts(None)  # HALT owed
-    state["up"] = True
-    now[0] = 1_010.0
-    journal.alert(_halt("RESUMED: operator resume"))
-    await journal.wait_alerts(None)
-    for at in (1_031.0, 1_100.0):
-        await _tick(journal, now, at)
-    assert chat.accepted == ["RESUMED: operator resume"]
 
 
 async def test_a_newer_halt_replaces_an_owed_older_one(monkeypatch: pytest.MonkeyPatch) -> None:

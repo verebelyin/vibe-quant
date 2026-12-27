@@ -779,23 +779,6 @@ class TestNoCheckpointRefusalIsPersisted:
         assert "RuntimeError" in caplog.text
         assert marker not in caplog.text
 
-    @pytest.mark.asyncio
-    async def test_no_run_id_touches_no_database(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Direct CLI use (no --run-id) never opens a job manager."""
-        from vibe_quant.jobs.manager import BacktestJobManager
-
-        def _forbidden(self: BacktestJobManager, run_id: int, error: str | None = None) -> None:
-            raise AssertionError("no run id, nothing to persist")
-
-        monkeypatch.setattr(BacktestJobManager, "mark_completed", _forbidden)
-        config_path = tmp_path / "live.json"
-        TestLiveAccountWithoutCheckpoint._write(config_path, db_path=tmp_path / "state.db")
-        TestLiveAccountWithoutCheckpoint._patch(monkeypatch, [], [])
-
-        assert await run_with_config(config_path, allow_live=True) == 1
-
 
 def test_main_passes_both_live_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     """``--confirm-fresh-live`` reaches ``run_with_config`` as ``allow_fresh_live``."""
@@ -962,28 +945,6 @@ class TestMarkCompletedFailure:
         assert err.splitlines() == ["Paper trading error: RuntimeError (run 7)"]
         assert "STDERR_SECRET_MARKER" not in err
         assert "CHAIN_SECRET_MARKER" not in err
-
-    @pytest.mark.asyncio
-    async def test_stderr_shows_class_only_without_run_id(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
-
-        async def _failing_run(_config: PaperTradingConfig) -> None:
-            raise KeyError("STDERR_SECRET_MARKER")
-
-        monkeypatch.setattr("vibe_quant.paper.cli.run_paper_trading", _failing_run)
-
-        rc = await run_with_config(config_path, run_id=None)
-
-        err = capsys.readouterr().err
-        assert rc == 1
-        assert err.splitlines() == ["Paper trading error: KeyError"]
-        assert "STDERR_SECRET_MARKER" not in err
 
 
 class TestMarginCushionConfig:

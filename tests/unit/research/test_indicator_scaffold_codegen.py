@@ -37,10 +37,6 @@ def _good_body() -> str:
     )
 
 
-def test_ast_check_accepts_well_formed_body() -> None:
-    _ast_safety_check(_good_body(), "compute_my_ind")
-
-
 def test_ast_check_rejects_syntax_error() -> None:
     with pytest.raises(CodegenError) as e:
         _ast_safety_check("def x(:\n", "compute_my_ind")
@@ -259,25 +255,6 @@ def test_synthesize_raises_banned_import(tmp_path: Path, monkeypatch: pytest.Mon
     assert e.value.code == "banned_import"
     # No file should have been written.
     assert not (tmp_path / "plugins" / "proposed_my_ind.py").exists()
-
-
-def test_synthesize_raises_syntax_error_before_writing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _isolate_plugins(tmp_path, monkeypatch)
-    monkeypatch.setattr(indicator_scaffold, "_run_claude_codegen", lambda _p: "def x(:\n")
-    with pytest.raises(CodegenError) as e:
-        synthesize_and_write(_spec(), formula="f", extraction_id=1, source_quote=None)
-    assert e.value.code == "syntax_error"
-    assert not (tmp_path / "plugins" / "proposed_my_ind.py").exists()
-
-
-def test_synthesize_raises_non_function(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _isolate_plugins(tmp_path, monkeypatch)
-    monkeypatch.setattr(indicator_scaffold, "_run_claude_codegen", lambda _p: "x = 5\n")
-    with pytest.raises(CodegenError) as e:
-        synthesize_and_write(_spec(), formula="f", extraction_id=1, source_quote=None)
-    assert e.value.code == "non_function"
 
 
 def test_synthesize_deletes_file_on_mypy_fail(

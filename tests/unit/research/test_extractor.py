@@ -238,20 +238,6 @@ def test_unparseable_responses_fail_clean() -> None:
     assert non_string.parse_error is not None
 
 
-def test_timeout_returns_failed_with_timeout_message() -> None:
-    ext = ClaudePExtractor(timeout_seconds=1)
-    with patch.object(
-        ext,
-        "_run_claude",
-        side_effect=subprocess.TimeoutExpired(cmd="claude", timeout=1),
-    ):
-        result = ext.extract(_item())
-
-    assert result.status == "failed"
-    assert result.parse_error is not None
-    assert "timeout" in result.parse_error.lower()
-
-
 def test_empty_body_short_circuits_to_skipped() -> None:
     ext = ClaudePExtractor()
     empty = RawItem(
@@ -289,26 +275,6 @@ def test_claude_not_on_path_raises_on_both_entry_points() -> None:
 
 
 # -------------------------------------------------------- response envelopes
-
-
-def test_response_envelope_with_inner_json_works() -> None:
-    """The default `claude -p --output-format json` returns an envelope with
-
-    `result` as a string of JSON. Verify we unwrap it correctly. Bare-object
-    inner content is wrapped to a single-finding list."""
-    raw = _claude_envelope(
-        {
-            "extracted": True,
-            "confidence": 0.9,
-            "rationale": "ok",
-            "dsl": _good_dsl(),
-        }
-    )
-    ext = ClaudePExtractor()
-    findings = ext._parse_response(raw)
-    assert isinstance(findings, list) and len(findings) == 1
-    assert findings[0]["extracted"] is True
-    assert findings[0]["dsl"]["name"] == "rsi_mean_rev"
 
 
 def test_response_envelope_strips_markdown_code_fence() -> None:

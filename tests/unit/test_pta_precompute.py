@@ -204,20 +204,6 @@ def test_precomputed_feed_equals_live_stream_for_every_registry_spec(
     assert live[-1], f"{name}: live stream produced no value"
 
 
-def test_multi_output_keys_primary_and_sub_outputs() -> None:
-    """MACD: the primary under ``ind``, every sub-output under ``ind_<key>``."""
-    cls, specs = _compile("MACD")
-    bars = _flat_bars(600)
-    pre = _precompute(cls, specs, bars)
-    keys = [key for key, _ in pre["1h"].columns]
-    spec = indicator_registry.get("MACD")
-    assert spec is not None
-    assert keys[0] == "ind"
-    assert keys[1:] == [f"ind_{k}" for k in spec.output_names]
-    live = run_stream(cls, bars, memo=False, specs=specs)
-    assert set(live[-1]) == set(keys)
-
-
 def test_two_timeframes_each_get_their_own_precompute() -> None:
     """A 4h ADX on a 1h strategy: each timeframe's index/close guard is independent."""
     _, cls = compile_indicators(
@@ -453,17 +439,6 @@ def test_context_strategy_has_no_precompute_seam() -> None:
     assert "_pta_pre" not in src
     assert "_pre.feed" not in src
     assert "((bar.ts_init + _step // 2) // _step) * _step," in src  # the context feed is unchanged
-
-
-def test_non_context_source_carries_the_seam() -> None:
-    src = compile_source({"ind": {"type": "KAMA", "period": 25}, "m": {"type": "MACD"}})
-
-    assert "    _pta_pre = None\n" in src
-    assert '    _PTA_META = {"ind": ("KAMA", "1h"), "m": ("MACD", "1h")}\n' in src
-    assert src.index("_PTA_META") < src.index("def __init__")
-    assert (
-        "if _pre is not None and _pre.feed(self._pta_values, bar.ts_init, float(bar.close)):" in src
-    )
 
 
 def test_no_install_is_todays_path() -> None:

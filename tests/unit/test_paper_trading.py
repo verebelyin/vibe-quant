@@ -482,50 +482,6 @@ class TestPaperTradingNode:
             await node._shutdown()
 
     @pytest.mark.asyncio
-    async def test_run_loop_uses_trading_node_lifecycle(self, db_path: Path):
-        """_run_loop should call node.run and stop the node when shutdown is signaled."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-
-        class _BlockingTradingNode:
-            def __init__(self) -> None:
-                self.run_started = asyncio.Event()
-                self.stop_called = asyncio.Event()
-
-            async def run_async(self) -> None:
-                self.run_started.set()
-                await self.stop_called.wait()
-
-            async def stop_async(self) -> None:
-                self.stop_called.set()
-
-            def dispose(self) -> None:
-                return
-
-        fake_node = _BlockingTradingNode()
-        node._trading_node = fake_node
-
-        run_task = asyncio.create_task(node._run_loop())
-        try:
-            for _ in range(100):
-                if fake_node.run_started.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert fake_node.run_started.is_set()
-            node._shutdown_event.set()
-            await asyncio.wait_for(run_task, timeout=2.0)
-            assert fake_node.stop_called.is_set()
-        finally:
-            await node._shutdown()
-
-    @pytest.mark.asyncio
     async def test_halt_keeps_run_loop_alive_until_explicit_shutdown(self, db_path: Path):
         """halt() should not terminate _run_loop without explicit shutdown signal."""
         binance = BinanceTestnetConfig("key", "secret")

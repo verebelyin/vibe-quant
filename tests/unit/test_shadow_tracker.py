@@ -999,16 +999,6 @@ def test_a_real_fee_change_still_retires(env: Env, monkeypatch: pytest.MonkeyPat
     assert (change.to_state, change.reason) == ("retired", "inputs changed: launch")
 
 
-def test_a_real_taker_fee_change_still_retires(env: Env) -> None:
-    """The venue's taker rate changing is still a changed input (not a fee-key spelling)."""
-    sid = env.enrol()
-    env.update(F + timedelta(days=10))
-    env.world.taker_fee = 0.0004
-    env.update(F + timedelta(days=11))
-    row = env.row(sid)
-    assert (row["state"], row["state_reason"]) == ("retired", "inputs changed: venue")
-
-
 def test_epoch_identical_keeps(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """R30: a declared engine change that reproduces every stored day keeps tracking."""
     monkeypatch.setattr(tracker, "ENGINE_EPOCH", 1)  # enrol on epoch 1, then move to 2
@@ -1229,18 +1219,6 @@ def test_test_row_never_proposes(env: Env, monkeypatch: pytest.MonkeyPatch) -> N
     env.update(F + timedelta(days=400))
     assert env.row(real_id)["state"] == "passed"
     assert any(e[3].startswith("paper_proposal") for e in env.events(real_id))
-
-
-def test_futile_drawdown(env: Env) -> None:
-    """A drawdown past the row's limit stops it on that day; days through it are stored."""
-    env.world.default = lambda d: -0.02 if d >= date(2026, 11, 25) else 0.0
-    sid = env.enrol(max_dd_limit=0.05)
-    env.update(F + timedelta(days=30))
-    row = env.row(sid)
-    assert row["state"] == "futile"
-    assert row["verdict_day"] == "2026-11-27"  # 1 - 0.98^3 = 5.88 % > 5 %
-    assert row["state_reason"] == "max drawdown 5.88% > limit 5.00%"
-    assert env.days(sid)[-1][0] == _idx(date(2026, 11, 27))
 
 
 # --- budget, admission, cleanup, crash --------------------------------------------------

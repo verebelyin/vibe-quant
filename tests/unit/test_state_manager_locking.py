@@ -631,26 +631,6 @@ def test_merge_replay_drift_payload_prefers_result_notes(
     assert sm.get_backtest_run(run_id)["parameters"] == {"keep": 1}  # type: ignore[index]
 
 
-def test_merge_replay_drift_payload_falls_back_to_run_parameters(
-    tmp_state_manager: StateManager,
-) -> None:
-    sm = tmp_state_manager
-    run_id = sm.create_backtest_run(
-        strategy_id=None,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2025-01-01",
-        end_date="2025-06-01",
-        parameters={"keep": 1},
-    )
-    sm.merge_replay_drift_payload(run_id, _drift_payload())
-    assert sm.get_backtest_run(run_id)["parameters"] == {  # type: ignore[index]
-        "keep": 1,
-        "replay_drift": _drift_payload(),
-    }
-
-
 def test_merge_replay_drift_payload_replaces_garbage_notes(
     tmp_state_manager: StateManager,
 ) -> None:

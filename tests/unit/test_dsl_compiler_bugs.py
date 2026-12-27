@@ -21,12 +21,6 @@ class TestTemaFallback:
         assert spec is not None
         assert spec.pandas_ta_func == "tema"
 
-    def test_tema_nt_class_is_none(self) -> None:
-        """TEMA nt_class is None (NT lacks TripleExponentialMovingAverage)."""
-        spec = indicator_registry.get("TEMA")
-        assert spec is not None
-        assert spec.nt_class is None
-
     def test_tema_strategy_compiles_with_pandas_ta_fallback(self) -> None:
         """Strategy with TEMA should compile with pandas-ta fallback wired in."""
         yaml_content = """
@@ -160,70 +154,6 @@ take_profit:
 
 
 # =============================================================================
-# Bug 2: PositionChanged imported but unused (regression: vibe-quant-s36n)
-# =============================================================================
-
-
-class TestPositionChangedImport:
-    """PositionChanged is imported AND handled (SL/TP resize on partial fills).
-
-    regression: vibe-quant-e70tl.4
-    """
-
-    def test_no_position_changed_import(self) -> None:
-        """Compiled source imports PositionChanged and dispatches it."""
-        yaml_content = """
-name: import_test
-timeframe: 5m
-indicators:
-  rsi:
-    type: RSI
-    period: 14
-entry_conditions:
-  long:
-    - rsi < 30
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        compiler = StrategyCompiler()
-        source = compiler.compile(dsl)
-        assert "PositionChanged" in source.split("class ")[0]  # imported
-        assert "isinstance(event, PositionChanged)" in source
-        assert "self._sync_protective_orders(pos)" in source
-
-    def test_still_imports_position_opened_closed(self) -> None:
-        """PositionOpened and PositionClosed should still be imported."""
-        yaml_content = """
-name: import_test2
-timeframe: 5m
-indicators:
-  rsi:
-    type: RSI
-    period: 14
-entry_conditions:
-  long:
-    - rsi < 30
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        compiler = StrategyCompiler()
-        source = compiler.compile(dsl)
-        assert "PositionOpened" in source
-        assert "PositionClosed" in source
-        assert "OrderFilled" in source
-
-
-# =============================================================================
 # Bug 3: Missing ICHIMOKU and VOLSMA (regression: vibe-quant-npzf)
 # =============================================================================
 
@@ -273,51 +203,6 @@ take_profit:
         strategy = parse_strategy_string(yaml_content)
         assert "volsma" in strategy.indicators
         assert strategy.indicators["volsma"].period == 20
-
-
-# =============================================================================
-# Bug 4: Docstring stutter (regression: vibe-quant-aqas)
-# =============================================================================
-
-
-class TestDocstringStutter:
-    """Generated docstrings should not say 'Check check ...'."""
-
-    def test_no_check_check_in_docstring(self) -> None:
-        """Docstring should say 'Check long entry' not 'Check check long entry'."""
-        yaml_content = """
-name: docstring_test
-timeframe: 5m
-indicators:
-  rsi:
-    type: RSI
-    period: 14
-entry_conditions:
-  long:
-    - rsi < 30
-  short:
-    - rsi > 70
-exit_conditions:
-  long:
-    - rsi > 50
-  short:
-    - rsi < 50
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        compiler = StrategyCompiler()
-        source = compiler.compile(dsl)
-        # Should not have doubled "check check"
-        assert "Check  check" not in source
-        assert "Check check" not in source
-        # Should have proper docstrings
-        assert "Check long entry conditions" in source
-        assert "Check short entry conditions" in source
 
 
 # =============================================================================

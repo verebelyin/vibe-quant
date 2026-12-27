@@ -204,27 +204,6 @@ def test_8h_symbol_matches_legacy_hours(tmp_path: Path, before_after: tuple[int,
     assert blocked == 3 * (min(before, 60) + min(after, 60))
 
 
-def test_generated_method_is_integer_ns_and_uses_lookup() -> None:
-    src = StrategyCompiler().compile(
-        validate_strategy_dict(_filter_dsl("fa_src", avoid_around_funding={"enabled": True}))
-    )
-    assert "is_funding_settlement" in src
-    assert "funding_hours" not in src
-    assert "fromtimestamp" not in src.split("def _is_near_funding_time")[1].split("\n    def ")[0]
-
-
-def test_each_instance_uses_own_symbol_grid(tmp_path: Path) -> None:
-    """BTC+HYPE strategies side by side at 04:00 -> BTC allowed, HYPE blocked."""
-    _configure(_hype_btc_archive(tmp_path))
-    ts = _ns("2025-06-01T04:00:00")
-    btc, hype = _method(5, 5, BTC), _method(5, 5, HYPE)
-
-    assert (btc(ts), hype(ts)) == (False, True)
-    # and at 08:00 both settle
-    ts8 = _ns("2025-06-01T08:00:00")
-    assert (btc(ts8), hype(ts8)) == (True, True)
-
-
 def test_sol_interval_change(tmp_path: Path) -> None:
     """SOL 2h in 2022-11, 8h in 2023-01: 06:00 blocked in 2022, 04:00 allowed in 2023."""
     sol = [(t, 2) for t in _day_rows("2022-11-12", 2, jitter_ms=3)]

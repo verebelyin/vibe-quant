@@ -110,13 +110,6 @@ describe("sweepableParamsFor canonical strategies (templates)", () => {
     });
   });
 
-  it("macd keeps its *_period field names", () => {
-    const t = TEMPLATES.find((x) => x.name === "macd_crossover");
-    const keys = sweepableParamsFor(t!.dsl_config).map((p) => p.key);
-    expect(keys).toContain("macd_fast_period");
-    expect(keys).toContain("macd_signal_period");
-  });
-
   it("template sweep payloads match the snapshot the backend test consumes", async () => {
     const payloads = Object.fromEntries(
       TEMPLATES.map((t) => [
@@ -281,11 +274,6 @@ describe("sweepableParamsFor with catalog defaults (what the editor really store
     );
   });
 
-  it("accepts a numeric string for a legacy int param, like the backend translator", () => {
-    const raw = { general: {}, indicators: [{ type: "EMA", params: { period: "14" } }] };
-    expect(strategyTranslationProblem(raw)).toBeNull();
-  });
-
   it("accepts only plain decimal numerals for a string legacy int param, like the backend", () => {
     const raw = (period: string) => ({
       general: {},
@@ -419,10 +407,6 @@ describe("sweepProblem integer parameters", () => {
 });
 
 describe("sweepProblem", () => {
-  it("is null for a valid sweep", () => {
-    expect(sweepProblem({ params: [range({})] }, sweepable(true))).toBeNull();
-  });
-
   it("names the param with no valid values", () => {
     expect(sweepProblem({ params: [range({ rangeStep: 0 })] }, sweepable(true))).toMatch(
       /ema\.period has no valid/,

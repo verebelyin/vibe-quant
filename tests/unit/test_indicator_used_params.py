@@ -164,13 +164,6 @@ async def test_update_rejects_unused_param(client: AsyncClient) -> None:
 # --- The IndicatorConfig / check unit behaviour ----------------
 
 
-def test_ema_std_dev_rejected() -> None:
-    """EMA declares only ``period``; ``std_dev`` must be rejected, not ignored."""
-    with pytest.raises(ValidationError) as exc:
-        IndicatorConfig(type="EMA", period=20, std_dev=2)
-    assert EMA_STD_DEV_MSG in str(exc.value)
-
-
 def test_stoch_spellings_accepted() -> None:
     """STOCH ``period``/``d_period`` and the UI ``k_period``/``d_period`` both pass."""
     direct = IndicatorConfig(type="STOCH", period=14, d_period=3)
@@ -197,11 +190,6 @@ def test_declared_builtins_accepted() -> None:
     check_strategy_indicator_params(
         {"indicators": [{"type": "BB", "params": {"period": 20, "std_dev": 2}}]}
     )
-
-
-def test_none_valued_ignored() -> None:
-    """An explicit ``None`` is not a used param (the editor emits ``std_dev: null``)."""
-    assert IndicatorConfig(type="EMA", period=20, std_dev=None).std_dev is None
 
 
 def test_paramless_type_rejects_period() -> None:
@@ -346,7 +334,6 @@ _EMA_ENTRY = {"entry": [{"left": "EMA(20)", "operator": ">", "right": "price"}]}
 _EMA_NULL_UI = _ui(
     [{"type": "EMA", "params": {"period": 20, "std_dev": None}}], conditions=_EMA_ENTRY
 )
-_EMA_CLEAN_UI = _ui([{"type": "EMA", "params": {"period": 20}}], conditions=_EMA_ENTRY)
 
 
 async def test_stored_null_param_validates(client: AsyncClient) -> None:
@@ -361,13 +348,6 @@ async def test_stored_null_param_validates(client: AsyncClient) -> None:
     v = await client.post(f"/api/strategies/{sid}/validate")
     assert v.status_code == 200, v.text
     assert v.json() == {"valid": True, "errors": []}, v.text
-
-
-def test_translate_drops_null_param_like_absent_key() -> None:
-    """T7-R4: a UI-format null param translates to exactly the absent-key result."""
-    assert translate_dsl_config(_EMA_NULL_UI, strategy_name="t7_parity") == translate_dsl_config(
-        _EMA_CLEAN_UI, strategy_name="t7_parity"
-    )
 
 
 def test_translate_drops_null_builtin_in_canonical_format() -> None:

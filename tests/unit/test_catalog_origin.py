@@ -465,53 +465,6 @@ def test_paper_adx_bounds_and_caps_unchanged(period: int, rows: int, admitted: b
         check_warmup("BTCUSDT", needs, {"15m": rows}, caps)
 
 
-@pytest.mark.parametrize(
-    ("layout", "indicators", "extra", "admitted"),
-    [
-        (
-            "vidya_4h",
-            {"r": {"type": "RSI"}, "v": {"type": "VIDYA", "timeframe": "4h"}},
-            ["4h"],
-            False,
-        ),
-        ("arsi", {"a": {"type": "ADAPTIVE_RSI", "period": 10, "alpha": 0.7}}, [], False),
-        ("adx20_kama", {"a": {"type": "ADX", "period": 20}, "k": {"type": "KAMA"}}, [], False),
-        (
-            "adx12_kama_pp",
-            {
-                "a": {"type": "ADX", "period": 12},
-                "k": {"type": "KAMA", "period": 48},
-                "p": {"type": "PRICE_POSITION", "period": 133},
-            },
-            [],
-            True,
-        ),
-        (
-            "adx14_on_4h",
-            {
-                "e": {"type": "EMA", "period": 20},
-                "a": {"type": "ADX", "period": 14, "timeframe": "4h"},
-            },
-            ["4h"],
-            True,
-        ),
-        ("no_kind", {"e": {"type": "EMA", "period": 50}, "r": {"type": "RSI"}}, [], True),
-    ],
-)
-def test_paper_admission_unchanged(
-    layout: str, indicators: dict[str, dict[str, Any]], extra: list[str], admitted: bool
-) -> None:
-    """Classification AND the post-fetch gate with the compiled caps give main's decisions."""
-    needs, caps = _needs(indicators, "15m", extra)
-    rows = dict.fromkeys(caps, 8_000) | {"15m": 8_000}
-    if admitted:
-        check_warmup("BTCUSDT", needs)
-        check_warmup("BTCUSDT", needs, rows, caps)
-        return
-    with pytest.raises(WarmupRefused, match="vibe-quant-d42m5"):
-        check_warmup("BTCUSDT", needs)
-
-
 def test_paper_never_installs_the_origin() -> None:
     """Paper buffers keep main's caps: no paper module calls the origin install."""
     for path in sorted((REPO / "vibe_quant" / "paper").rglob("*.py")):

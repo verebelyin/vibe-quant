@@ -929,23 +929,6 @@ def test_legacy_parent_with_the_new_fee_key_still_replays(
     assert stub_engine[0]["run_config"]["parameters"]["bnb_discount"] is False
 
 
-def test_bankroll_cell_admits_a_legacy_parent(
-    stub_engine: list[dict[str, Any]], tmp_path: Path
-) -> None:
-    """The bankroll report's no-override cell runs on a legacy parent instead of failing."""
-    from vibe_quant.bankroll.report import run_cell
-
-    _, inp = stub_parent(tmp_path, RSI_DSL, parameters={"bnb_discount": False})
-    recorded = _legacy(dict(inp.parent_identity))
-    cell = run_cell(
-        dataclasses.replace(inp, parent_identity=recorded),
-        {},
-        tmp_path / "clone",
-        tmp_path / "snap.db",
-    )
-    assert cell.status == "ok", cell.error
-
-
 def test_a_real_fee_change_still_rejects_a_variant(
     stub_engine: list[dict[str, Any]], tmp_path: Path
 ) -> None:

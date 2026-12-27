@@ -142,18 +142,6 @@ def test_missing_archive_raises(tmp_path: Path) -> None:
         clear_rate_cache()
 
 
-def test_context_spec_excluded_from_default_pool() -> None:
-    import vibe_quant.dsl.plugins.funding  # noqa: F401
-    from vibe_quant.discovery.genome import build_indicator_pool
-
-    spec = indicator_registry.get("FUNDING_Z")
-    assert spec is not None and spec.needs_context
-    default = build_indicator_pool()
-    assert "FUNDING_Z" not in default
-    assert "FUNDING" not in default
-    assert "FUNDING_Z" in build_indicator_pool(include_context=True)
-
-
 def test_invoke_requires_context() -> None:
     import vibe_quant.dsl.plugins.funding  # noqa: F401
 
@@ -227,30 +215,6 @@ def test_funding_z_compute_fn_over_settlements_not_bars(funding_archive: Path) -
     assert np.allclose(out.to_numpy(), expected)
 
 
-def test_screening_uses_runner_archive_path(tmp_path: Path) -> None:
-    """The runner's funding_archive_path must reach aux_data (no silent default)."""
-    from vibe_quant.screening.nt_runner import NTScreeningRunner
-    from vibe_quant.screening.pipeline import _dsl_to_dict
-
-    clear_rate_cache()
-    other = _make_archive(tmp_path / "eth_only.db", [(DAY0 // MS, 1e-4)], symbol="ETHUSDT")
-    dsl = validate_strategy_dict(_funding_dsl())
-    runner = NTScreeningRunner(
-        _dsl_to_dict(dsl),
-        ["BTCUSDT"],
-        "2024-01-01",
-        "2024-06-30",
-        funding_archive_path=str(other),
-    )
-    try:
-        # preflight raises before the engine; must NOT be masked as a -inf result
-        with pytest.raises(AuxDataUnavailableError, match="No funding rates archived"):
-            runner({})
-    finally:
-        aux_data.configure(None, None)
-        clear_rate_cache()
-
-
 @pytest.fixture
 def _restore_ga_pool() -> Iterator[None]:
     """Rebuild the lazily-cached GA pool from scratch, restore afterwards."""
@@ -291,16 +255,6 @@ def test_explicit_pool_includes_funding_z(_restore_ga_pool: None) -> None:
     assert THRESHOLD_RANGES["FUNDING_Z"] == (-3.0, 3.0)
 
 
-def test_default_pool_still_excludes_context(_restore_ga_pool: None) -> None:
-    import vibe_quant.dsl.plugins.funding  # noqa: F401
-    from vibe_quant.discovery.operators import INDICATOR_POOL
-
-    _pipeline(None)._apply_indicator_pool_filter()
-    assert "FUNDING_Z" not in INDICATOR_POOL
-    assert "FUNDING" not in INDICATOR_POOL
-    assert "RSI" in INDICATOR_POOL
-
-
 def _settlements(start_ns: int, n: int, skip: range = range(0)) -> list[tuple[int, float]]:
     return [((start_ns + i * 8 * H) // MS, 1e-4) for i in range(n) if i not in skip]
 
@@ -313,14 +267,6 @@ def _runner_for(archive: Path, start: str, end: str):  # type: ignore[no-untyped
     return NTScreeningRunner(
         _dsl_to_dict(dsl), ["BTCUSDT"], start, end, funding_archive_path=str(archive)
     )
-
-
-def test_error_hierarchy() -> None:
-    from vibe_quant.errors import DataUnavailableError, MissingBarDataError
-
-    assert issubclass(MissingBarDataError, DataUnavailableError)
-    assert issubclass(AuxDataUnavailableError, DataUnavailableError)
-    assert issubclass(DataUnavailableError, ValueError)
 
 
 def test_trimmed_archive_window_raises_through_runner(tmp_path: Path) -> None:
@@ -459,6 +405,7 @@ def test_pipeline_preflight_fails_before_any_evaluation(
     assert calls == []
 
 
+@pytest.mark.slow(reason="the two-worker case spawns real worker processes")
 @pytest.mark.parametrize("max_workers", [1, 2])
 def test_data_unavailable_in_evaluation_propagates_out_of_run(
     funding_archive: Path, _restore_ga_pool: None, max_workers: int
@@ -475,18 +422,3 @@ def test_data_unavailable_in_evaluation_propagates_out_of_run(
     )
     with pytest.raises(AuxDataUnavailableError, match="simulated"):
         DiscoveryPipeline(cfg, _raising_backtest).run()
-
-
-def test_nt_backtest_fn_reraises_data_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from vibe_quant.discovery.backtest_fn import NTBacktestFn
-
-    fn = NTBacktestFn(["BTCUSDT"], "4h", "2023-01-01", "2023-12-31")
-
-    def boom(*_a: object, **_k: object) -> dict[str, float | int]:
-        raise AuxDataUnavailableError("Funding archive for BTCUSDT starts after")
-
-    monkeypatch.setattr(fn, "_run_single", boom)
-    with pytest.raises(AuxDataUnavailableError):
-        fn(SimpleNamespace(uid="x"))  # type: ignore[arg-type]

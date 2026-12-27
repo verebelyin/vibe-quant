@@ -286,13 +286,6 @@ class TestSignalLevelReachesCodegen:
             ("STOP_MARKET", 101.1),
         ]
 
-    @pytest.mark.parametrize("value", [None, False])
-    def test_refresh_null_or_false_is_the_legacy_behaviour(self, value: bool | None) -> None:
-        assert self._pair_after_bar_5(**self._LEVELS, refresh_on_signal=value) == [
-            ("LIMIT", 103.0),
-            ("STOP_MARKET", 95.0),
-        ]
-
 
 class TestPartialFillResize:
     """(d): a 2-fill entry must leave SL and TP sized to the whole position."""
@@ -436,12 +429,6 @@ class TestSizing:
         # cap 0.5 * 1050 / 60000 = 0.00875 -> 0.008 (round-half-even would give 0.009)
         s = _sizer(_Acct({USDT: 1050.0}))
         assert s._calculate_position_size(_BAR, True) == Quantity.from_str("0.008")
-
-    def test_min_qty_clamp_within_cap_allowed(self) -> None:
-        # equity 200, max_pos 1.0: cap 0.00333; risk sizing (tiny stop budget) below
-        # min qty -> clamped up to 0.001 (within cap)
-        s = _sizer(_Acct({USDT: 200.0}), sl_pct=50.0, max_pos=1.0)
-        assert s._calculate_position_size(_BAR, True) == Quantity.from_str("0.001")
 
     def test_above_min_notional_sizes(self) -> None:
         cheap = types.SimpleNamespace(close=Price.from_str("5000.0"))

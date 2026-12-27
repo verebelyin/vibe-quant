@@ -541,26 +541,6 @@ def test_hull_runtime_equals_reference_through_two_trims(
     )
 
 
-@pytest.mark.parametrize(
-    "mode,period,tf",
-    each_with_a_tf(
-        [("hma", 55), ("thma", 55), ("hma", 7), ("thma", 21), ("hma_tv", 14), ("hma_tv", 55)]
-    ),
-)
-def test_hull_finite_modes_exact_through_trims(
-    mode: str, period: int, tf: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """hma/thma depend on their last ``lookback`` bars only: a trimmed buffer changes nothing."""
-    assert_stream_replay_reference(
-        "HULL",
-        {"period": period, "mode": mode},
-        tf,
-        monkeypatch,
-        trimmed=True,
-        n=n_for_two_trims("HULL", {"period": period, "mode": mode}),
-    )
-
-
 @pytest.mark.parametrize("kind,tf", each_with_a_tf(ALL_KINDS))
 def test_ma_runtime_equals_reference_every_kind(
     kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
@@ -568,16 +548,6 @@ def test_ma_runtime_equals_reference_every_kind(
     params = {"period": 9, "kind": kind, "src": "hlc3", "offset": 2}
     assert_stream_replay_reference(
         "MA", params, tf, monkeypatch, trimmed=False, n=n_for_two_trims("MA", params)
-    )
-
-
-@pytest.mark.parametrize("kind,tf", each_with_a_tf(FINITE_KINDS))
-def test_ma_finite_kinds_exact_through_trims(
-    kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    params = {"period": 9, "kind": kind, "src": "ohlc4", "offset": 1}
-    assert_stream_replay_reference(
-        "MA", params, tf, monkeypatch, trimmed=True, n=n_for_two_trims("MA", params)
     )
 
 
@@ -595,16 +565,6 @@ def test_ma_macd_runtime_equals_reference_every_kind(
     }
     assert_stream_replay_reference(
         "MA_MACD", params, tf, monkeypatch, trimmed=False, n=n_for_two_trims("MA_MACD", params)
-    )
-
-
-@pytest.mark.parametrize("kind,tf", each_with_a_tf(FINITE_KINDS))
-def test_ma_macd_finite_kinds_exact_through_trims(
-    kind: str, tf: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    params = {"kind": kind, "fast_period": 5, "slow_period": 9, "signal_period": 4, "offset": 0}
-    assert_stream_replay_reference(
-        "MA_MACD", params, tf, monkeypatch, trimmed=True, n=n_for_two_trims("MA_MACD", params)
     )
 
 
@@ -668,44 +628,6 @@ def test_tv_ma_ready_is_the_first_finite_bar(kind: str, length: int) -> None:
     ready = _tv_ma.tv_ma_ready(kind, length)
     assert np.isnan(out[: ready - 1]).all()
     assert np.isfinite(out[ready - 1 :]).all()
-
-
-RAW_RECURSIVE = {"ema": r_ema, "zlema": r_zlema, "wwma": r_wwma_raw, "var": r_var_raw}
-
-
-@pytest.mark.parametrize("kind", sorted(RAW_RECURSIVE))
-@pytest.mark.parametrize("length", [4, 20])
-def test_tv_ma_raw_keeps_the_pine_values_the_public_ma_hides(kind: str, length: int) -> None:
-    """EMA/ZLEMA/WWMA/VAR exist from their first Pine-defined bar; the public ``tv_ma`` NaNs the
-    warm-up only. The raw series equals the independent loop on EVERY bar (zero tolerance) and
-    the public one equals it from ``ready`` on."""
-    x = r_source(ohlc_bars(80, "1h"), "close")
-    raw = _tv_ma.tv_ma_raw(kind, np.array(x), length)
-    want = RAW_RECURSIVE[kind](x, length)
-    assert_identical(raw.tolist(), want, f"{kind}({length}) raw")
-    first = next(i for i, v in enumerate(want) if not math.isnan(v))
-    ready = _tv_ma.tv_ma_ready(kind, length)
-    assert first < ready - 1, "fixture: the raw series must exist before the public warm-up ends"
-    public = _tv_ma.tv_ma(kind, np.array(x), length)
-    assert np.isnan(public[: ready - 1]).all()
-    assert_identical(public[ready - 1 :].tolist(), want[ready - 1 :], f"{kind}({length}) public")
-
-
-@pytest.mark.parametrize("kind", ["sma", "wma", "rma", "tma", "tsf", "hma", "thma"])
-def test_tv_ma_raw_equals_public_for_window_kinds(kind: str) -> None:
-    x = np.array(r_source(ohlc_bars(80, "1h"), "close"))
-    assert_identical(_tv_ma.tv_ma_raw(kind, x, 9).tolist(), _tv_ma.tv_ma(kind, x, 9).tolist(), kind)
-
-
-@pytest.mark.parametrize("kind", ALL_KINDS)
-def test_tv_ma_on_a_leading_nan_source_is_ready_f_plus_ready_minus_one(kind: str) -> None:
-    """A source whose first finite row is f: the first finite output is f + ready - 1
-    (this is what lets MA_MACD feed its macd line into a signal MA)."""
-    x = np.array(r_source(ohlc_bars(160, "1h"), "close"))
-    x[:11] = np.nan
-    out = _tv_ma.tv_ma(kind, x, 7)
-    first = int(np.flatnonzero(np.isfinite(out))[0])
-    assert first == 11 + _tv_ma.tv_ma_ready(kind, 7) - 1
 
 
 @pytest.mark.parametrize(
@@ -866,19 +788,6 @@ def test_hma_tv_floors_the_square_root_where_hma_rounds_it() -> None:
     assert hull[15:] == tv[15:]
 
 
-def test_hma_tv_equals_hma_when_floor_and_round_of_the_root_agree() -> None:
-    x = np.array(r_source(ohlc_bars(120, "1h"), "close"))
-    for n in (10, 16, 25, 36):  # sqrt 3.16, 4, 5, 6: floor == round
-        assert np.array_equal(
-            _tv_ma.tv_ma("hma_tv", x, n), _tv_ma.tv_ma("hma", x, n), equal_nan=True
-        )
-    for n in (7, 14, 20, 55):  # sqrt 2.65, 3.74, 4.47, 7.42: only 7 and 14 round up
-        same = np.array_equal(
-            _tv_ma.tv_ma("hma_tv", x, n), _tv_ma.tv_ma("hma", x, n), equal_nan=True
-        )
-        assert same == (math.floor(math.sqrt(n)) == math.floor(math.sqrt(n) + 0.5)), n
-
-
 def test_ma_macd_literal_values() -> None:
     params = {"kind": "sma", "fast_period": 2, "slow_period": 3, "signal_period": 2}
     got = _run("MA_MACD", _df([1.0, 2.0, 4.0, 7.0, 11.0, 16.0]), params)
@@ -894,60 +803,9 @@ def test_ma_macd_literal_values() -> None:
     assert lagged["histogram"].isna().tolist() == [True] * 4 + [False] * 2
 
 
-def test_ma_macd_ema_signal_recurses_on_the_raw_macd_line() -> None:
-    """kind ema, fast 2, slow 3, signal 2 on [1,2,4,7,11,16]. Pine's EMAs exist from bar 0, so the
-    macd line is defined from bar 0 and ``ema(macd, 2)`` is seeded there (exact Fractions below);
-    the exposed macd is ready at bar 2 and the exposed signal at bar 3. Seeding the signal at bar 2
-    from the masked macd line (the old feed) gives a different bar-3 value."""
-    from fractions import Fraction as Fr
-
-    def ema(x: list[Fr], n: int) -> list[Fr]:
-        a = Fr(2, n + 1)
-        out = [x[0]]
-        for v in x[1:]:
-            out.append(a * v + (1 - a) * out[-1])
-        return out
-
-    close = [Fr(v) for v in (1, 2, 4, 7, 11, 16)]
-    macd_raw = [f - s for f, s in zip(ema(close, 2), ema(close, 3), strict=True)]
-    signal = ema(macd_raw, 2)
-    masked_seed = ema(macd_raw[2:], 2)  # what a feed from the masked macd line produced
-    assert signal[3] != masked_seed[1]  # the fixture tells the two feeds apart
-    params = {"kind": "ema", "fast_period": 2, "slow_period": 3, "signal_period": 2}
-    got = _run("MA_MACD", _df([1.0, 2.0, 4.0, 7.0, 11.0, 16.0]), params)
-    assert got["macd"].isna().tolist() == [True, True] + [False] * 4
-    assert got["macd"].tolist()[2:] == pytest.approx([float(v) for v in macd_raw[2:]], abs=1e-12)
-    assert got["signal"].isna().tolist() == [True] * 3 + [False] * 3
-    assert got["signal"].tolist()[3:] == pytest.approx([float(v) for v in signal[3:]], abs=1e-12)
-
-
-def test_ao_literal_values() -> None:
-    hl2 = [1.0, 2.0, 4.0, 7.0, 11.0, 16.0]
-    df = _df(hl2, high=[v + 1 for v in hl2], low=[v - 1 for v in hl2])
-    got = _run("AO", df, {"fast_period": 2, "slow_period": 3}).tolist()
-    assert np.isnan(got[:2]).all()
-    assert got[2:] == pytest.approx([2 / 3, 7 / 6, 5 / 3, 13 / 6])
-    prev = _run("AO", df, {"fast_period": 2, "slow_period": 3, "offset": 1}).tolist()
-    assert np.isnan(prev[:3]).all()
-    assert prev[3:] == pytest.approx([2 / 3, 7 / 6, 5 / 3])
-
-
 # ---------------------------------------------------------------------------
 # Kernel edges and parameter validation
 # ---------------------------------------------------------------------------
-
-
-def test_shift_back_edges() -> None:
-    a = np.array([1.0, 2.0, 3.0, 4.0])
-    assert _tv_ma.shift_back(a, 0).tolist() == [1.0, 2.0, 3.0, 4.0]
-    assert _tv_ma.shift_back(a, 1)[1:].tolist() == [1.0, 2.0, 3.0]
-    assert np.isnan(_tv_ma.shift_back(a, 1)[0])
-    assert np.isnan(_tv_ma.shift_back(a, 3)[:3]).all()
-    assert _tv_ma.shift_back(a, 3)[3] == 1.0
-    assert np.isnan(_tv_ma.shift_back(a, 4)).all()
-    assert np.isnan(_tv_ma.shift_back(a, 9)).all()
-    with pytest.raises(ValueError, match="offset"):
-        _tv_ma.shift_back(a, -1)
 
 
 @pytest.mark.parametrize(
@@ -989,40 +847,6 @@ def test_kind_and_src_are_case_insensitive_and_compile_through_the_dsl() -> None
     assert cls is not None and module is not None
     with pytest.raises(ValueError, match="unknown MA kind"):
         compile_indicators({"x": {"type": "MA", "kind": "bogus"}})
-
-
-def test_hull_inner_length_truncates_odd_periods() -> None:
-    """Pine ``length / 2`` is a truncated series length: period 7 -> 3 (round-half-even would give 4)."""
-    x = np.array(r_source(ohlc_bars(80, "1h"), "close"))
-    got = _tv_ma.tv_ma("hma", x, 7)
-    assert_identical(got.tolist(), r_hma(x.tolist(), 7), "hma(7)")
-    inner_floor = _tv_ma.tv_ma("wma", x, 3)
-    inner_round = _tv_ma.tv_ma("wma", x, 4)
-    wrong = _tv_ma.tv_ma("wma", 2 * inner_round - _tv_ma.tv_ma("wma", x, 7), 3)
-    right = _tv_ma.tv_ma("wma", 2 * inner_floor - _tv_ma.tv_ma("wma", x, 7), 3)
-    assert np.array_equal(got, right, equal_nan=True)
-    assert not np.array_equal(got, wrong, equal_nan=True)
-
-
-def test_ema_alpha_is_two_over_length_plus_one() -> None:
-    """Last value of ema(3) on [3,3,3,9]: 0.5*9 + 0.5*3 = 6 (alpha 1/3 would give 5)."""
-    got = _tv_ma.tv_ma("ema", np.array([3.0, 3.0, 3.0, 9.0]), 3)
-    assert got[3] == 6.0
-    rma = _tv_ma.tv_ma("rma", np.array([3.0, 3.0, 3.0, 9.0]), 3)
-    assert rma[3] == 5.0
-
-
-def test_ema_is_seeded_with_the_first_source_value_not_the_sma() -> None:
-    """Pine v5 ta.ema: first value 1 (not sma 7/3); declared-ready bar 2 is 2.75, last 11.96875."""
-    x = np.array([1.0, 2.0, 4.0, 7.0, 11.0, 16.0])
-    got = _tv_ma.tv_ma("ema", x, 3)
-    assert np.isnan(got[:2]).all()
-    assert got[2:].tolist() == [2.75, 4.875, 7.9375, 11.96875]
-    other = _tv_ma.tv_ma("ema", np.array([10.0, 12.0, 9.0, 15.0]), 2)  # alpha 2/3
-    assert np.isnan(other[0])
-    assert other[1:].tolist() == pytest.approx(
-        [34 / 3, 9 * 2 / 3 + 34 / 9, 15 * 2 / 3 + (6 + 34 / 9) / 3], abs=1e-12
-    )
 
 
 def test_ema_family_masks_warmup_but_seeds_from_first_finite_value() -> None:

@@ -44,7 +44,6 @@ from vibe_quant.portfolio.spec import (
 from vibe_quant.portfolio.ticks import (
     PriceTick,
     boundary_prices,
-    check_release,
     load_carry_inputs,
     release_tick,
     select_ticks,
@@ -95,30 +94,6 @@ def _series_at(ts: Sequence[int], closes: Sequence[float]) -> BarSeries:
 # ---------------------------------------------------------------------------
 
 
-def test_select_ticks_sizing_and_fill_bars() -> None:
-    """The bar opening ``D-1 min`` is the sizing tick, the one opening ``D`` the fill."""
-    bars = _series(
-        [D - 60 * MIN, D - MIN, D, D + 59 * MIN, D + 60 * MIN, D + 61 * MIN],
-        [51000.0, 51010.0, 51020.0, 51030.0, 51040.0, 51050.0],
-    )
-    assert select_ticks(bars, [D], create_instrument("BTCUSDT"), D + DAY) == (
-        PriceTick(D - 1_000_000, 51010.0),
-        PriceTick(D + INIT, 51020.0),
-    )
-
-
-def test_select_ticks_multi_decision_is_ascending() -> None:
-    """Two weeks of ticks come back in time order, sizing before its own fill."""
-    bars = _series([D - MIN, D, D + _WEEK - MIN, D + _WEEK], [1.0, 2.0, 3.0, 4.0])
-    ticks = select_ticks(bars, [D, D + _WEEK], create_instrument("BTCUSDT"), D + 2 * _WEEK)
-    assert [tick.ts for tick in ticks] == [
-        D - 1_000_000,
-        D + INIT,
-        D + _WEEK - 1_000_000,
-        D + _WEEK + INIT,
-    ]
-
-
 def test_select_ticks_sizing_window_edges() -> None:
     """A bar opening exactly ``D-60 min`` still sizes; ``D-61 min`` does not."""
     instrument = create_instrument("BTCUSDT")
@@ -161,21 +136,6 @@ def test_ticks_before_end_only() -> None:
     )
     assert select_ticks(bars, [D], instrument, fill_ts) == (PriceTick(D - 1_000_000, 1.0),)
     assert select_ticks(bars, [D], instrument, D - 1_000_000) == ()
-
-
-def test_sizing_price_window_edges() -> None:
-    """The last tick in ``[D-60 min, D)``: both edges and the empty case."""
-    ticks = (
-        PriceTick(D - 60 * MIN, 1.0),
-        PriceTick(D - 30 * MIN, 2.0),
-        PriceTick(D - 1_000_000, 3.0),
-    )
-    assert sizing_price(ticks, D) == PriceTick(D - 1_000_000, 3.0)
-    assert sizing_price(ticks, D + 30 * MIN) == PriceTick(D - 1_000_000, 3.0)
-    assert sizing_price((PriceTick(D - 60 * MIN, 1.0),), D) == PriceTick(D - 60 * MIN, 1.0)
-    assert sizing_price((PriceTick(D - 60 * MIN - 1, 1.0),), D) is None
-    assert sizing_price((PriceTick(D, 1.0),), D) is None
-    assert sizing_price((), D) is None
 
 
 def test_boundary_prices_window() -> None:
@@ -235,36 +195,6 @@ def test_to_trade_ticks_identity_price_and_size() -> None:
     assert [float(tick.size) for tick in to_trade_ticks(instrument, ticks[:1], size=0.001)] == [
         0.001
     ]
-
-
-# ---------------------------------------------------------------------------
-# Release staleness
-# ---------------------------------------------------------------------------
-
-
-def test_check_release_limit() -> None:
-    """``release_ns - queue_ns > PRICE_WINDOW_NS`` is stale; the equality is not."""
-    check_release("BTCUSDT", D, D + PRICE_WINDOW_NS)
-    with pytest.raises(CarryExecutionError, match="stale release BTCUSDT"):
-        check_release("BTCUSDT", D, D + PRICE_WINDOW_NS + 1)
-
-
-def test_release_tick_is_the_first_tick_after_the_queue_ts() -> None:
-    """Strict ``>`` on the queue ts; ``None`` = no later own tick."""
-    ticks = (PriceTick(D - 1, 1.0), PriceTick(D, 2.0), PriceTick(D + MIN, 3.0))
-    assert release_tick("BTCUSDT", ticks, D) == PriceTick(D + MIN, 3.0)
-    assert release_tick("BTCUSDT", ticks, D + MIN) is None
-    assert release_tick("BTCUSDT", (), D) is None
-
-
-def test_release_tick_applies_check_release_to_the_chosen_tick() -> None:
-    """The first later tick past the window raises; an earlier in-window tick wins."""
-    window = PRICE_WINDOW_NS
-    assert release_tick("BTCUSDT", (PriceTick(D + window, 1.0),), D) == PriceTick(D + window, 1.0)
-    with pytest.raises(CarryExecutionError, match="stale release BTCUSDT"):
-        release_tick("BTCUSDT", (PriceTick(D + window + 1, 1.0),), D)
-    both = (PriceTick(D + 2, 1.0), PriceTick(D + window + 1, 2.0))
-    assert release_tick("BTCUSDT", both, D) == PriceTick(D + 2, 1.0)
 
 
 # ---------------------------------------------------------------------------

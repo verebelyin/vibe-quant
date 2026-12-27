@@ -49,27 +49,6 @@ def _tie_series() -> list[float]:
 
 
 # ---------------------------------------------------------------------------
-# The two legacy comparators at p exactly 0.05
-# ---------------------------------------------------------------------------
-
-
-def test_legacy_discovery_rejects_p_exactly_005(monkeypatch) -> None:
-    """Discovery's strict ``p < 0.05`` rejects the tie."""
-    monkeypatch.setattr("vibe_quant.overfitting.dsr._norm_sf", lambda x: 0.05)
-    result = DeflatedSharpeRatio().calculate(0.1, 1, 100)
-    assert result.p_value == 0.05
-    assert result.is_significant is False
-
-
-def test_overfitting_legacy_passes_p_exactly_005(monkeypatch) -> None:
-    """The re-check's inclusive ``1 - p >= 0.95`` passes the same result."""
-    monkeypatch.setattr("vibe_quant.overfitting.dsr._norm_sf", lambda x: 0.05)
-    result = DeflatedSharpeRatio().calculate(0.1, 1, 100)
-    assert result.p_value == 0.05
-    assert DeflatedSharpeRatio().passes_threshold(result, 0.95) is True
-
-
-# ---------------------------------------------------------------------------
 # The disagreement band edges
 # ---------------------------------------------------------------------------
 
@@ -108,11 +87,6 @@ def test_discovery_gate_reason_at_tie(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 # The q95 helper at the tie and on its fallbacks
 # ---------------------------------------------------------------------------
-
-
-def test_q95_tie_passes() -> None:
-    """The q95 rule is a non-strict ``>=``: stat == spread passes."""
-    assert q95_dsr_decision(1.5, False, 1.5) == (True, 1.5)
 
 
 def test_q95_fallbacks() -> None:

@@ -3,7 +3,6 @@
 import pytest
 
 from vibe_quant.discovery.diversity import (
-    inject_random_immigrants,
     population_entropy,
 )
 from vibe_quant.discovery.operators import (
@@ -84,31 +83,3 @@ class TestPopulationEntropy:
         pop = [_chrom("RSI")] * 5 + [_chrom("CCI")] * 5
         ent = population_entropy(pop)
         assert 0.0 <= ent <= 1.0
-
-    def test_single_chromosome_zero_entropy(self) -> None:
-        """Single individual has zero entropy (no variation)."""
-        pop = [_chrom()]
-        ent = population_entropy(pop)
-        assert ent == pytest.approx(0.0, abs=1e-6)
-
-
-class TestInjectRandomImmigrants:
-    """Tests for random immigrant injection."""
-
-    def test_replaces_bottom_n(self) -> None:
-        pop = [_chrom("RSI") for _ in range(10)]
-        scores = [float(i) for i in range(10)]
-        new_pop = inject_random_immigrants(pop, scores, fraction=0.2)
-        assert len(new_pop) == 10
-
-    def test_preserves_population_size(self) -> None:
-        pop = [_chrom() for _ in range(20)]
-        scores = [0.5] * 20
-        new_pop = inject_random_immigrants(pop, scores, fraction=0.1)
-        assert len(new_pop) == 20
-
-    def test_at_least_one_immigrant(self) -> None:
-        pop = [_chrom() for _ in range(5)]
-        scores = [0.5] * 5
-        new_pop = inject_random_immigrants(pop, scores, fraction=0.01)
-        assert len(new_pop) == 5

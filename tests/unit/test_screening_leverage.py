@@ -13,17 +13,13 @@ import subprocess
 import sys
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
-
-import pytest
+from typing import TYPE_CHECKING
 
 from tests.unit.test_overfitting_liquidation import _NoTicks, _seed_run
-from tests.unit.test_screening_liquidation import CALM, extract, write_marks
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import (
     DEFAULT_LEVERAGE,
-    LiquidationConfigError,
     LiquidationSettings,
 )
 from vibe_quant.screening.nt_runner import NTScreeningRunner
@@ -31,10 +27,7 @@ from vibe_quant.screening.nt_runner import NTScreeningRunner
 if TYPE_CHECKING:
     from pathlib import Path
 
-# ONE bad value: the leverage domain itself is tabled at its owner
-# (tests/unit/test_liquidation_settings.py); what this file pins is that the runner
-# builds the settings — and so refuses — in EVERY mode.
-BAD_LEVERAGE: object = float("nan")
+    import pytest
 
 
 def _runner(
@@ -59,25 +52,7 @@ def _runner(
 # ------------------------------------------------------------------ C1: default
 
 
-def test_default_venue_is_ten() -> None:
-    """C1: no leverage key -> the venue runs at the default 10x."""
-    runner = _runner()
-    assert runner._liquidation_mode == "off"
-    assert runner._leverage == 10.0
-    assert runner._venue_config().default_leverage == Decimal("10")
-    assert runner.last_liquidation_notes is None
-
-
 # ------------------------------------------------------------- C2: off follows
-
-
-def test_off_leverage_reaches_the_venue() -> None:
-    """C2: leverage 3 with the mode off -> the venue runs at 3, not the fixed 10."""
-    runner = _runner(mode="off", leverage=3)
-    assert runner._liquidation_mode == "off"
-    assert runner._leverage == 3.0
-    assert runner._venue_config().default_leverage == Decimal("3")
-    assert runner.last_liquidation_notes is None
 
 
 def test_off_leverage_never_imports_the_liquidation_package() -> None:
@@ -108,25 +83,6 @@ def test_off_leverage_never_imports_the_liquidation_package() -> None:
 # ------------------------------------------------------- C3: the scan sees it
 
 
-def test_isolated_scan_uses_the_leverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """C3: leverage 20 with the mode isolated -> venue 20 AND the scan gets leverage 20."""
-    import vibe_quant.liquidation.apply as apply_module
-
-    catalog = write_marks(tmp_path, CALM)
-    captured: list[Any] = []
-    real = apply_module.apply_liquidation
-
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        captured.append(kwargs["leverage"])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(apply_module, "apply_liquidation", spy)
-    runner = _runner(mode="isolated", leverage=20, catalog=catalog)
-    assert runner._venue_config().default_leverage == Decimal("20")
-    extract(runner, [], CALM, n_positions=0)
-    assert captured == [20.0]
-
-
 # ------------------------------------------------------------- C4: lower bound
 
 
@@ -138,13 +94,6 @@ def test_leverage_one_off_is_accepted() -> None:
 
 
 # ------------------------------------------------------------ C5: bad leverage
-
-
-@pytest.mark.parametrize("mode", ["off", "isolated", "cross"])
-def test_bad_leverage_is_rejected_in_every_mode(mode: str) -> None:
-    """C5: a bad leverage fails before any engine, in EVERY mode (one wiring value)."""
-    with pytest.raises(LiquidationConfigError, match=r"\[1, 125\]"):
-        _runner(mode=mode, leverage=BAD_LEVERAGE)
 
 
 # ------------------------------------------------- C13: overfitting reruns

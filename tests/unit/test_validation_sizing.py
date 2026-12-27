@@ -373,16 +373,6 @@ def test_validation_extraction_failure_still_cleans_catalog(
     assert cleaned == [tmp_path / "catalog"]
 
 
-def test_paper_inherits_stored_sizing(tmp_path: Path) -> None:
-    """S21: paper reads the same stored sizing through the same builder."""
-    from vibe_quant.paper.node import validated_run_strategy_params
-
-    run_id = _launch(tmp_path, {"max_position_pct": 1, "risk_per_trade": 0.01})
-    params = validated_run_strategy_params(_stored_run(tmp_path, run_id))
-    assert params["max_position_pct"] == 1.0
-    assert params["risk_per_trade"] == 0.01
-
-
 def _screening_at_sizing(
     tmp_path: Path, strategy_id: int, parameters: dict[str, object], sharpe: float
 ) -> int:

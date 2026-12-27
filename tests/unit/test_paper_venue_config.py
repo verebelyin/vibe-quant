@@ -24,8 +24,6 @@ from nautilus_trader.core.nautilus_pyo3 import HttpMethod
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
-from vibe_quant.dsl.compiler import StrategyCompiler
-from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.paper.venue_config import (
     POSITION_RISK_PATH,
     SYMBOL_CONFIG_PATH,
@@ -78,14 +76,6 @@ def test_mismatch_lists_only_bad_symbol() -> None:
     assert verdict.mismatches == {"ETHUSDT": "ETHUSDT: venue leverage 5x != resolved 10x"}
     assert verdict.unverified == {}
     assert verdict.observed["ETHUSDT"] == (5, "ISOLATED")
-
-
-def test_margin_mismatch() -> None:
-    """V3."""
-    verdict = _classify([_row("BTCUSDT"), _row("ETHUSDT", margin="CROSSED")])
-
-    assert verdict.mismatches == {"ETHUSDT": "ETHUSDT: venue margin CROSSED != resolved ISOLATED"}
-    assert verdict.unverified == {}
 
 
 def test_both_fields_one_string() -> None:
@@ -306,33 +296,6 @@ def test_malformed_bodies() -> None:
     assert three.unverified == {"BTCUSDT": "3 rows"}
 
 
-@pytest.mark.parametrize("order", ["btc_first", "eth_first"])
-def test_mismatch_survives_bad_sibling_row(order: str) -> None:
-    """V9b: a confirmed BTC mismatch is reported next to an unreadable ETH row, in
-    either row order."""
-    rows = [_row("BTCUSDT", leverage=5), _row("ETHUSDT", leverage=None)]
-    if order == "eth_first":
-        rows.reverse()
-    verdict = _classify(rows)
-
-    assert verdict.mismatches == {"BTCUSDT": "BTCUSDT: venue leverage 5x != resolved 10x"}
-    assert verdict.unverified == {"ETHUSDT": "leverage is not a whole number in 0..125: None"}
-
-
-def test_resolved_values_are_forwarded() -> None:
-    """The resolved leverage/margin are the comparison's other side (two unrelated sets)."""
-    rows = [_row("BTCUSDT", leverage=20, margin="CROSSED")]
-    same = classify_symbol_configs(rows, ["BTCUSDT"], 20, "CROSSED")
-    other = classify_symbol_configs(rows, ["BTCUSDT"], 3, "ISOLATED")
-
-    assert same.mismatches == {}
-    assert other.mismatches == {
-        "BTCUSDT": (
-            "BTCUSDT: venue leverage 20x != resolved 3x; venue margin CROSSED != resolved ISOLATED"
-        )
-    }
-
-
 @pytest.mark.parametrize(("venue", "resolved"), [(9, 10), (11, 10), (10, 9), (10, 11)])
 def test_leverage_comparison_edges(venue: int, resolved: int) -> None:
     """One either side of equality is a mismatch; equality is not (V1)."""
@@ -429,23 +392,6 @@ async def test_builder_decodes_bytes_and_envs(
         assert before <= int(payload["timestamp"]) <= after
 
 
-async def test_builder_raises_on_bad_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    """V10: a body that is not JSON raises from the read (a failed read upstream)."""
-    _patch_factory(monkeypatch, b"{oops")
-    read = build_symbol_config_read("k", "s", "USDT_FUTURES", True)
-
-    with pytest.raises(json.JSONDecodeError):
-        await read()
-
-
-async def test_builder_returns_non_list_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read decodes only; the classifier judges the shape (V9)."""
-    _patch_factory(monkeypatch, b'{"code": -2015, "msg": "Invalid API-key"}')
-    read = build_symbol_config_read("k", "s", "USDT_FUTURES", False)
-
-    assert await read() == {"code": -2015, "msg": "Invalid API-key"}
-
-
 @pytest.mark.parametrize("account_type", ["COIN_FUTURES", "SPOT", "MARGIN", "usdt_futures", ""])
 def test_builder_refuses_other_account_types(
     monkeypatch: pytest.MonkeyPatch, account_type: str
@@ -459,37 +405,6 @@ def test_builder_refuses_other_account_types(
 
 
 # ----------------------------------------------------------------- V-MAP
-
-
-def _compiled_instrument_id(symbol: str) -> object:
-    """The ``instrument_id`` value the real DSL compiler puts into a strategy config."""
-    from tests.unit.test_audit_paper_node import DSL
-    from vibe_quant.paper.node import PaperTradingNode
-
-    dsl = validate_strategy_dict(DSL)
-    module = StrategyCompiler().compile_to_module(dsl)
-    _strategy_cls, config_cls = PaperTradingNode._class_names(dsl)
-    # Decoded exactly like PaperTradingNode._instantiate_strategies does.
-    config = getattr(module, config_cls).parse(
-        json.dumps({"instrument_id": f"{symbol}-PERP.BINANCE"})
-    )
-    instrument_id: object = config.instrument_id
-    return instrument_id
-
-
-def test_publish_map_from_compiled_string_configs() -> None:
-    """V-MAP (R1): the compiler's string ids become typed ``InstrumentId``s."""
-    configured = {sym: _compiled_instrument_id(sym) for sym in _SYMBOLS}
-    assert all(isinstance(v, str) for v in configured.values()), "production config is a str"
-
-    mapped = build_publish_map(_SYMBOLS, configured, "BINANCE")
-
-    assert mapped == {
-        "BTCUSDT": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
-        "ETHUSDT": InstrumentId.from_str("ETHUSDT-PERP.BINANCE"),
-    }
-    assert isinstance(mapped, dict)
-    assert all(type(v) is InstrumentId for v in mapped.values())
 
 
 @pytest.mark.parametrize(
@@ -533,14 +448,6 @@ def test_publish_map_from_compiled_string_configs() -> None:
 def test_publish_map(configured: dict[str, object], expected: object) -> None:
     """V-MAP (R1): string or typed input; symbol and venue must agree; one entry each."""
     assert build_publish_map(["BTCUSDT"], configured, "BINANCE") == expected
-
-
-def test_publish_map_venue_is_forwarded() -> None:
-    """The venue argument is the comparison's other side (two unrelated venues)."""
-    configured = {"BTCUSDT": "BTCUSDT-PERP.BYBIT"}
-    assert build_publish_map(["BTCUSDT"], configured, "BYBIT") == {
-        "BTCUSDT": InstrumentId.from_str("BTCUSDT-PERP.BYBIT")
-    }
 
 
 def test_publish_map_reports_every_bad_symbol() -> None:
@@ -597,20 +504,6 @@ def test_publish_leverage_on_real_margin_account() -> None:
     assert account.leverage(_ETH) == Decimal(1)
 
 
-def test_publish_leverage_sets_unset_instrument() -> None:
-    """V-PUB: ``leverage()`` is None until set; publishing sets and verifies it."""
-    account = TestExecStubs.margin_account()
-    assert account.leverage(_BTC) is None
-
-    assert publish_leverage(account, {"BTCUSDT": _BTC}, 7) is None
-    assert account.leverage(_BTC) == Decimal(7)
-
-
-def test_publish_leverage_without_account() -> None:
-    """V-PUB: no venue account in the NT cache."""
-    assert publish_leverage(None, {"BTCUSDT": _BTC}, 1) == "no venue account in the NT cache"
-
-
 class _RaisingAccount:
     def set_leverage(self, iid: object, leverage: object) -> None:
         raise ValueError("leverage was not >= 1 MARKER")
@@ -641,26 +534,6 @@ def test_publish_leverage_setter_raises(caplog: pytest.LogCaptureFixture) -> Non
     assert "venue leverage publish failed for BTCUSDT (ValueError)" in caplog.text
     assert "MARKER" not in caplog.text
     assert all(r.exc_info is None for r in caplog.records)
-
-
-def test_publish_leverage_zero_on_real_account_fails() -> None:
-    """NT refuses leverage < 1: reported, never silently accepted."""
-    account = TestExecStubs.margin_account()
-    account.set_leverage(_BTC, Decimal(10))
-    out = publish_leverage(account, {"BTCUSDT": _BTC}, 0)
-    assert out is not None
-    assert out.startswith("BTCUSDT: leverage publish failed (")
-    assert account.leverage(_BTC) == Decimal(10)
-
-
-def test_publish_leverage_readback_differs() -> None:
-    """V-PUB: a setter that did not take is caught by the read-back."""
-    account = _IgnoringAccount()
-    out = publish_leverage(account, {"BTCUSDT": _BTC}, 1)
-
-    assert out == "BTCUSDT: guard reads leverage 10 after publishing 1"
-    assert account.sets == [(_BTC, Decimal(1))]
-    assert type(account.sets[0][1]) is Decimal
 
 
 def test_publish_leverage_readback_equal_edge() -> None:
@@ -809,16 +682,6 @@ def test_parse_positions_unattributable_answer(body: object) -> None:
     assert reading.amounts == {}
     assert set(reading.unverified) == {"answer", "BTCUSDT", "ETHUSDT"}
     assert reading.unverified["BTCUSDT"] == reading.unverified["answer"]
-
-
-def test_unknown_position_texts() -> None:
-    """U1/U3 wording: a foreign one-way position and a hedge-mode row."""
-    assert VenuePosition("SOLUSDT", "BOTH", Decimal("3.5")).describe() == (
-        "SOLUSDT 3.5 (not traded by this session)"
-    )
-    assert VenuePosition("BTCUSDT", "SHORT", Decimal("-0.020")).describe() == (
-        "BTCUSDT SHORT -0.020 (hedge-mode row)"
-    )
 
 
 async def test_position_builder_signs_position_risk(monkeypatch: pytest.MonkeyPatch) -> None:

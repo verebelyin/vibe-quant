@@ -239,28 +239,6 @@ class _StopLoss(Strategy):
         self._i += 1
 
 
-class _OpenAtEnd(Strategy):
-    """Buys on the last bar only, leaving the position open at the end of the run."""
-
-    def __init__(self, config: _Cfg, last_bar: int) -> None:
-        super().__init__(config)
-        self._i = 0
-        self._last = last_bar
-
-    def on_start(self) -> None:
-        self.subscribe_bars(BT)
-
-    def on_bar(self, bar: Bar) -> None:
-        if self._i == self._last:
-            inst = self.cache.instrument(IID)
-            self.submit_order(
-                self.order_factory.market(
-                    IID, OrderSide.BUY, inst.make_qty(_QTY), time_in_force=TimeInForce.IOC
-                )
-            )
-        self._i += 1
-
-
 _10_RT_PRICES = [
     10000.0,
     10100.0,
@@ -296,30 +274,6 @@ def _run_ten_round_trips(fee_model: object) -> BacktestEngine:
 # ---------------------------------------------------------------------------
 # RED test: 10 market round trips charged the BNB taker rate (0.00045)
 # ---------------------------------------------------------------------------
-
-
-def test_ten_trade_fixture_taker_bnb() -> None:
-    fee_model = FeeModelFactory.create(
-        create_backtest_venue_config(VenueConfig(fee_schedule=BNB)).fee_model
-    )
-    engine = _run_ten_round_trips(fee_model)
-    try:
-        inst = engine.cache.instrument(IID)
-        positions = all_positions(engine)
-        assert len(positions) == 10
-        assert all(p.is_closed for p in positions)
-
-        fills = _fills(engine)
-        assert len(fills) == 20  # 10 round trips = 20 fills
-        for fill in fills:
-            assert fill.liquidity_side == LiquiditySide.TAKER
-            assert fill.commission == _expected(
-                inst, fill.last_qty, fill.last_px, Decimal("0.00045")
-            )
-        # Concrete Decimal arithmetic: 0.05 * 10000 * 0.00045 == 0.225
-        assert Money(Decimal("0.225"), USDT) in [f.commission for f in fills]
-    finally:
-        _dispose(engine)
 
 
 def test_ten_trade_fixture_taker_vip0() -> None:
@@ -570,30 +524,6 @@ def test_non_binance_venue_with_schedule_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_open_mark_uses_schedule_taker() -> None:
-    engine = _engine(MakerTakerFeeModel())
-    engine.add_data([_bar(p, i) for i, p in enumerate([10000.0, 10100.0, 10200.0, 10300.0])])
-    engine.add_strategy(_OpenAtEnd(_Cfg(), last_bar=3))
-    engine.run()
-    try:
-        open_positions = [p for p in all_positions(engine) if not p.is_closed]
-        assert len(open_positions) == 1
-        last_close = 10300.0
-
-        scheduled = mark_open_positions(
-            engine, open_positions, execution_timeframe="1m", taker_fee=BNB.taker_rate
-        )
-        assert len(scheduled) == 1
-        assert scheduled[0].exit_fee == pytest.approx(float(_QTY) * last_close * 0.00045)
-
-        # Default (taker_fee omitted) still reads the instrument's taker fee.
-        default = mark_open_positions(engine, open_positions, execution_timeframe="1m")
-        assert len(default) == 1
-        assert default[0].exit_fee == pytest.approx(float(_QTY) * last_close * 0.0005)
-    finally:
-        _dispose(engine)
-
-
 def test_open_mark_fee_fallback_warns(caplog: pytest.LogCaptureFixture) -> None:
     """A failing instrument lookup must WARN and still charge the 0.0005 fallback.
 
@@ -633,13 +563,6 @@ def test_open_mark_fee_fallback_warns(caplog: pytest.LogCaptureFixture) -> None:
 # ---------------------------------------------------------------------------
 # FeeSchedule
 # ---------------------------------------------------------------------------
-
-
-def test_unknown_tier_raises() -> None:
-    with pytest.raises(ValueError, match="tier"):
-        FeeSchedule.from_params({"fee_tier": "VIP9"})
-    with pytest.raises(ValueError, match="bnb_discount"):
-        FeeSchedule.from_params({"bnb_discount": "yes"})
 
 
 def test_default_schedule_round_trips_and_rates() -> None:

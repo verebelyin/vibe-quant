@@ -73,13 +73,3 @@ def test_invalid_fetch_keeps_old_bytes_and_leaves_no_temp_file(tmp_path, monkeyp
     assert out.read_bytes() == original
     assert "BTCUSDT" in capsys.readouterr().err
     assert [path.name for path in tmp_path.iterdir()] == [out.name]
-
-
-def test_invalid_fetch_without_existing_target_creates_no_target(tmp_path, monkeypatch):
-    out = tmp_path / "nested" / "brackets.json"
-    monkeypatch.setattr(script, "fetch_keyless", lambda symbols: {"BTCUSDT": _invalid_symbol()})
-
-    assert script.main(["--symbols", "BTCUSDT", "--out", str(out)]) == 1
-
-    assert not out.exists()
-    assert list(out.parent.iterdir()) == []

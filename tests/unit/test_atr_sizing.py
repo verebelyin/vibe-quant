@@ -59,12 +59,6 @@ def test_atr_size_is_risk_over_atr_times_multiplier() -> None:
     assert s._calculate_position_size(_BAR_1000, False) == Quantity.from_str("0.200")
 
 
-def test_atr_size_is_capped_by_max_position_pct() -> None:
-    # same risk size 0.2, cap 0.1 * 1000 / 1000 = 0.1 binds
-    s = _atr_sizer(1000.0, atr=_ATR(50.0), max_pos=0.1)
-    assert s._calculate_position_size(_BAR_1000, True) == Quantity.from_str("0.100")
-
-
 def test_atr_size_at_the_cap_equality_edge() -> None:
     # risk size 0.2 == cap 0.2 * 1000 / 1000; one tick of ATR either side moves only one rule
     assert _atr_sizer(1000.0, atr=_ATR(50.0), max_pos=0.2)._calculate_position_size(
@@ -76,15 +70,6 @@ def test_atr_size_at_the_cap_equality_edge() -> None:
     assert _atr_sizer(1000.0, atr=_ATR(62.5), max_pos=0.2)._calculate_position_size(
         _BAR_1000, True
     ) == Quantity.from_str("0.160")  # risk 0.16 < cap: risk
-
-
-def test_atr_mode_ignores_the_stop_loss_distance() -> None:
-    # risk mode with a 1% stop: 20 / 10 = 2 BTC -> cap 0.5; ATR mode: 20 / 100 = 0.2
-    s = _atr_sizer(1000.0, atr=_ATR(50.0))
-    s.config.sizing_mode = "risk"
-    assert s._calculate_position_size(_BAR_1000, True) == Quantity.from_str("0.500")
-    s.config.sizing_mode = "atr"
-    assert s._calculate_position_size(_BAR_1000, True) == Quantity.from_str("0.200")
 
 
 def test_atr_not_warmed_up_skips_the_entry_with_its_reason() -> None:

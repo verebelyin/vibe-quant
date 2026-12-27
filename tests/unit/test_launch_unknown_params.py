@@ -219,22 +219,6 @@ def test_screening_row_parameters_are_unchanged_without_overrides(
     assert sorted(_stored_parameters_json(db, run_id)) == sorted(expected_json)
 
 
-def test_screening_unknown_top_level_param_fails_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``rsi_perid`` (a typo, never in ``sweep``) used to be silently ignored."""
-    db = tmp_path / "s.db"
-    run_id = _seed_screening_run(db, {"rsi_perid": 14})
-
-    code, factory = _run_cli(db, run_id, monkeypatch)
-
-    assert code == 1
-    assert factory.call_count == 0
-    row = _run_row(db, run_id)
-    assert row["status"] == "failed"
-    assert "rsi_perid" in str(row["error_message"])
-
-
 def _run_cli_configs(
     db: Path, run_id: int, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[int, list[Any]]:

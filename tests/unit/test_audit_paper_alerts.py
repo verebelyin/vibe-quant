@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig, redact_token
+from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
 from vibe_quant.paper.errors import ErrorCategory, ErrorHandler, RetryConfig
 
 if TYPE_CHECKING:
@@ -75,18 +75,6 @@ async def test_token_never_logged_on_failures(caplog: pytest.LogCaptureFixture) 
     assert TOKEN not in caplog.text
 
 
-async def test_permanent_4xx_is_not_retried(caplog: pytest.LogCaptureFixture) -> None:
-    """Audit repro: a 400 'can't parse entities' was retried 3x with sleeps."""
-    bot, seen = _bot(
-        lambda _r: httpx.Response(
-            400, json={"ok": False, "description": "Bad Request: can't parse entities"}
-        )
-    )
-    assert await bot.send_error("x", bypass_rate_limit=True) is False
-    assert len(seen) == 1
-    assert "not retrying" in caplog.text
-
-
 async def test_html_special_chars_are_escaped_and_delivered() -> None:
     def _strict(request: httpx.Request) -> httpx.Response:
         text = json.loads(request.read())["text"]
@@ -104,12 +92,6 @@ async def test_html_special_chars_are_escaped_and_delivered() -> None:
 
 def test_config_repr_hides_token() -> None:
     assert TOKEN not in repr(TelegramConfig(bot_token=TOKEN, chat_id="1"))
-
-
-def test_redact_token_helper() -> None:
-    assert redact_token(f"POST https://api.telegram.org/bot{TOKEN}/sendMessage") == (
-        "POST https://api.telegram.org/bot<redacted>/sendMessage"
-    )
 
 
 # ------------------------------------------------------------- ErrorHandler

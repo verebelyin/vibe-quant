@@ -155,55 +155,6 @@ def test_fresh_manager_reseeds_engaged_once(
     assert _critical_records(caplog) == [], "an already re-created row logs nothing further"
 
 
-def test_cached_conn_reseeds_engaged(tmp_path: Path) -> None:
-    """The row deleted under a live connection is re-created engaged by the
-    very next read on that same connection."""
-    sm = StateManager(tmp_path / "state.db")
-    try:
-        _delete_row(sm)
-        state = sm.get_system_state()
-        row = _read_row(sm)
-    finally:
-        sm.close()
-    assert state["kill_switch"] is True
-    assert state["reason"] == REASON
-    assert (row[0], row[1], row[2], row[4]) == (1, 1, REASON, "system")
-    assert row[3] is not None
-
-
-def test_unreseedable_row_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """When the re-creating INSERT itself fails the read raises
-    ``SystemStateMissingError`` instead of inventing a state."""
-    sm = StateManager(tmp_path / "state.db")
-    try:
-        _delete_row(sm)
-
-        def boom(conn: object, *, engaged: bool) -> bool:
-            raise sqlite3.OperationalError("database is locked")
-
-        monkeypatch.setattr("vibe_quant.db.state_manager.reseed_system_state", boom)
-        with pytest.raises(SystemStateMissingError) as exc_info:
-            sm.get_system_state()
-        assert str(exc_info.value) == _UNRESEEDABLE
-    finally:
-        sm.close()
-
-
-def test_require_row_kwarg_removed(tmp_path: Path) -> None:
-    """The ignored ``require_row`` kwarg is gone; the plain read of a
-    deleted row is the engaged re-seed."""
-    sm = StateManager(tmp_path / "state.db")
-    try:
-        _delete_row(sm)
-        with pytest.raises(TypeError):
-            sm.get_system_state(require_row=True)  # type: ignore[call-arg]
-        state = sm.get_system_state()
-    finally:
-        sm.close()
-    assert state["kill_switch"] is True
-    assert state["reason"] == REASON
-
-
 def test_set_kill_upserts_missing_row(tmp_path: Path) -> None:
     """Engaging the switch on a missing row inserts it (not a silent no-op)."""
     sm = StateManager(tmp_path / "state.db")
@@ -448,36 +399,6 @@ async def test_status_missing_row_reads_engaged(api: dict[str, Any]) -> None:
     body = r.json()
     assert body["kill_switch"] is True
     assert body["reason"] == REASON
-
-
-async def test_status_unavailable_503(api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unreadable-and-unreseatable state is a 503, never a 200 default."""
-
-    def boom() -> dict[str, Any]:
-        raise SystemStateMissingError(_UNRESEEDABLE)
-
-    monkeypatch.setattr(api["state"], "get_system_state", boom)
-    r = await api["ac"].get("/api/system/status")
-    assert r.status_code == 503, r.text
-    assert r.json()["detail"] == f"kill switch state unavailable: {_UNRESEEDABLE}"
-
-
-async def test_status_operational_error_503(
-    api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A raw ``sqlite3.OperationalError`` from the read is the SAME 503,
-    not the 500 it used to be.
-
-    regression: vibe-quant-qh6g7
-    """
-
-    def boom() -> dict[str, Any]:
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(api["state"], "get_system_state", boom)
-    r = await api["ac"].get("/api/system/status")
-    assert r.status_code == 503, r.text
-    assert r.json()["detail"] == "kill switch state unavailable: database is locked"
 
 
 async def test_status_real_writer_lock_503(

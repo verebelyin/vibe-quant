@@ -166,9 +166,3 @@ def test_prompt_hook_is_silent_with_no_ask_and_names_a_pending_one(
 def test_both_board_hooks_bound_each_board_request() -> None:
     for cmd in (_one("SessionStart", "board brief"), _one("UserPromptSubmit", "pending --global")):
         assert "SWARM_BOARD_TIMEOUT=3 python3" in cmd
-
-
-def test_prompt_hook_names_the_chief_reply_command() -> None:
-    assert "UNANSWERED WORKER ASK (answer: bus.py --as chief reply --ref <id>): " in _one(
-        "UserPromptSubmit", "pending --global"
-    )

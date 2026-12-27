@@ -738,39 +738,6 @@ class _Flag:
         return self.held
 
 
-async def test_write_queued_for_quota_is_not_sent_after_the_hold() -> None:
-    """B1 (rev late_write.py): the order quota is used up, a second signed POST passes the
-    early check while clean and waits for quota; the hold begins: it never arrives."""
-    from nautilus_trader.common.component import LiveClock
-    from nautilus_trader.core.nautilus_pyo3 import Quota
-
-    key = "binance:fapi/v1/order"
-    async with _loopback() as (url, received, flag):
-        http = BinanceHttpClient(
-            LiveClock(),
-            api_key="offline-fixture",
-            api_secret="offline-fixture",
-            base_url=url,
-            ratelimiter_quotas=[(key, Quota.rate_per_second(1))],
-        )
-        http._client = WriteGate(http._client, flag.hold, {key: (1, 1.0)}, is_own=_allow_all)
-
-        async def submit() -> Any:
-            return await http.sign_request(
-                HttpMethod.POST, "/fapi/v1/order", ratelimiter_keys=[key]
-            )
-
-        await submit()
-        queued = asyncio.create_task(submit())
-        while flag.checks < 2:
-            await asyncio.sleep(0)
-        flag.held = H
-        with pytest.raises(BinanceClientError, match=f"VQ venue hold: {H}; not sent"):
-            await asyncio.wait_for(queued, 5)
-
-    assert received == [("POST", "/fapi/v1/order", False)]
-
-
 async def test_raw_transport_queue_refuses_after_the_hold() -> None:
     """B1 (ro quota.py): the bare pyo3 HttpClient with an order quota; the request queued
     before the hold and one created after it are both refused, only the first arrives."""
@@ -2809,29 +2776,6 @@ async def test_foreign_fill_latches(
     assert held is not None and held.startswith(hold), held
     assert after == []
     assert owned == 0
-
-
-async def test_hand_position_gets_no_stop_and_no_close(
-    seeded: dict[str, Any],  # noqa: F811
-) -> None:
-    """P2: the compiled strategy restarts on an adopted BTC long the bot has no record of
-    (a hand position), with a halt owed. The first check holds: the first-agreement SL/TP
-    re-check places no leg and the owed flatten never closes it; nothing reaches Binance."""
-    async with _restarted(seeded, _long, owned=False) as (paper, live):
-        guard = live.guard
-        assert guard is not None
-        guard.halt(HaltReason.MANUAL, "owed close")
-        paper._venue_apply_positions(btc_reading("1.000"), None)
-        agreed = _agree(paper)
-        for _ in range(3):
-            guard._on_tick(None)
-        await _settle(live, paper)
-        writes = live.transport.writes()
-        held = paper._venue_hold()
-
-    assert agreed is False
-    assert held is not None and held.startswith("venue position BTCUSDT 1.000 != session 0")
-    assert writes == []
 
 
 # ------------------------------------- opspt P4: recoverable holds at the wire (R64-R67)

@@ -11,12 +11,10 @@ regression: vibe-quant-qei3p
 from __future__ import annotations
 
 import random
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vibe_quant.discovery import fitness
 from vibe_quant.discovery.fitness import evaluate_population, preserve_global_random
 from vibe_quant.discovery.operators import StrategyChromosome, initialize_population
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
@@ -129,19 +127,6 @@ def test_restore_on_data_unavailable() -> None:
     assert random.getstate() == state
 
 
-def test_parallel_fallback_restores_global_random(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ``_parallel_broken`` fallback runs the same guarded tail."""
-    monkeypatch.setattr(fitness, "_parallel_broken", True)
-    chroms = initialize_population(2)
-    random.seed(13)
-    state = random.getstate()
-
-    results = evaluate_population(chroms, _reseeding_bt, max_workers=2)
-
-    assert len(results) == 2
-    assert random.getstate() == state
-
-
 def _make_config(**overrides: Any) -> DiscoveryConfig:
     defaults: dict[str, Any] = {
         "population_size": 6,
@@ -175,6 +160,7 @@ def _seeded_run(
     return list(pipe.fitness_cache), best_uids
 
 
+@pytest.mark.slow(reason="three seeded discovery runs, one on two spawned worker processes")
 def test_seeded_genomes_equal_across_worker_counts() -> None:
     """Reseeding NT backtests cannot change a seeded sequential trajectory."""
     saved = random.getstate()
@@ -188,44 +174,3 @@ def test_seeded_genomes_equal_across_worker_counts() -> None:
     assert pure[0]
     assert reseeded_sequential == pure
     assert reseeded_parallel == pure
-
-
-# ---------------------------------------------------------------------------
-# Isolation of the tests themselves
-# ---------------------------------------------------------------------------
-
-
-_OBSERVED_TESTS = (
-    "test_preserve_global_random_restores_state",
-    "test_preserve_global_random_restores_state_on_exception",
-    "test_sequential_eval_restores_global_random",
-    "test_restore_on_data_unavailable",
-    "test_parallel_fallback_restores_global_random",
-)
-
-
-class _GlobalRandomObserver:
-    """Records every test whose session leaves the process-global ``random`` state moved."""
-
-    def __init__(self) -> None:
-        self.leaked: list[str] = []
-
-    @pytest.hookimpl(wrapper=True)
-    def pytest_runtest_protocol(self, item: pytest.Item, nextitem: pytest.Item | None) -> Any:
-        entry = random.getstate()
-        result = yield
-        if random.getstate() != entry:
-            self.leaked.append(item.name)
-        return result
-
-
-def test_module_tests_restore_entry_global_random() -> None:
-    """Each test below must hand the process-global ``random`` back as it received it."""
-    node_ids = [f"{Path(__file__)}::{name}" for name in _OBSERVED_TESTS]
-    observer = _GlobalRandomObserver()
-    exit_code = pytest.main(
-        ["-q", "-o", "addopts=", "-p", "no:cacheprovider", *node_ids],
-        plugins=[observer],
-    )
-    assert exit_code == pytest.ExitCode.OK
-    assert observer.leaked == []

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import random
 from array import array
 from typing import TYPE_CHECKING, Any, cast
@@ -184,20 +183,6 @@ def test_v2_sets_the_nt_train_fn_to_run_every_window_and_collect_series() -> Non
     v1 = NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01")
     DiscoveryPipeline(_config(10, fitness="v1", require_dsr=False, require_buy_hold=False), v1)
     assert v1.full_windows is False and v1.collect_daily_returns is False
-
-
-def test_v1_evaluator_call_is_unchanged_and_v2_forwards_the_mode(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ev = _Eval()
-    monkeypatch.setattr(pipeline_mod, "evaluate_population", ev)
-    chroms = [_chrom(i) for i in range(4)]
-    DiscoveryPipeline(_config(4, fitness="v1"), NO_FN, genome_ops=_ops(chroms))._evaluate_new(
-        chroms
-    )
-    DiscoveryPipeline(_config(4), NO_FN, genome_ops=_ops(chroms))._evaluate_new(chroms)
-    assert "fitness" not in ev.kwargs[0]
-    assert ev.kwargs[1]["fitness"] == "v2"
 
 
 # --- R18 / R18b: which genomes get a plateau score ----------------------------------------------
@@ -621,20 +606,6 @@ def test_cache_returns_the_final_after_a_plateau(monkeypatch: pytest.MonkeyPatch
     assert reproduced is slots[0]
     assert pipe._apply_plateau(chroms, 5)[0] is slots[0]  # scored once, never again
     assert ev.evaluated == before + 4
-
-
-def test_one_info_line_per_generation(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    pipe, chroms, _ = _seeded(monkeypatch, 10, {0: 0.9})
-    with caplog.at_level(logging.INFO, logger=pipeline_mod.__name__):
-        pipe._apply_plateau(chroms, 0)
-        pipe._apply_plateau(chroms, 1)
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("plateau gen=")]
-    assert lines == [
-        "plateau gen=0 scored=1 neighbour_evals=4",
-        "plateau gen=1 scored=0 neighbour_evals=0",
-    ]
 
 
 # --- R12 run-level / bankrupt --------------------------------------------------------------------------

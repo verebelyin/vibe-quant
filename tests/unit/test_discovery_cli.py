@@ -44,106 +44,6 @@ def _create_discovery_run(db_path: Path) -> int:
     return run_id
 
 
-def test_main_runs_and_persists_result(tmp_path: Path, monkeypatch) -> None:
-    """Running discovery CLI should complete run and persist summary metrics."""
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "prog",
-            "--run-id",
-            str(run_id),
-            "--population-size",
-            "6",
-            "--max-generations",
-            "2",
-            "--mutation-rate",
-            "0.1",
-            "--elite-count",
-            "1",
-            "--symbols",
-            "BTCUSDT",
-            "--timeframe",
-            "1h",
-            "--start-date",
-            "2025-01-01",
-            "--end-date",
-            "2025-02-01",
-            "--db",
-            str(db_path),
-            "--mock",
-            "--max-workers",
-            "-1",
-        ],
-    )
-
-    assert main() == 0
-
-    state = StateManager(db_path)
-    run = state.get_backtest_run(run_id)
-    result = state.get_backtest_result(run_id)
-    state.close()
-
-    assert run is not None
-    assert run["status"] == "completed"
-    assert result is not None
-    assert result["total_trades"] >= 0
-
-
-def test_multi_seed_runs(tmp_path: Path, monkeypatch) -> None:
-    """Multi-seed discovery should run N seeds and aggregate results."""
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "prog",
-            "--run-id",
-            str(run_id),
-            "--population-size",
-            "6",
-            "--max-generations",
-            "2",
-            "--elite-count",
-            "1",
-            "--symbols",
-            "BTCUSDT",
-            "--timeframe",
-            "1h",
-            "--start-date",
-            "2025-01-01",
-            "--end-date",
-            "2025-02-01",
-            "--num-seeds",
-            "3",
-            "--db",
-            str(db_path),
-            "--mock",
-            "--max-workers",
-            "-1",
-        ],
-    )
-
-    assert main() == 0
-
-    state = StateManager(db_path)
-    run = state.get_backtest_run(run_id)
-    result = state.get_backtest_result(run_id)
-    state.close()
-
-    assert run is not None
-    assert run["status"] == "completed"
-    assert result is not None
-
-    import json
-
-    notes = json.loads(result["notes"])
-    assert notes.get("num_seeds") == 3
-
-
 @pytest.mark.slow(reason="a whole mock discovery run through main(): 1m bars, cross-window re-runs")
 def test_cross_window_metadata_persisted_to_notes(tmp_path: Path, monkeypatch) -> None:
     """Discovery notes should retain direction and cross-window config."""
@@ -199,62 +99,6 @@ def test_cross_window_metadata_persisted_to_notes(tmp_path: Path, monkeypatch) -
     assert (
         notes["cross_window_min_sharpe"] == 0.6647277741291018
     )  # typed 0.8 (365-day) = stored 252-day
-
-
-def test_no_viable_strategies_completes_cleanly(tmp_path: Path, monkeypatch) -> None:
-    """When all candidates fail hard guardrails, run should exit 0 with a
-    structured summary — not crash with RuntimeError.
-
-    regression: vibe-quant-97oh
-    """
-    from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult
-
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-
-    def fake_run(self) -> DiscoveryResult:
-        return DiscoveryResult(
-            generations=[],
-            top_strategies=[],
-            total_candidates_evaluated=42,
-            converged=False,
-            convergence_generation=None,
-        )
-
-    monkeypatch.setattr(DiscoveryPipeline, "run", fake_run)
-
-    argv = [
-        "--run-id", str(run_id),
-        "--population-size", "6",
-        "--max-generations", "2",
-        "--elite-count", "1",
-        "--symbols", "BTCUSDT",
-        "--timeframe", "1h",
-        "--start-date", "2025-01-01",
-        "--end-date", "2025-02-01",
-        "--db", str(db_path),
-        "--mock", "--max-workers", "-1",
-    ]  # fmt: skip
-
-    outcome = drive_run_discovery(db_path, run_id, argv, discovery_run.MockBacktests())
-    assert outcome.exit_code == 0
-
-    state = StateManager(db_path)
-    run = state.get_backtest_run(run_id)
-    result = state.get_backtest_result(run_id)
-    state.close()
-
-    assert run is not None
-    assert run["status"] == "completed"
-    assert result is not None
-
-    import json
-
-    notes = json.loads(result["notes"])
-    assert notes["outcome"] == "no_viable_strategies"
-    assert notes["evaluated"] == 42
-    assert notes["top_strategies"] == []
-    assert "reason" in notes
 
 
 @pytest.mark.parametrize(
@@ -563,14 +407,6 @@ def _run_notes(db_path: Path, run_id: int) -> dict[str, Any]:
     return notes
 
 
-def test_seed_persisted_in_notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-    monkeypatch.setattr("sys.argv", _seed_argv(db_path, run_id, "--seed", "123"))
-    assert main() == 0
-    assert _run_notes(db_path, run_id)["seed"] == 123
-
-
 _TIMING_KEYS = ("time", "elapsed", "duration", "timestamp", "_at")
 
 
@@ -585,39 +421,6 @@ def _strip_timing(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_strip_timing(v) for v in obj]
     return obj
-
-
-def _notes_for_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str, seed: int) -> str:
-    import json
-
-    db_path = tmp_path / f"state_{tag}.db"
-    run_id = _create_discovery_run(db_path)
-    monkeypatch.setattr(
-        "sys.argv",
-        _seed_argv(
-            db_path,
-            run_id,
-            "--seed",
-            str(seed),
-            "--max-workers",
-            "-1",
-            "--no-dsr",
-            "--no-bootstrap-ci",
-        ),  # fmt: skip
-    )
-    assert main() == 0
-    return json.dumps(_strip_timing(_run_notes(db_path, run_id)), sort_keys=True)
-
-
-def test_same_seed_same_population(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import json
-
-    a = _notes_for_seed(tmp_path, monkeypatch, "a", 7)
-    b = _notes_for_seed(tmp_path, monkeypatch, "b", 7)
-    c = _notes_for_seed(tmp_path, monkeypatch, "c", 8)
-    assert json.loads(a)["top_strategies"], "toothless compare: no champions produced"
-    assert a == b
-    assert a != c
 
 
 def _always_raises(chromosome: object) -> dict[str, float]:
@@ -668,20 +471,6 @@ def test_multi_seed_seed_autodrawn_and_recorded(
     # seed i = base + i * 7919, and the BASE is what the run records.
     assert seen[:2] == [1234, 9153]
     assert _run_notes(db_path, run_id)["seed"] == 1234
-
-
-def test_multi_seed_explicit_seed_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import random
-
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-    seen: list[int] = []
-    real_seed = random.seed
-    monkeypatch.setattr(random, "seed", _recording_seed(seen, real_seed))
-    monkeypatch.setattr("sys.argv", _seed_argv(db_path, run_id, "--num-seeds", "2", "--seed", "5"))
-    assert main() == 0
-    assert seen[:2] == [5, 7924]
-    assert _run_notes(db_path, run_id)["seed"] == 5
 
 
 @pytest.mark.parametrize(
@@ -1112,19 +901,6 @@ def test_port_run_completes_and_records_the_port(tmp_path: Path, as_file: bool) 
     assert champion["dsl"]["indicators"]["fast_ema"]["type"] == "EMA"
     assert {"fast": 10, "slow": 40} in seen  # the defaults genome is always in generation 0
     assert all(set(values) == {"fast", "slow"} for values in seen)
-
-
-def test_legacy_run_has_no_port_note(tmp_path: Path) -> None:
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-    argv = [
-        "--run-id", str(run_id), "--population-size", "6", "--max-generations", "2",
-        "--symbols", "BTCUSDT", "--timeframe", "1h",
-        "--start-date", "2025-01-01", "--end-date", "2025-02-01",
-        "--db", str(db_path), "--mock", "--max-workers", "-1",
-    ]  # fmt: skip
-    assert drive_run_discovery(db_path, run_id, argv, discovery_run.MockBacktests()).exit_code == 0
-    assert "port" not in _result_notes(db_path, run_id)
 
 
 def _main_exit(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:

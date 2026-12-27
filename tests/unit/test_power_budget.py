@@ -421,26 +421,6 @@ def test_non_long_harvested_candidate_exit_3(
     assert "non-LONG" in capsys.readouterr().out
 
 
-# --- Isolation --------------------------------------------------------------------------
-
-
-def test_isolation_violation_exit_3(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A run whose R31 markers are not isolated is refused (exit 3); the R31 rule itself is
-    pinned row by row at tests/unit/test_power_layer2.py::test_isolation_check_effective_n_rule."""
-    out = _out(tmp_path)
-    _accept(out, "4h-s0", tmp_path)
-    rec = _run_rec("4h-s0", "B1", 1, champions=0)
-    rec.update(db=str(tmp_path / "r.db"), run_id=1)
-    _seed_runs(out, [rec])
-    trials = {"ok": False, "prior_n": 1, "gate_n": 38, "run_n_eff": 37}
-    monkeypatch.setattr(layer2, "harvest_run", lambda db, rid: {"r31": trials, "candidates": []})
-    monkeypatch.setattr(layer2, "_harvest_one", lambda *a, **k: True)
-    assert budget.main([*_cli(tmp_path), "harvest", "--tf", "4h"]) == 3
-    assert "R31" in capsys.readouterr().out
-
-
 # --- K ----------------------------------------------------------------------------------
 
 

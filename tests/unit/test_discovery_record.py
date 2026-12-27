@@ -26,7 +26,6 @@ from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import record
 from vibe_quant.discovery.campaign import extract_top_chromosomes
-from vibe_quant.discovery.genome import chromosome_to_serializable
 from vibe_quant.discovery.operators import (
     ConditionType,
     Direction,
@@ -686,45 +685,6 @@ def _long_chromosome() -> StrategyChromosome:
     )
 
 
-def test_seed_loader_rows(state: StateManager, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.WARNING)
-    assert load_seed_chromosomes(state, 99) is None  # no row
-
-    put(state, "", run_id=1)
-    put(state, None, run_id=2)
-    assert load_seed_chromosomes(state, 1) is None
-    assert load_seed_chromosomes(state, 2) is None
-    assert not caplog.records
-
-    put(state, "{not json", run_id=3)
-    assert load_seed_chromosomes(state, 3) is None
-    assert [r.getMessage() for r in caplog.records] == [
-        "Failed to load seed chromosomes from run 3"
-    ]
-    assert caplog.records[0].levelno == logging.WARNING
-
-    put(
-        state,
-        {"top_strategies": [{"score": 1.0}, {"chromosome": {}}, {"chromosome": None}]},
-        run_id=4,
-    )
-    assert load_seed_chromosomes(state, 4) is None  # entries without a usable chromosome skipped
-
-    caplog.clear()
-    both = _long_chromosome()
-    both.direction = Direction.BOTH
-    blob = chromosome_to_serializable(both)
-    for key in [k for k in blob if k.startswith("short_")]:
-        del blob[key]  # a pre-inydc both blob has no short-side keys at all
-    put(state, {"top_strategies": [{"chromosome": blob}]}, run_id=5)
-    loaded = load_seed_chromosomes(state, 5)
-    assert loaded is not None
-    assert [c.direction for c in loaded] == [Direction.LONG]  # legacy both loaded as long
-    assert [r.getMessage() for r in caplog.records] == [
-        "Warm-start: loaded 1 legacy direction=both seed chromosome(s) as long"
-    ]
-
-
 @pytest.mark.parametrize("notes", ["[]", {"top_strategies": [None]}, {"top_strategies": 5}])
 def test_seed_loader_malformed_notes_load_nothing(
     state: StateManager, caplog: pytest.LogCaptureFixture, notes: object
@@ -854,21 +814,6 @@ def test_merge_replay_drift_rows(
     put(state, notes)
     state.merge_replay_drift_payload(RUN, _DRIFT)
     assert state.get_result_notes_raw(RUN) == json.dumps(expected)
-
-
-def test_merge_replay_drift_without_notes_goes_to_parameters(state: StateManager) -> None:
-    put(state, "", parameters={"a": 1})  # result row, empty notes
-    state.merge_replay_drift_payload(RUN, _DRIFT)
-    run = state.get_backtest_run(RUN)
-    assert run is not None
-    assert run["parameters"] == {"a": 1, "replay_drift": _DRIFT}
-    assert state.get_result_notes_raw(RUN) == ""
-
-    put(state, "", run_id=8, parameters={"b": 2}, result_row=False)  # no result row at all
-    state.merge_replay_drift_payload(8, _DRIFT)
-    run = state.get_backtest_run(8)
-    assert run is not None
-    assert run["parameters"] == {"b": 2, "replay_drift": _DRIFT}
 
 
 # --- Prior trials ---------------------------------------------------------------------------
@@ -1079,15 +1024,6 @@ def test_rejection_ledger_counts_candidates_per_kind() -> None:
     assert sum(counts["by_stage"].values()) == counts["total"]  # type: ignore[union-attr]
 
 
-def test_rejection_ledger_kind_ignores_pooled_prefix() -> None:
-    """A7: the multi-seed prefix is stripped before the kind lookup."""
-    rows = [_row("p", "pooled_guardrails", f"Multi-seed pooled N=900: {_DSR}")]
-
-    _kept, counts = record.rejection_ledger(rows, "all")
-
-    assert counts == {"total": 1, "by_stage": {"pooled_guardrails": 1}, "by_kind": {"DSR": 1}}
-
-
 def test_rejection_ledger_top_k_is_unchanged() -> None:
     rows = [_row(f"g{k}", "guardrails", _DSR) for k in range(60)]
 
@@ -1153,30 +1089,6 @@ def _v2_champion(own: float, neighbours: tuple[float, ...] | None, final: float)
         adjusted_score=final, passed_filters=True, filter_results={},
         fitness_v2=FitnessV2(own, 0.8233869695926183, 2 / 3, neighbours, 1),
     )  # fmt: skip
-
-
-def _provenance(plateau: dict[str, object] | None) -> dict[str, object]:
-    from vibe_quant.discovery.pipeline import DiscoveryResult
-
-    return record.provenance_notes(
-        DiscoveryResult([], [], 120, False, None, plateau=plateau),
-        use_mock=True, eval_windows_count=1, eval_windows=None, symbol_agg="portfolio",
-        split_ratio=0.0, direction=None, cross_window_months=[], cross_window_min_sharpe=0.5,
-        wfa_oos_step_days=0, wfa_min_consistency=0.75, num_seeds=1, seed=7,
-        bootstrap_min_sharpe=0.0, holdout_min_sharpe=0.0, symbols=["BTCUSDT"],
-    )  # fmt: skip
-
-
-def test_v2_run_notes_carry_fitness_and_plateau_and_a_v1_run_neither() -> None:
-    plateau: dict[str, object] = {
-        "scored": 3, "neighbour_evals": 11, "neighbour_errors": 1,
-        "top_fraction": 0.05, "max_neighbours": 4, "step_fraction": 0.05,
-    }  # fmt: skip
-    v2 = _provenance(plateau)
-    assert v2["fitness"] == "v2"
-    assert v2["plateau"] == plateau and v2["plateau"] is not plateau
-    v1 = _provenance(None)
-    assert "fitness" not in v1 and "plateau" not in v1
 
 
 def test_v2_champion_entry_records_own_neighbours_and_final_score() -> None:

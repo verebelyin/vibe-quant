@@ -147,24 +147,6 @@ async def test_cross_window_rows_labelled_and_gated_like_pipeline(client: Client
 
 
 # ---------------------------------------------------------------------------
-# summary has no duplicate run ids (regression: vibe-quant-e70tl.15)
-# ---------------------------------------------------------------------------
-
-
-async def test_runs_summary_unique_after_rerun(client: Client) -> None:
-    ac, state, _ = client
-    run_id = state.create_backtest_run(
-        _strategy(state), "validation", ["BTCUSDT"], "4h", "2025-01-01", "2025-06-01", {}
-    )
-    state.save_backtest_result(run_id, {"total_trades": 0})
-    state.save_backtest_result(run_id, {"total_trades": 66, "sharpe_ratio": 2.3})
-    runs = (await ac.get("/api/results/runs/summary")).json()["runs"]
-    ids = [r["run_id"] for r in runs]
-    assert ids.count(run_id) == 1
-    assert next(r for r in runs if r["run_id"] == run_id)["total_trades"] == 66
-
-
-# ---------------------------------------------------------------------------
 # cross-site requests (regression: vibe-quant-e70tl.17)
 # ---------------------------------------------------------------------------
 

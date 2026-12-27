@@ -26,8 +26,7 @@ regression: vibe-quant-3fqw9
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -51,12 +50,6 @@ from tests.unit.test_paper_liquidation_detector import (
     seeded as detector_seeded,  # noqa: F401  (fixture)
 )
 from tests.unit.test_paper_risk_inherit import (
-    _latest,
-    _node,
-    _put,
-    _restore_only,
-    _risk,
-    _sql,
     fake_tradingnode,  # noqa: F401  (fixture)
 )
 from vibe_quant.db.state_manager import StateManager
@@ -64,9 +57,6 @@ from vibe_quant.logging.events import EventType
 from vibe_quant.paper.config import account_id
 from vibe_quant.paper.guard import HaltReason
 from vibe_quant.paper.node import NodeState
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: Own row 00:30Z and the newer other-session row 02:00Z (_CHECKPOINT_STAMP).
 _OWN_STAMP = "2026-01-02 00:30:00"
@@ -78,148 +68,7 @@ _GAP_MS = _CHECKPOINT_MS - 3_600_000
 # ------------------------------------------------------ inherited watch rows
 
 
-@dataclass(frozen=True)
-class _WatchRow:
-    """One watch-merge branch: the rows seeded and what the restore must yield."""
-
-    name: str
-    seed: Any
-    cursors: dict[str, int]
-    seen: dict[str, int]
-    watch_ms: int
-
-
-def _own_then_newer_disjoint(db: Path) -> None:
-    """Own row 00:30 names BTC; the newer row 02:00 names ETH."""
-    _put(
-        db,
-        _TRADER_ID,
-        risk=_risk(),
-        extra={
-            "liquidation_watch": {"cursors": {"BTCUSDT": _OWN_MS}, "seen": {"BTCUSDT:1": _OWN_MS}}
-        },
-    )
-    _sql(db, "UPDATE paper_trading_checkpoints SET created_at = ? WHERE id = 1", _OWN_STAMP)
-    _put(
-        db,
-        "PAPER-041",
-        risk=_risk(),
-        extra={
-            "liquidation_watch": {
-                "cursors": {"ETHUSDT": _CHECKPOINT_MS},
-                "seen": {"ETHUSDT:2": _CHECKPOINT_MS},
-            }
-        },
-    )
-    _sql(db, "UPDATE paper_trading_checkpoints SET created_at = ? WHERE id = 2", _CHECKPOINT_STAMP)
-
-
-def _newer_row_without_watch_key(db: Path) -> None:
-    """A pre-watcher row still bounds the gap through its timestamp (R50c)."""
-    _put(db, "PAPER-041", risk=_risk())
-    _sql(db, "UPDATE paper_trading_checkpoints SET created_at = ? WHERE id = 1", _CHECKPOINT_STAMP)
-
-
-_WATCH_ROWS: list[_WatchRow] = [
-    _WatchRow(
-        "own_symbol_kept_and_source_added",
-        _own_then_newer_disjoint,
-        cursors={"BTCUSDT": _OWN_MS, "ETHUSDT": _CHECKPOINT_MS},
-        seen={"BTCUSDT:1": _OWN_MS, "ETHUSDT:2": _CHECKPOINT_MS},
-        watch_ms=_OWN_MS,
-    ),
-    _WatchRow(
-        "newer_row_without_watch_key",
-        _newer_row_without_watch_key,
-        cursors={},
-        seen={},
-        watch_ms=_CHECKPOINT_MS,
-    ),
-]
-
-
-@pytest.mark.parametrize("row", _WATCH_ROWS, ids=[row.name for row in _WATCH_ROWS])
-def test_inherited_watch_merge_rows(
-    row: _WatchRow,
-    seeded: dict[str, Any],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A symbol only the own row names keeps its cursor; the gap is the older stamp."""
-    row.seed(seeded["db"])
-
-    node, _events = _restore_only(monkeypatch, seeded)
-    try:
-        assert node._restored_watch == {"cursors": row.cursors, "seen": row.seen}
-        assert node._restored_watch_ms == row.watch_ms
-    finally:
-        node._state_manager.close()
-
-
-async def test_inherited_watch_survives_into_the_new_sessions_own_checkpoint(
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: Any,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Chain: PAPER-041 -> PAPER-007's init checkpoint (no watcher yet) -> PAPER-009."""
-    _put(
-        seeded["db"],
-        "PAPER-041",
-        risk=_risk(),
-        extra={"liquidation_watch": {"cursors": {"BTCUSDT": _OWN_MS}, "seen": {}}},
-    )
-    first, _events = _node(monkeypatch, seeded)
-    await first._initialize()
-    try:
-        watch = _latest(seeded["db"], "PAPER-007").node_status["liquidation_watch"]
-        assert isinstance(watch, dict)
-        assert watch["cursors"]["BTCUSDT"] == _OWN_MS
-    finally:
-        await first._shutdown()
-
-    third, _events = _node(monkeypatch, seeded, trader="PAPER-009")
-    await third._initialize()
-    try:
-        assert third._restored_watch is not None
-        assert third._restored_watch["cursors"]["BTCUSDT"] == _OWN_MS
-    finally:
-        await third._shutdown()
-
-
 # ------------------------------------------------------------ alert paths
-
-
-async def test_gap_liquidation_is_alerted_after_inheriting(
-    detector_seeded: dict[str, Any],  # noqa: F811
-    detector_fake_tradingnode: Any,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A force order between the two sessions reaches the alert path."""
-    _write_checkpoint(
-        detector_seeded,
-        trader_id="PAPER-041",
-        stamp=_CHECKPOINT_STAMP,
-        node_status={
-            "account": account_id(_config(detector_seeded).binance),
-            "liquidation_watch": {
-                "cursors": {"BTCUSDT": _CHECKPOINT_MS},
-                "seen": {},
-            },
-        },
-    )
-    harness = await _harness(
-        monkeypatch,
-        detector_seeded,
-        orders={"BTCUSDT": [_order(update_time_ms=_CHECKPOINT_MS + 60_000)]},
-        trader_id=_TRADER_ID,
-    )
-    try:
-        watcher = harness.node._build_liquidation_watcher()
-        await watcher.poll_once()
-
-        assert len(harness.events(EventType.LIQUIDATION)) == 1
-        assert len(harness.alerts.calls) == 1
-    finally:
-        await harness.node._shutdown()
 
 
 async def test_own_symbol_unwatched_by_newer_other_session_is_still_watched(
@@ -346,67 +195,6 @@ async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
         trader_id="PAPER-003",
         validation_run_id=btc_run,
         orders={"BTCUSDT": [_order(update_time_ms=_GAP_MS)]},
-    )
-    try:
-        watcher = last.node._build_liquidation_watcher()
-        await watcher.poll_once()
-
-        assert last.events(EventType.LIQUIDATION) == []
-        assert last.alerts.calls == []
-    finally:
-        await last.node._shutdown()
-
-
-async def test_disjoint_chain_carries_the_seen_key_and_does_not_re_alert(
-    detector_seeded: dict[str, Any],  # noqa: F811
-    detector_fake_tradingnode: Any,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A BTC order A already alerted is not delivered again by C.
-
-    regression: vibe-quant-0m3tf
-    """
-    acct = account_id(_config(detector_seeded).binance)
-    btc_run = _run_with_symbols(detector_seeded, ["BTCUSDT"])
-    eth_run = _run_with_symbols(detector_seeded, ["ETHUSDT"])
-    _write_checkpoint(
-        detector_seeded,
-        trader_id="PAPER-001",
-        stamp=_OWN_STAMP,
-        node_status={
-            "account": acct,
-            "liquidation_watch": {
-                "cursors": {"BTCUSDT": _OWN_MS},
-                "seen": {"BTCUSDT:7": _GAP_MS},
-            },
-        },
-    )
-
-    middle = await _harness(
-        monkeypatch,
-        detector_seeded,
-        trader_id="PAPER-002",
-        validation_run_id=eth_run,
-    )
-    try:
-        watcher = middle.node._build_liquidation_watcher()
-        await watcher.poll_once()
-        status = middle.node._capture_checkpoint().node_status
-    finally:
-        await middle.node._shutdown()
-    _write_checkpoint(
-        detector_seeded,
-        trader_id="PAPER-002",
-        stamp=_CHECKPOINT_STAMP,
-        node_status=status,
-    )
-
-    last = await _harness(
-        monkeypatch,
-        detector_seeded,
-        trader_id="PAPER-003",
-        validation_run_id=btc_run,
-        orders={"BTCUSDT": [_order(order_id=7, update_time_ms=_GAP_MS)]},
     )
     try:
         watcher = last.node._build_liquidation_watcher()

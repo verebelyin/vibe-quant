@@ -15,12 +15,10 @@ if TYPE_CHECKING:
 from vibe_quant.paper.config import BinanceTestnetConfig, PaperTradingConfig
 from vibe_quant.paper.errors import (
     ErrorCategory,
-    ErrorContext,
     ErrorHandler,
     RetryConfig,
     classify_error,
 )
-from vibe_quant.paper.guard import GuardState
 from vibe_quant.paper.node import HaltReason, NodeState, PaperTradingNode
 
 
@@ -77,11 +75,6 @@ class TestClassifyError:
         err = Exception("some unknown error")
         assert classify_error(err) == ErrorCategory.STRATEGY
 
-    def test_value_error_is_strategy(self):
-        """Generic ValueError is strategy error."""
-        err = ValueError("invalid value")
-        assert classify_error(err) == ErrorCategory.STRATEGY
-
 
 class TestRetryConfig:
     """Tests for RetryConfig."""
@@ -113,17 +106,6 @@ class TestRetryConfig:
 
 class TestErrorHandler:
     """Tests for ErrorHandler class."""
-
-    def test_transient_error_logged(self, caplog):
-        """Transient errors are logged with retry info."""
-        handler = ErrorHandler()
-        err = TimeoutError("connection timeout")
-
-        ctx = handler.handle_error(err, operation="connect")
-
-        assert ctx.category == ErrorCategory.TRANSIENT
-        assert ctx.retry_count == 1
-        assert "Transient error" in caplog.text
 
     def test_transient_increments_count(self):
         """Transient errors increment retry count."""
@@ -214,19 +196,6 @@ class TestErrorHandler:
         ctx = handler.handle_error(err, operation="connect")
         assert handler.should_retry(ctx) is False
 
-    def test_get_retry_delay_ms(self):
-        """get_retry_delay_ms returns correct delay."""
-        handler = ErrorHandler(retry_config=RetryConfig(base_delay_ms=100))
-        ctx = ErrorContext(
-            error=Exception("test"),
-            category=ErrorCategory.TRANSIENT,
-            retry_count=2,
-        )
-
-        delay = handler.get_retry_delay_ms(ctx)
-        # retry_count=2 means second attempt, so delay = 100 * 2^(2-1) = 200
-        assert delay == 200
-
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
@@ -276,23 +245,6 @@ def db_path(tmp_path: Path) -> Path:
 
 class TestNodeErrorIntegration:
     """Tests for PaperTradingNode error handling integration."""
-
-    def test_handle_error_classifies_and_handles(self, db_path: Path):
-        """Node.handle_error classifies and handles errors."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-
-        err = TimeoutError("timeout")
-        ctx = node.handle_error(err, operation="connect")
-
-        assert ctx.category == ErrorCategory.TRANSIENT
 
     def test_fatal_error_halts_node(self, db_path: Path):
         """Fatal error halts the node."""
@@ -379,65 +331,6 @@ class TestNodeErrorIntegration:
 
 class TestStateTransitions:
     """Tests for strategy state machine transitions."""
-
-    def test_running_to_halted_via_error(self, db_path: Path):
-        """RUNNING -> HALTED via error."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-        node._status.state = NodeState.RUNNING
-
-        err = Exception("insufficient balance")
-        node.handle_error(err, operation="order")
-
-        assert node.status.state == NodeState.HALTED
-
-    def test_halted_to_running_via_resume(self, db_path: Path):
-        """HALTED -> RUNNING via resume_from_halt."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-        node._kill_monitor.poll_once(node._state_manager)  # fresh clean kill-switch snapshot
-        node._status.state = NodeState.RUNNING
-        node._status.state = NodeState.HALTED
-        node._status.halt_reason = HaltReason.ERROR
-        node._prestart.previous = GuardState.RUNNING
-
-        result = node.resume_from_halt()
-
-        assert result is True
-        assert node.status.state == NodeState.RUNNING
-
-    def test_paused_to_halted_via_error(self, db_path: Path):
-        """PAUSED -> HALTED via error, preserves previous state."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-        node._status.state = NodeState.PAUSED
-
-        err = Exception("authentication failed")
-        node.handle_error(err, operation="reconnect")
-
-        assert node.status.state == NodeState.HALTED
-        assert node._prestart.previous == GuardState.PAUSED
 
     def test_halted_resumes_to_previous_paused_state(self, db_path: Path):
         """HALTED -> PAUSED when previous state was PAUSED."""

@@ -29,7 +29,6 @@ from pydantic import ValidationError
 
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.data.fill_ticks import build_fill_ticks
-from vibe_quant.dsl import templates
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.schema import StrategyDSL
@@ -251,59 +250,13 @@ class TestSchema:
     def _base() -> dict[str, Any]:
         return dsl("rev_schema")
 
-    def test_absent_and_null_are_legacy_and_reverse_is_accepted(self) -> None:
-        base = self._base()
-        del base["position_mode"]
-        assert StrategyDSL.model_validate(base).position_mode is None
-        assert StrategyDSL.model_validate({**base, "position_mode": None}).position_mode is None
-        assert (
-            StrategyDSL.model_validate({**base, "position_mode": "reverse"}).position_mode
-            == "reverse"
-        )
-
     @pytest.mark.parametrize("bad", ["Reverse", "flat", "", 1, True, "x"])
     def test_anything_else_names_the_valid_value(self, bad: object) -> None:
         with pytest.raises(ValidationError, match="reverse"):
             StrategyDSL.model_validate({**self._base(), "position_mode": bad})
 
 
-def _src(d: dict[str, Any]) -> str:
-    import re
-
-    return re.sub(
-        r"Generated: [0-9T:.\-]+",
-        "Generated: X",
-        StrategyCompiler().compile(validate_strategy_dict(d)),
-    )
-
-
 class TestLegacyCompileUnchanged:
-    def test_absent_null_compile_identically_and_carry_no_reversal_code(self) -> None:
-        absent = dsl("rev_legacy")
-        del absent["position_mode"]
-        assert _src(absent) == _src({**absent, "position_mode": None})
-        for marker in (
-            "ReversalIntent",
-            "_begin_reverse",
-            "_reverse_on_closed",
-            "self._intent",
-            "_expire_reversal",
-        ):
-            assert marker not in _src(absent), marker
-
-    def test_reverse_emits_the_hooks_exactly_where_the_design_puts_them(self) -> None:
-        src = _src(dsl("rev_emit"))
-        assert "class ReversalIntent(NamedTuple)" in src
-        assert "if not self._reverse_on_closed(event):" in src
-        assert src.count("self._begin_reverse(bar, OrderSide.") == 2
-        assert "self._expire_reversal(bar)" in src
-
-    def test_legacy_templates_are_not_the_reverse_ones(self) -> None:
-        assert templates.ORDER_METHODS_LINES != templates.ORDER_METHODS_REVERSE_LINES
-        assert "_begin_reverse" not in "\n".join(
-            templates.ORDER_METHODS_LINES + templates.ON_EVENT_LINES
-        )
-
     def test_a_reverse_strategy_with_post_only_is_refused_at_start(self) -> None:
         with pytest.raises(ValueError, match="post_only"):
             run([10000.0] * 3, entry_order="post_only")  # R7

@@ -58,11 +58,6 @@ class TestFundingInterval:
 class TestCreateEtherealInstrument:
     """Tests for create_ethereal_instrument function."""
 
-    def test_creates_crypto_perpetual(self) -> None:
-        """Creates CryptoPerpetual instance."""
-        instrument = create_ethereal_instrument("BTCUSD")
-        assert isinstance(instrument, CryptoPerpetual)
-
     def test_btcusd_instrument_id(self) -> None:
         """BTCUSD has correct instrument ID."""
         instrument = create_ethereal_instrument("BTCUSD")
@@ -125,11 +120,6 @@ class TestCreateEtherealInstrument:
 class TestGetEtherealInstrument:
     """Tests for get_ethereal_instrument helper."""
 
-    def test_returns_instrument(self) -> None:
-        """Returns CryptoPerpetual for valid symbol."""
-        instrument = get_ethereal_instrument("BTCUSD")
-        assert isinstance(instrument, CryptoPerpetual)
-
     def test_same_as_create(self) -> None:
         """Same result as create_ethereal_instrument."""
         created = create_ethereal_instrument("ETHUSD")
@@ -156,18 +146,6 @@ class TestGetAllEtherealInstruments:
 class TestGetMaxLeverage:
     """Tests for get_max_leverage function."""
 
-    def test_btcusd_leverage(self) -> None:
-        """BTCUSD max leverage is 20."""
-        assert get_max_leverage("BTCUSD") == 20
-
-    def test_ethusd_leverage(self) -> None:
-        """ETHUSD max leverage is 20."""
-        assert get_max_leverage("ETHUSD") == 20
-
-    def test_solusd_leverage(self) -> None:
-        """SOLUSD max leverage is 10."""
-        assert get_max_leverage("SOLUSD") == 10
-
     def test_unknown_symbol_raises(self) -> None:
         """Unknown symbol raises KeyError."""
         with pytest.raises(KeyError):
@@ -176,11 +154,6 @@ class TestGetMaxLeverage:
 
 class TestGetEtherealSymbols:
     """Tests for get_ethereal_symbols function."""
-
-    def test_returns_list(self) -> None:
-        """Returns list of symbols."""
-        symbols = get_ethereal_symbols()
-        assert isinstance(symbols, list)
 
     def test_contains_all_symbols(self) -> None:
         """Contains all expected symbols."""

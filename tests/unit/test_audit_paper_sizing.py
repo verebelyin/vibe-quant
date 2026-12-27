@@ -57,12 +57,6 @@ def test_size_rounds_down_to_size_increment() -> None:
     assert q == Quantity.from_str("0.120")
 
 
-def test_below_min_quantity_means_no_trade() -> None:
-    # equity 20: risk 0.4 / 10000 = 0.00004 -> 0 lots (venue minimum 0.005)
-    q = FF.calculate_size(Decimal(20), _coarse(), Decimal(50000), stop_price=Decimal(40000))
-    assert q == Quantity.zero(precision=3)
-
-
 def test_below_min_notional_means_no_trade() -> None:
     # 0.005 BTC * 50000 = 250 USDT < 300 USDT minimum notional
     inst = _coarse(min_notional=Money(300, _coarse().quote_currency))

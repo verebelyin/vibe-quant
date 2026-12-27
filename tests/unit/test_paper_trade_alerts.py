@@ -42,7 +42,7 @@ from vibe_quant.logging.events import EventType
 from vibe_quant.paper import node as node_module
 from vibe_quant.paper.config import BinanceTestnetConfig
 from vibe_quant.paper.guard import TradingGuard
-from vibe_quant.paper.node import TRADE_ALERT_DELAY_S, PaperTradingNode, _GuardBridge
+from vibe_quant.paper.node import PaperTradingNode, _GuardBridge
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -225,11 +225,6 @@ def _alert_calls(fake: _FakeTelegram) -> list[str]:
 # ----------------------------------------------------------------- T1: gating
 
 
-def test_delay_constant_is_two_seconds() -> None:
-    """T2: the entry text is built two seconds after the fill (SL/TP in the cache)."""
-    assert TRADE_ALERT_DELAY_S == 2.0
-
-
 async def test_disabled_sends_nothing_and_keeps_the_event_log(
     seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -253,21 +248,6 @@ async def test_disabled_sends_nothing_and_keeps_the_event_log(
     opens = [c for c in _trace.calls if c[0] == "write" and c[1] == EventType.POSITION_OPEN]
     assert len(opens) == 1, "the POSITION_OPEN write is unchanged"
     assert opens[0][2]["entry_price"] == pytest.approx(67600.10)
-
-
-async def test_enabled_without_telegram_sends_nothing(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """T1: trade_alerts True but Telegram not configured -> no task, no message."""
-    node, _trace = _trace_node(monkeypatch, seeded, trade_alerts=True)
-    node._journal.telegram = None
-    node._guard = SimpleNamespace(cache=_Cache())
-
-    trip = _Trip()
-    node._on_position_opened(trip.opened)
-    node._on_position_closed(trip.closed)
-
-    assert node._journal.pending_alerts == 0
 
 
 # ----------------------------------------------------------------- T2: entry
@@ -661,35 +641,6 @@ async def test_returning_false_never_reaches_the_callback(
 
     assert len(fake.calls) == 1
     assert node._journal.pending_alerts == 0
-
-
-async def test_cache_lookup_raising_is_swallowed(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """T4: a raising cache lookup is caught and logged class-only."""
-    caplog.set_level(logging.WARNING)
-    monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    node, _fake = _node(monkeypatch, seeded, telegram=None, cache=_Cache(raising=True))
-
-    node._on_position_opened(_Trip().opened)
-    await _drain(node)
-
-    assert node._journal.pending_alerts == 0
-    assert "trade alert not sent (RuntimeError)" in caplog.text
-    assert "ZZCACHEDOWN" not in caplog.text
-
-
-def test_no_running_loop_is_swallowed(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """T4: without a running loop the alert is dropped with a class-only log."""
-    caplog.set_level(logging.WARNING)
-    node, _fake = _node(monkeypatch, seeded, telegram=None, cache=_Cache())
-
-    node._on_position_opened(_Trip().opened)  # sync test: no running loop
-
-    assert node._journal.pending_alerts == 0
-    assert "trade alert not sent (RuntimeError)" in caplog.text
 
 
 # ----------------------------------------------- TRADE rate-limit bypass

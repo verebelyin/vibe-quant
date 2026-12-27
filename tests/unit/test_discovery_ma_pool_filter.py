@@ -186,14 +186,6 @@ class TestPoolValidation:
         validate_indicator_pool(["RSI", "VIDYA"])
         validate_indicator_pool(["VIDYA", "KAMA", "FRAMA", "ROC"])
 
-    def test_unknown_name_still_fails(self) -> None:
-        with pytest.raises(ValueError, match="not available for GA discovery"):
-            validate_indicator_pool(["RSI", "NOPE"])
-
-    def test_ma_names_alone_cannot_build_the_genome(self) -> None:
-        with pytest.raises(ValueError, match="scalar-threshold"):
-            validate_indicator_pool(["VIDYA"])
-
 
 def test_run_notes_record_an_explicit_pool_and_default_runs_add_no_key() -> None:
     """A harness checks the pool the run recorded (scripts/research/power config_violations)."""

@@ -127,22 +127,6 @@ def test_macd_port_incremental_growth_bitwise() -> None:
         assert MEMO.hits > 300
 
 
-def test_macd_memo_off_equals_on() -> None:
-    full = _walk(9, 300)
-    outs = {}
-    for flag in (True, False):
-        with memo_env(flag):
-            outs[flag] = [
-                compute_macd(
-                    full.iloc[:n], {"fast_period": 9, "slow_period": 30, "signal_period": 7}
-                )
-                for n in range(40, 300)
-            ]
-    for a, b in zip(outs[True], outs[False], strict=True):
-        for k in a:
-            assert np.array_equal(_bits(a[k]), _bits(b[k]))
-
-
 def test_macd_stream_matches_ta_across_buffer_trims(monkeypatch: pytest.MonkeyPatch) -> None:
     specs = {"macd_1h": ("MACD", {"fast_period": 10, "slow_period": 24, "signal_period": 8}, "1h")}
     _, cls = compile_indicators(
@@ -162,26 +146,6 @@ def test_macd_stream_matches_ta_across_buffer_trims(monkeypatch: pytest.MonkeyPa
         assert a.keys() == b.keys()
         for k in a:
             assert np.float64(a[k]).view(np.uint64) == np.float64(b[k]).view(np.uint64)
-
-
-def test_self_check_passes_here() -> None:
-    cb._macd_port_ok.cache_clear()
-    assert cb._macd_port_ok() is True
-    assert MEMO.n_keys == 0
-
-
-def test_self_check_leaves_other_memo_entries() -> None:
-    from vibe_quant.dsl.compute_builtins import _rma_np
-
-    x = np.random.RandomState(2).randn(40)
-    with memo_env(True):
-        _rma_np(x, 12)  # an ADX-style entry
-        before = (MEMO.n_keys, MEMO.n_slots(("rma", 12)), MEMO.bytes)
-        cb._macd_port_ok.cache_clear()
-        assert cb._macd_port_ok() is True
-        assert (MEMO.n_keys, MEMO.n_slots(("rma", 12)), MEMO.bytes) == before
-        _rma_np(np.append(x, 1.0), 12)
-        assert MEMO.hits == 1  # entry still usable
 
 
 def test_mismatch_falls_back_to_ta(

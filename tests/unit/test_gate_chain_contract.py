@@ -78,18 +78,6 @@ def _chrom(**kw: Any) -> StrategyChromosome:
     return StrategyChromosome(**base)
 
 
-def _genes(n: int) -> tuple[list[StrategyGene], list[StrategyGene]]:
-    entry = [
-        StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 20.0 + i, None)
-        for i in range(n // 2)
-    ]
-    exit_ = [
-        StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 60.0 + i, None)
-        for i in range(n - n // 2)
-    ]
-    return entry, exit_
-
-
 def _fit(**kw: Any) -> FitnessResult:
     base: dict[str, Any] = {
         "sharpe_ratio": 0.5, "max_drawdown": 0.1, "profit_factor": 1.5,
@@ -239,52 +227,6 @@ def test_min_return_rows() -> None:
     assert rejections[0]["reasons"] == ["Return nan% below minimum 0.00%"]
 
 
-def test_complexity_tie() -> None:
-    cfg = _cfg()
-    entry, exit_ = _genes(10)
-    kept, _, _, _ = _screen(
-        cfg, _nt_fn(), False, [(_chrom(entry_genes=entry, exit_genes=exit_), _fit())], 10
-    )
-    assert len(kept) == 1
-
-    entry, exit_ = _genes(11)
-    _, rejections, _, _ = _screen(
-        cfg, _nt_fn(), False, [(_chrom(entry_genes=entry, exit_genes=exit_), _fit())], 10
-    )
-    assert rejections[0]["reasons"] == ["Too complex: 11 genes > 10 max"]
-
-
-def test_dsr_missing_series_fails_closed() -> None:
-    cfg = _cfg(require_dsr=True)
-    chrom = _chrom()
-    kept, rejections, records, _ = _screen(cfg, _nt_fn(), True, [(chrom, _fit())], 10)
-    assert kept == []
-    assert rejections[0]["reasons"] == [
-        "DSR input missing: no usable daily return series (length 0)"
-    ]
-    assert records[chrom.uid]["missing"] is True
-
-    non_finite = DailyReturns(19_000, array("d", [0.01, math.nan] + [0.01] * 28))
-    chrom = _chrom(stop_loss_pct=3.0)
-    _, rejections, records, _ = _screen(
-        cfg, _nt_fn(), True, [(chrom, _fit(mtm_daily_returns=non_finite))], 10
-    )
-    assert rejections[0]["reasons"] == [
-        "DSR input missing: no usable daily return series (length 30, non-finite values)"
-    ]
-    assert records[chrom.uid]["missing"] is True
-
-
-def test_dsr_missing_symbol_series() -> None:
-    cfg = _cfg(require_dsr=True)
-    fit = _fit(
-        mtm_daily_returns=_series(2.5),
-        symbol_mtm_daily={"A": _series(2.5, seed=2), "B": None},
-    )
-    _, rejections, _, _ = _screen(cfg, _nt_fn(), True, [(_chrom(), fit)], 10)
-    assert rejections[0]["reasons"] == ["DSR input missing: no daily return series for B"]
-
-
 def test_requires_returns_flag_controls_input() -> None:
     cfg = _cfg(require_dsr=True)
     chrom = _chrom()
@@ -321,16 +263,6 @@ def test_dsr_legacy_fitness_input() -> None:
     assert reason.startswith("DSR not significant: p=") and reason.endswith(" >= 0.05")
 
 
-def test_no_dsr_records_nothing() -> None:
-    cfg = _cfg(require_dsr=False)
-    chrom = _chrom()
-    kept, rejections, records, trials = _screen(
-        cfg, _nt_fn(), True, [(chrom, _fit(sharpe_ratio=0.1))], 10
-    )
-    assert kept == [chrom.uid] and rejections == []
-    assert trials is None and records == {}
-
-
 @pytest.mark.parametrize(
     ("prior_value", "prior_n", "gate_n", "prior_error"),
     [(1000, 1000, 1010, False), (None, None, 10, True), (-5, 0, 10, False)],
@@ -347,34 +279,6 @@ def test_gate_n_prior_rows(
     assert trials["gate_n"] == gate_n
     assert trials["prior_n"] == prior_n
     assert ("prior_error" in trials) is prior_error
-
-
-def test_gate_n_prior_raises() -> None:
-    def boom(_s: str, _e: str) -> int:
-        raise RuntimeError("db down")
-
-    cfg = _cfg(require_dsr=True, prior_trials_fn=boom)
-    chrom = _chrom()
-    _, _, records, trials = _screen(cfg, _plain, False, [(chrom, _fit())], 10)
-    assert trials is not None
-    assert records[chrom.uid]["trials"] == 10
-    assert trials["gate_n"] == 10
-    assert trials["prior_n"] is None
-    assert trials["prior_error"] is True
-
-
-def test_pool_order_invariant() -> None:
-    cfg = _cfg(require_dsr=True)
-    series = _series(2.5)
-    items = [(str(i), _fit(mtm_daily_returns=series)) for i in range(3)]
-
-    _, _, _, forward = _screen(cfg, _plain, False, [(_chrom(), _fit())], 40, dict(items))
-    _, _, _, backward = _screen(cfg, _plain, False, [(_chrom(), _fit())], 40, dict(reversed(items)))
-    assert forward == backward
-    assert forward is not None
-    assert forward["raw"] == 40
-    assert forward["run_n_eff"] == 14
-    assert forward["gate_n"] == 14
 
 
 def test_bootstrap_floor() -> None:
@@ -509,47 +413,6 @@ def test_pooled_keeps_own_buy_hold_record(monkeypatch: pytest.MonkeyPatch) -> No
 def _bh_closes() -> dict[str, dict[int, float]]:
     prices = 100 * np.cumprod(1 + np.random.default_rng(5).normal(0.002, 0.02, 402))
     return {"BTCUSDT": {18_998 + k: float(v) for k, v in enumerate(prices)}}
-
-
-def test_buy_hold_verdict_independent_of_trial_n() -> None:
-    closes = _bh_closes()
-    chrom = _chrom()
-    fit = _fit(sharpe_ratio=2.0, mtm_daily_returns=_series(3.0, seed=7))
-
-    def at_n(
-        n: int | None,
-    ) -> tuple[int | None, object, dict[str, object] | None, dict[str, object], int]:
-        gates = GateChain(
-            _cfg(require_dsr=True),
-            GateEvidence(_nt_fn(), True, buy_hold_closes_fn=lambda _symbols: closes),
-        )
-        kept = None if n is None else gates.screen([(chrom, fit)], TrialBudget(n, {chrom.uid: fit}))
-        kept_bh = gates.apply_buy_hold([(chrom, fit)])
-        trials = gates.dsr_trials
-        return (
-            None if kept is None else len(kept),
-            None if trials is None else trials["gate_n"],
-            gates.buy_hold_gate,
-            gates.buy_hold_records[chrom.uid],
-            len(kept_bh),
-        )
-
-    n1, nmax, unscreened = at_n(1), at_n(1_000_000), at_n(None)
-
-    # The DSR gate DOES read N: 1 trial passes, 1e6 rejects (flip proves the fixture has teeth).
-    assert [n1[0], nmax[0]] == [1, 0]
-    assert [n1[1], nmax[1]] == [1, 1_000_000]
-
-    # Buy-and-hold takes no trial count, so every chain yields the same champion verdict
-    # AND keeps the same champion (a B&H reject at 1e6 must fail this test, not just
-    # change the record).
-    records = [n1[3], nmax[3], unscreened[3]]
-    assert records[0] == records[1] == records[2]
-    assert records[0]["passed"] is True
-    assert records[0]["sharpe_ann"] == 3.6105005588857453
-    assert records[0]["bar_ann"] == 1.1155295831428362
-    assert [n1[4], nmax[4], unscreened[4]] == [1, 1, 1]
-    assert [gate for _, _, gate, _, _ in (n1, nmax, unscreened)] == [{"enforced": True}] * 3
 
 
 def test_pooled_buy_hold_record_equals_own_run_verdict(

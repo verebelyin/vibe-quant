@@ -41,7 +41,6 @@ from vibe_quant.jobs.manager import BacktestJobManager
 ENDPOINTS = ("screening", "validation")
 
 CAP_MESSAGE = "parameters: max_position_pct must be a number in (0, 125], got"
-FINITE_MESSAGE = "parameters.max_position_pct: must be a finite number"
 MARGIN_MESSAGE = "parameters: max_margin_pct must be a number in (0, 1], got"
 
 _STRATEGY_SEQ = count()
@@ -164,25 +163,6 @@ async def test_invalid_sizing_is_422_and_never_launches(
 
     assert r.status_code == 422, r.text
     assert f"Value error, {CAP_MESSAGE} '0.5'" in r.text
-    assert _run_count(state) == before
-    assert popen.call_count == 0
-
-
-@pytest.mark.parametrize("endpoint", ENDPOINTS)
-async def test_nan_is_422(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager, Path],
-    endpoint: str,
-) -> None:
-    """S8: the non-finite body walker fires first, naming the dotted path."""
-    ac, state, job_mgr, _db = client
-    before = _run_count(state)
-
-    r, popen = await _launch(
-        ac, job_mgr, endpoint, _body(state, parameters={"max_position_pct": float("nan")})
-    )
-
-    assert r.status_code == 422, r.text
-    assert FINITE_MESSAGE in r.text
     assert _run_count(state) == before
     assert popen.call_count == 0
 

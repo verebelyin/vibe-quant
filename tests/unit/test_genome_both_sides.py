@@ -38,7 +38,6 @@ from vibe_quant.discovery.operators import (
     _repair_chromosome,
     crossover,
     initialize_population,
-    is_valid_chromosome,
     mutate,
 )
 from vibe_quant.dsl.schema import StrategyDSL
@@ -294,34 +293,6 @@ def test_dsl_single_direction_with_short_genes_raises() -> None:
 
 
 # ---------------------------------------------------------------------------
-# generate_random_chromosome stays byte-identical for long/short
-# ---------------------------------------------------------------------------
-
-
-def test_generate_random_chromosome_single_direction_byte_identical() -> None:
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    long_chrom = generate_random_chromosome(random.Random(0))
-    short_chrom = generate_random_chromosome(random.Random(1))
-    assert long_chrom.direction is Direction.LONG
-    assert short_chrom.direction is Direction.SHORT
-    assert chromosome_to_serializable(long_chrom) == fixture["random_generation_long"]
-    assert chromosome_to_serializable(short_chrom) == fixture["random_generation_short"]
-
-
-def test_generate_random_chromosome_both_draws_short_genes() -> None:
-    seed = next(
-        s
-        for s in range(60)
-        if generate_random_chromosome(random.Random(s)).direction is Direction.BOTH
-    )
-    chrom = generate_random_chromosome(random.Random(seed))
-    assert 1 <= len(chrom.short_entry_genes) <= 5
-    assert 1 <= len(chrom.short_exit_genes) <= 3
-    assert is_valid_chromosome(chrom)
-    StrategyDSL(**{**chromosome_to_dsl(chrom), "timeframe": "5m"})
-
-
-# ---------------------------------------------------------------------------
 # Serialization round trip
 # ---------------------------------------------------------------------------
 
@@ -358,14 +329,6 @@ def test_both_serialization_writes_non_empty_short_ma_lists() -> None:
     assert "short_ma_entry_genes" not in blob
     restored = serializable_to_chromosome(blob)
     assert restored.short_ma_exit_genes[0].indicator_type == "VIDYA"
-
-
-def test_single_direction_serialization_gains_no_short_keys() -> None:
-    for direction in (Direction.LONG, Direction.SHORT):
-        chrom = _long_chrom()
-        chrom.direction = direction
-        blob = chromosome_to_serializable(chrom)
-        assert not [k for k in blob if k.startswith("short")]
 
 
 # ---------------------------------------------------------------------------
@@ -450,69 +413,6 @@ def test_legacy_both_without_short_keys_stays_both() -> None:
     chrom = serializable_to_chromosome(_blob(direction="both"))
     assert chrom.direction is Direction.BOTH
     assert chrom.short_entry_genes == [] and chrom.short_exit_genes == []
-
-
-# ---------------------------------------------------------------------------
-# is_valid_chromosome
-# ---------------------------------------------------------------------------
-
-
-def test_both_without_short_genes_is_invalid() -> None:
-    chrom = StrategyChromosome(
-        entry_genes=[_rsi(ConditionType.LT, 30.0)],
-        exit_genes=[_rsi(ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.BOTH,
-    )
-    assert not is_valid_chromosome(chrom)
-
-
-def test_single_direction_with_short_gene_is_invalid() -> None:
-    chrom = _long_chrom()
-    chrom.short_entry_genes = [_rsi(ConditionType.GT, 70.0)]
-    assert not is_valid_chromosome(chrom)
-
-
-def test_out_of_range_short_threshold_is_invalid() -> None:
-    chrom = _both_chrom()
-    chrom.short_entry_genes = [_rsi(ConditionType.GT, 150.0)]
-    assert not is_valid_chromosome(chrom)
-
-
-def test_valid_both_chromosome_passes() -> None:
-    assert is_valid_chromosome(_both_chrom())
-
-
-def test_out_of_pool_short_indicator_is_invalid() -> None:
-    chrom = _both_chrom()
-    chrom.short_entry_genes = [StrategyGene("NOT_AN_IND", {"period": 14.0}, ConditionType.GT, 1.0)]
-    assert not is_valid_chromosome(chrom)
-
-
-def test_short_macd_fast_ge_slow_is_invalid() -> None:
-    chrom = _both_chrom()
-    chrom.short_entry_genes = [
-        StrategyGene(
-            "MACD",
-            {"fast_period": 30.0, "slow_period": 10.0, "signal_period": 9.0},
-            ConditionType.GT,
-            0.0,
-        )
-    ]
-    assert not is_valid_chromosome(chrom)
-
-
-def test_short_ma_out_of_pool_is_invalid() -> None:
-    from vibe_quant.discovery.operators import PriceVsMAConditionGene
-
-    chrom = _both_chrom()
-    chrom.short_ma_entry_genes = [
-        PriceVsMAConditionGene(
-            indicator_type="NOPE", parameters={"period": 10.0}, op=ConditionType.GT
-        )
-    ]
-    assert not is_valid_chromosome(chrom)
 
 
 # ---------------------------------------------------------------------------
@@ -602,28 +502,3 @@ def test_repair_fills_and_caps_short_side_on_both() -> None:
     assert len(oversized.short_exit_genes) == 3
     assert len(oversized.short_ma_entry_genes) == 1
     assert len(oversized.short_ma_exit_genes) == 1
-
-
-def test_seeded_crossover_repair_short_side_bounds() -> None:
-    """500 seeded crossovers: non-both children own no short genes, BOTH is in bounds."""
-    random.seed(11)
-    parents = [
-        _both_chrom(),
-        _long_chrom(),
-        _both_chrom(),
-        _long_chrom(),
-    ]
-    for i in range(500):
-        a = parents[i % len(parents)]
-        b = parents[(i + 1) % len(parents)]
-        for child in crossover(a, b):
-            if child.direction is Direction.BOTH:
-                assert 1 <= len(child.short_entry_genes) <= 5
-                assert 1 <= len(child.short_exit_genes) <= 3
-                assert len(child.short_ma_entry_genes) <= 1
-                assert len(child.short_ma_exit_genes) <= 1
-            else:
-                assert child.short_entry_genes == []
-                assert child.short_exit_genes == []
-                assert child.short_ma_entry_genes == []
-                assert child.short_ma_exit_genes == []

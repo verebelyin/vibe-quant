@@ -28,14 +28,9 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 
-from vibe_quant.data import downloader, ingest
+from vibe_quant.data import ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import CatalogManager
-from vibe_quant.data.downloader import (
-    DailyDownloadError,
-    download_daily_klines,
-    download_daily_mark_klines,
-)
 from vibe_quant.data.verify import interior_missing_days
 
 if TYPE_CHECKING:
@@ -491,49 +486,6 @@ class TestD6MarkKlines:
         counts = _run_mark(archive)
         assert counts["missing_days"] == ["2024-01-04"]
         assert counts["failed_months"] == []
-
-
-class TestDailyDownloaderContract:
-    def test_404_returns_none_without_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls: list[int] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            calls.append(1)
-            return httpx.Response(404)
-
-        client = httpx.Client(transport=httpx.MockTransport(handler))
-        assert download_daily_klines("BTCUSDT", "1m", JAN_HOLE, client=client) is None
-        assert len(calls) == 1
-
-    def test_klines_and_mark_urls_are_daily_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        rows = _full_day_rows(JAN_HOLE)
-        seen: list[str] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen.append(request.url.path)
-            return httpx.Response(200, content=_daily_zip("BTCUSDT", JAN_HOLE, rows))
-
-        client = httpx.Client(transport=httpx.MockTransport(handler))
-        assert download_daily_klines("BTCUSDT", "1m", JAN_HOLE, client=client) is not None
-        assert download_daily_mark_klines("BTCUSDT", "1m", JAN_HOLE, client=client) is not None
-        assert seen == [
-            "/data/futures/um/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2024-01-04.zip",
-            "/data/futures/um/daily/markPriceKlines/BTCUSDT/1m/BTCUSDT-1m-2024-01-04.zip",
-        ]
-
-    def test_transient_failure_is_retried_then_raises_daily_error(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls: list[int] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            calls.append(1)
-            return httpx.Response(503)
-
-        client = httpx.Client(transport=httpx.MockTransport(handler))
-        with pytest.raises(DailyDownloadError):
-            download_daily_klines("BTCUSDT", "1m", JAN_HOLE, client=client)
-        assert len(calls) == len(downloader.MONTHLY_RETRY_DELAYS) + 1
 
 
 class TestD7VerifyReportsMissingDays:

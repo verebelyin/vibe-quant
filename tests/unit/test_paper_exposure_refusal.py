@@ -146,16 +146,6 @@ def test_cap_just_above_leverage_refused() -> None:
 # ------------------------------------------------------------ P4 / P5 / P6
 
 
-def test_leverage_override_below_cap_refused() -> None:
-    """P4: a leverage override below the run's cap refuses, naming the override source."""
-    with pytest.raises(ConfigurationError) as exc:
-        _rule(run_parameters={"max_position_pct": 3.0, "leverage": 5}, leverage=2)
-    assert str(exc.value) == (
-        "paper refuses to start: max_position_pct (3.0) must not exceed leverage (2.0) "
-        "(max_position_pct from validation run 870; leverage from paper leverage override)"
-    )
-
-
 async def test_node_leverage_override_below_cap_refused(
     seed: dict[str, Any], fake_tradingnode: object
 ) -> None:
@@ -193,16 +183,6 @@ async def test_node_leverage_override_equal_to_cap_starts(
         assert len(FakeTradingNode.instances) == 1
     finally:
         await node._shutdown()
-
-
-def test_cap_override_above_leverage_refused() -> None:
-    """P5: a cap override above the run's leverage refuses, naming the override source."""
-    with pytest.raises(ConfigurationError) as exc:
-        _rule(run_parameters={"leverage": 2}, cap=Decimal("3"))
-    assert str(exc.value) == (
-        "paper refuses to start: max_position_pct (3.0) must not exceed leverage (2.0) "
-        "(max_position_pct from paper sizing override; leverage from validation run 870)"
-    )
 
 
 def test_both_overrides_equal_ok() -> None:

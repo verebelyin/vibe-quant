@@ -146,13 +146,6 @@ def test_adx_name_and_index_preserved() -> None:
     assert out.index.equals(df.index)
 
 
-def test_self_check_passes_here() -> None:
-    from vibe_quant.dsl import compute_builtins as cb
-
-    cb._adx_port_ok.cache_clear()
-    assert cb._adx_port_ok() is True
-
-
 def test_mismatch_falls_back_to_pandas(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

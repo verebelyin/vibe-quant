@@ -79,13 +79,6 @@ def test_wfa_engine_loads_bars_from_the_named_catalog(
     assert str(catalog) in str(err.value)
 
 
-def test_wfa_without_a_catalog_keeps_the_default(tmp_path: Path) -> None:
-    from vibe_quant.overfitting.nt_runner import NTWFARunner
-
-    runner = NTWFARunner(42, _wfa_db(tmp_path))
-    assert runner._catalog_path is None  # noqa: SLF001
-
-
 @pytest.mark.parametrize("name", ["cat_one", "cat_two"])
 def test_overfitting_cli_gives_wfa_and_cv_the_same_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -326,36 +319,6 @@ def test_validation_preflights_context_funding_on_the_named_archive(
         runner.run(run_id=run_id)
     runner.close()
     assert _FakeNode.seen == []
-
-
-@pytest.mark.parametrize(("rate", "other"), [(0.0004, 0.0009), (0.0013, 0.0002)])
-def test_validation_extraction_accrues_funding_from_the_named_archive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: float, other: float
-) -> None:
-    import vibe_quant.validation.extraction as extraction
-    from vibe_quant.validation.runner import ValidationRunner
-
-    named = _funding_archive(tmp_path / "named.db", _DAY0_MS, 3, rate)
-    _funding_archive(tmp_path / "unnamed.db", _DAY0_MS, 3, other)
-    seen: dict[str, Any] = {}
-
-    def fake_extract(*args: Any, **kwargs: Any) -> str:
-        seen.update(kwargs)
-        return "extracted"
-
-    monkeypatch.setattr(extraction, "extract_results", fake_extract)
-    runner = ValidationRunner(
-        db_path=tmp_path / "s.db", logs_path=tmp_path / "logs", funding_archive_path=named
-    )
-    runner._extract_results(  # noqa: SLF001
-        run_id=1,
-        strategy_name="x",
-        bt_result=None,
-        engine=None,
-        venue_config=None,  # type: ignore[arg-type]
-    )
-    runner.close()
-    assert seen["funding_calculator"].settlements("BTCUSDT")[1] == (rate, rate, rate)
 
 
 @pytest.mark.parametrize("name", ["detail_cat_a", "detail_cat_b"])

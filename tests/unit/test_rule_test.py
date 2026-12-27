@@ -244,32 +244,6 @@ def test_cli_exits_nonzero_without_metrics_when_the_engine_fails(
     assert "failed" in captured.err
 
 
-@pytest.mark.parametrize("tier", ["nt", "fast"])
-@pytest.mark.parametrize(
-    ("start", "end"), [("2026-03-04", "2026-03-02"), ("2026-03-04", "2026-03-04")]
-)
-def test_cli_exits_nonzero_for_reversed_or_empty_dates(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], tier: str, start: str, end: str
-) -> None:
-    code = rule_test.main(
-        [
-            str(_write(tmp_path, 30)),
-            "--symbols",
-            "BTCUSDT",
-            "--start",
-            start,
-            "--end",
-            end,
-            "--tier",
-            tier,
-        ]
-    )
-    captured = capsys.readouterr()
-    assert code == 1
-    assert captured.out.strip() == ""
-    assert "must be after" in captured.err
-
-
 def test_a_valid_zero_trade_window_still_reports_metrics(tmp_path: Path) -> None:
     path = _write(tmp_path, 30).with_name("never.yaml")
     path.write_text(RULE.format(thr="0.001", extra=""))

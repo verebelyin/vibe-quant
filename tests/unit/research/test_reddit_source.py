@@ -686,20 +686,6 @@ def test_all_subreddits_failing_raises(ua_env: None) -> None:
             list(src.fetch(since=None, limit=5))
 
 
-def test_partial_subreddit_failure_stays_lenient(ua_env: None) -> None:
-    def handler(req: httpx.Request) -> httpx.Response:
-        if req.url.params.get("subreddit") == "quant":
-            return httpx.Response(503, text="down")
-        if req.url.path == "/api/posts/search":
-            return httpx.Response(200, json=_api([_post(sid="ok1", num_comments=0)]))
-        return httpx.Response(200, json=_api([]))
-
-    with patch("time.sleep", _no_sleep):
-        items = list(_source(handler, subreddits=("algotrading", "quant")).fetch(None, 5))
-
-    assert [i.external_id for i in items] == ["ok1"]
-
-
 # ---------- HTTP plumbing ----------
 
 

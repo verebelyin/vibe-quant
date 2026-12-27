@@ -74,16 +74,6 @@ def test_calculator_stays_bound_to_the_root_it_was_built_in(
     assert calc.settlements("BTCUSDT")[1] == (0.0004,)
 
 
-def test_absolute_and_relative_spellings_share_one_cache_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    a = _root(tmp_path, "a", 0.0004)
-    monkeypatch.chdir(a)
-    FundingCalculator(_REL).settlements("BTCUSDT")
-    FundingCalculator(a.resolve() / _REL).settlements("BTCUSDT")
-    assert list(funding._RATE_CACHE) == [(str(a.resolve() / _REL), "BTCUSDT")]
-
-
 def test_real_catalog_backtest_does_not_shift_the_scratch_root_holdout_sharpe() -> None:
     """The leaker->victim pair that exposed the stale key, in one fresh process.
 

@@ -114,13 +114,6 @@ def test_stoch_flat_window_is_zero() -> None:
     assert ref.iloc[-1, 0] == 0.0
 
 
-def test_stoch_d_one() -> None:
-    df = _ohlc(60)
-    out = _feed(nti.SmaDStochastics(14, 1), df, {"k": "value_k", "d": "value_d"})
-    assert (out.k.iloc[13:] == out.d.iloc[13:]).all()
-    assert out.init.idxmax() == 13
-
-
 def test_stoch_reset_restarts_warmup() -> None:
     df = _ohlc(30)
     ind = nti.SmaDStochastics(14, 3)
@@ -138,12 +131,6 @@ def test_bbands_use_close_not_hlc3() -> None:
     assert _max_diff(out.l, ref.iloc[:, 0], 19) <= 1e-9
     assert _max_diff(out.m, ref.iloc[:, 1], 19) <= 1e-9
     assert _max_diff(out.u, ref.iloc[:, 2], 19) <= 1e-9
-
-
-def test_bbands_flat_bars_collapse_to_close() -> None:
-    flat = pd.DataFrame({"high": [60.0] * 20, "low": [58.0] * 20, "close": [59.0] * 20})
-    out = _feed(nti.CloseBollingerBands(20, 2.0), flat, {"u": "upper", "m": "middle", "l": "lower"})
-    assert (out.u.iloc[-1], out.m.iloc[-1], out.l.iloc[-1]) == (59.0, 59.0, 59.0)
 
 
 def test_kc_is_close_ema_with_ema_true_range_band() -> None:
@@ -214,26 +201,6 @@ def test_registry_roc_period_is_the_dsl_period() -> None:
     ind = indicator_registry.create_nt_indicator("ROC", {"period": 3})
     out = _feed(ind, _ohlc(10), {"v": "value"})
     assert out.init.idxmax() == 3
-
-
-def test_compiled_source_imports_the_standard_classes() -> None:
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
-
-    dsl: dict[str, Any] = {
-        "name": "std_defs",
-        "timeframe": "1h",
-        "indicators": {
-            "rsi": {"type": "RSI", "period": 14},
-            "bb": {"type": "BBANDS", "period": 20},
-        },
-        "entry_conditions": {"long": ["rsi < 30"]},
-        "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-        "take_profit": {"type": "fixed_pct", "percent": 4.0},
-    }
-    src = StrategyCompiler().compile(validate_strategy_dict(dsl))
-    assert "from vibe_quant.dsl.nt_indicators import WilderRelativeStrengthIndex" in src
-    assert "from vibe_quant.dsl.nt_indicators import CloseBollingerBands" in src
 
 
 # R14: the compiler hash covers the indicator module

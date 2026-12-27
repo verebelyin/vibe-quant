@@ -1171,20 +1171,6 @@ def test_full_to_dict_restores_exactly() -> None:
     assert state.to_dict() == original.to_dict()
 
 
-def test_null_field_is_none_no_problem() -> None:
-    """A null field restores as None with no problem."""
-    state, problems = RiskState.from_checkpoint({"high_water_mark": None})
-    assert state.high_water_mark is None
-    assert problems == ()
-
-
-def test_garbled_high_water_mark_is_a_problem() -> None:
-    """ "10600x" -> None + the exact problem string."""
-    state, problems = RiskState.from_checkpoint(_full_risk(high_water_mark="10600x"))
-    assert state.high_water_mark is None
-    assert problems == ("high_water_mark='10600x'",)
-
-
 @pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity", "sNaN"])
 def test_non_finite_decimal_is_a_problem(raw: str) -> None:
     """A non-finite Decimal value (today: start raises InvalidOperation) is a

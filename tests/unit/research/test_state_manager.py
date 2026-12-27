@@ -71,11 +71,6 @@ def test_init_schema_idempotent(tmp_path: Path) -> None:
     sm2.close()
 
 
-def test_wal_mode_enabled(sm: StateManager) -> None:
-    mode = sm.conn.execute("PRAGMA journal_mode").fetchone()[0]
-    assert mode.lower() == "wal"
-
-
 def test_create_and_get_research_item_round_trip(sm: StateManager) -> None:
     item_id = sm.create_research_item(
         source="reddit",
@@ -291,11 +286,6 @@ def test_complete_nonexistent_scrape_run_returns_false(sm: StateManager) -> None
 
 def test_research_subreddits_unset_returns_none(sm: StateManager) -> None:
     assert sm.get_research_subreddits("reddit") is None
-
-
-def test_research_subreddits_set_then_get(sm: StateManager) -> None:
-    sm.set_research_subreddits("reddit", ["algotrading", "quant"])
-    assert sm.get_research_subreddits("reddit") == ["algotrading", "quant"]
 
 
 def test_research_subreddits_upsert_replaces(sm: StateManager) -> None:

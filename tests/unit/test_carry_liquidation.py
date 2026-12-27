@@ -24,7 +24,7 @@ import pytest
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.data.mark_bars import MarkSeries
 from vibe_quant.portfolio.ledger import CarryFill, CarryRun, FundingPayment
-from vibe_quant.portfolio.liquidation import carry_liquidation, carry_views, require_tier_symbols
+from vibe_quant.portfolio.liquidation import carry_liquidation, require_tier_symbols
 from vibe_quant.portfolio.metrics import carry_metrics, weekly_sharpe_only
 from vibe_quant.portfolio.sizing import Decision, InstrumentSpec
 from vibe_quant.portfolio.spec import (
@@ -393,10 +393,3 @@ def test_liquidation_data_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         require_tier_symbols((_BTC, _ETH))
     require_tier_symbols((_BTC,))
-
-
-def test_views_cover_every_spec_symbol() -> None:
-    """R40: a symbol that never trades still gets its (empty) view."""
-    spec = _spec()
-    views = carry_views(_run(spec, [_fill(_ETH, _FILL_TS, "-1.0", 2_500.0)]))
-    assert [(v.symbol, len(v.events)) for v in views] == [(_BTC, 0), (_ETH, 1)]

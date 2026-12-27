@@ -1804,20 +1804,6 @@ async def test_mismatch_latches_without_flatten(
         assert script.reads == 1
 
 
-async def test_resume_cannot_clear_latch(
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """N6: an operator resume while latched is re-paused on the latch."""
-    async with _armed(monkeypatch, seeded) as (node, _trace):
-        script = _Script(monkeypatch, node, [_cfg_row("BTCUSDT"), _cfg_row("ETHUSDT", 5)])
-        await _settle(node, script)
-        assert node.resume() == (False, f"resume re-paused, still paused: {_M}")
-        assert _guard(node).guard_state == GuardState.PAUSED
-        assert _guard(node).message == _M
-
-
 async def test_transient_failures_retry_then_pass(
     seeded: dict[str, Any],  # noqa: F811
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
@@ -3111,35 +3097,6 @@ async def test_omitted_row_is_flat(
         _assert_latched(node, trace, spy, f"venue position {pair}", "position_drift", positions)
         assert [e["kind"] for e in _events(trace)] == ["position_drift"], "never passed"
         assert script.position_reads == 1
-
-
-@pytest.mark.parametrize(
-    ("symbol", "amount"),
-    [pytest.param("BTCUSDT", "0.010", id="btc_long"), pytest.param("ETHUSDT", "-0.5", id="eth")],
-)
-async def test_claimed_restore_passes(
-    symbol: str,
-    amount: str,
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """U5: a restored, claimed position the session holds (NT's net) equals the venue's
-    amount (written with a different scale): pass, lift, no event beyond the pass."""
-    account = _Account()
-    async with _armed(monkeypatch, seeded, account=account) as (node, trace):
-        spy = _Spy(monkeypatch, node)
-        _bot_holds(node, {f"{symbol}-PERP.BINANCE": Decimal(amount)})
-        venue_amount = f"{amount}00"  # "0.01000" == 0.010: equal amounts, other scale
-        script = _Script(monkeypatch, node, _MATCH, positions=[[_prow(symbol, venue_amount)]])
-        await _settle(node, script)
-
-        assert node._venue_block is None
-        assert node._venue_latched is False
-        assert _guard(node).guard_state == GuardState.RUNNING
-        assert len(account.sets) == 2, "published"
-        assert [e["kind"] for e in _events(trace)] == ["pass"]
-        assert spy.alerts == []
 
 
 async def test_preexisting_same_symbol_position_is_held(

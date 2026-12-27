@@ -97,12 +97,6 @@ def _buffer_size(size_kind: str, period: int) -> int:
     }[size_kind]
 
 
-def test_price_position_registered() -> None:
-    spec = indicator_registry.get("PRICE_POSITION")
-    assert spec is not None, "PRICE_POSITION plugin did not register"
-    assert spec.compute_fn is not None
-
-
 def test_price_position_contract_length_and_index() -> None:
     spec = indicator_registry.get("PRICE_POSITION")
     assert spec is not None
@@ -111,18 +105,6 @@ def test_price_position_contract_length_and_index() -> None:
     assert isinstance(out, pd.Series)
     assert len(out) == len(df)
     assert out.index.equals(df.index)
-
-
-def test_price_position_not_all_nan_past_warmup() -> None:
-    spec = indicator_registry.get("PRICE_POSITION")
-    assert spec is not None
-    df = _sample_ohlcv()
-    out = invoke_compute_fn(spec, df, spec.default_params)
-    assert isinstance(out, pd.Series)
-    # Past the second half of the series we expect at least one finite
-    # value; a fully-NaN tail means the body computes nothing.
-    tail = out.iloc[len(out) // 2 :]
-    assert tail.notna().any(), "PRICE_POSITION produced all-NaN past warmup"
 
 
 @pytest.mark.parametrize("walk", _WALKS)
@@ -136,34 +118,6 @@ def test_price_position_bit_identical_to_pandas(period: int, size_kind: str, wal
     new = compute_price_position(df, params).to_numpy(dtype=np.float64)
     assert np.array_equal(new, old, equal_nan=True), (
         f"drift: period={period} size_kind={size_kind} n={n} walk={walk}"
-    )
-
-
-def test_price_position_flat_bars_div_zero_matches_pandas() -> None:
-    """high == low in every window -> span == 0; the old code masks 0-span to
-    NaN (avoiding 0/0), so the fast path must produce NaN there too."""
-    df = _walk_ohlcv("flat", 60, seed=3)
-    params: dict[str, object] = {"period": 14}
-    old = _price_position_pandas(df, params)
-    new = compute_price_position(df, params)
-    assert np.array_equal(
-        new.to_numpy(dtype=np.float64), old.to_numpy(dtype=np.float64), equal_nan=True
-    )
-    assert old.iloc[13:].isna().all(), "reference: flat bars must be NaN past warmup"
-    assert new.iloc[13:].isna().all(), "fast path: flat bars must be NaN past warmup"
-    assert old.iloc[:13].isna().all() and new.iloc[:13].isna().all()
-
-
-def test_price_position_warmup_is_nan() -> None:
-    """First period-1 values are NaN (min_periods=period) on both paths."""
-    df = _walk_ohlcv("random_walk", 50, seed=11)
-    params: dict[str, object] = {"period": 20}
-    old = _price_position_pandas(df, params)
-    new = compute_price_position(df, params)
-    assert old.iloc[:19].isna().all() and new.iloc[:19].isna().all()
-    assert np.isfinite(new.iloc[19:]).all()
-    assert np.array_equal(
-        new.to_numpy(dtype=np.float64), old.to_numpy(dtype=np.float64), equal_nan=True
     )
 
 

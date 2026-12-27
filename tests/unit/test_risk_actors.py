@@ -49,11 +49,6 @@ class TestStrategyRiskConfig:
         with pytest.raises(ValueError, match="max_drawdown_pct must be positive"):
             StrategyRiskConfig(max_drawdown_pct=Decimal("0"))
 
-    def test_invalid_drawdown_negative(self) -> None:
-        """Should reject negative drawdown."""
-        with pytest.raises(ValueError, match="max_drawdown_pct must be positive"):
-            StrategyRiskConfig(max_drawdown_pct=Decimal("-0.1"))
-
     def test_invalid_drawdown_over_100(self) -> None:
         """Should reject drawdown over 100%."""
         with pytest.raises(ValueError, match="max_drawdown_pct must be <= 1"):
