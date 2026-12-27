@@ -14,7 +14,7 @@ Decision per Bash command:
   - an `rm` whose target is outside a temp dir,
     unresolvable ($VAR, $(..), glob root, xargs) -> "ask"
   - only temp-dir rm (plus cd/mkdir/true/:)    -> "allow"
-  - temp-dir rm mixed with other commands      -> no output (normal flow judges the rest)
+  - temp-dir rm mixed with other commands or substitutions -> no output (normal flow judges the rest)
 Temp dirs: /tmp, /private/tmp, $TMPDIR, Claude's /private/tmp/claude-* scratch (all realpath'd),
 plus a swarm job's scratch dir (data/swarm/<job>/..., gitignored; `_goldens`, `_gate-logs` and other
 `_` dirs stay protected), plus an untracked, non-ignored FILE inside a linked worktree of this repo
@@ -128,6 +128,9 @@ def strip_prefix(argv: list[str]) -> list[str]:
 
 _VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+_RM = re.compile(r"(^|[\s;&|(`/])rm(\s|$)")
+# Innermost substitutions: `$((1+2))`, `$(date)`, `<(ls)`, backticks.
+_SUBSTITUTION = re.compile(r"\$\(\([^()]*\)\)|[$<]\(([^()]*)\)|`([^`]*)`")
 # `$(mktemp -d)` / `$(mktemp -d -t name)` always lands in $TMPDIR (a temp root).
 _MKTEMP = re.compile(r"\$\(mktemp(?:\s+-[dqtu]+)*(?:\s+[\w.-]+)?\s*\)")
 
@@ -202,18 +205,34 @@ def strip_heredocs(command: str) -> str:
     return "\n".join(out)
 
 
+def mask_substitutions(command: str) -> str:
+    """Replace each substitution that runs no rm by a variable nobody knows: a target built from
+    it stays unknown, and an rm elsewhere in the command is judged on its own target (12
+    refusals 2026-11-06..12-27, all of an rm with a literal /tmp path)."""
+
+    def unknown(m: re.Match[str]) -> str:
+        body = m.group(1) or m.group(2) or ""
+        return m.group(0) if _RM.search(body) else "${__substitution}"
+
+    while (masked := _SUBSTITUTION.sub(unknown, command)) != command:
+        command = masked
+    return command
+
+
 def decide(command: str, cwd: str) -> tuple[str | None, str]:
     command = strip_heredocs(command)
-    if not re.search(r"(^|[\s;&|(`/])rm(\s|$)", command):
+    if not _RM.search(command):
         return None, ""
     command = _MKTEMP.sub(os.path.join(temp_roots()[0], "mktemp.XXXXXX"), command)
+    known = command
+    command = mask_substitutions(command)
     if re.search(r"\$\(|`|<\(|\beval\b|\bxargs\b[^;&|]*\brm\b", command):
         return "ask", "rm inside a substitution/eval/xargs: target unknown"
     subs = split_subcommands(command)
     if subs is None:
         return "ask", "rm in a command that could not be parsed"
     roots = temp_roots()
-    all_harmless = True
+    all_harmless = command == known  # a substitution runs a command of its own
     saw_rm = False
     local: dict[str, str | None] = {}
     for raw in subs:

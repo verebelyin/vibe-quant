@@ -1,7 +1,7 @@
 <!--
 Render:
   scripts/agents/mkbrief.py --job <job> --id impl-<slug>-<n> --template docs/orchestration/prompts/fix-task.md --worktree <abs wt> --scope 'a.py,tests/unit/test_a.py' --prior-from <rev handoff> --set-file RULINGS=<file> --set PEERS=... --append docs/orchestration/prompts/board-protocol.md
-ROUND from the id; RULINGS=none when empty. The child sees only this text.
+ROUND from the id; RULINGS=none when empty.
 -->
 ROLE: fixer "{ID}", job {JOB}, round {ROUND}
 {TELEMETRY}
@@ -18,7 +18,7 @@ RULINGS (chief decisions, binding):
 
 SCOPE (the only files you may edit or create): {SCOPE}
 
-RULES: follow docs/orchestration/prompts/cmd-task.md. Per finding: a test red on the current code, green after the fix.
+RULES: follow docs/orchestration/prompts/cmd-task.md. Per finding: a test red on the current code, green after the fix; simple code: mark it `simple_target` (cmd-task).
 
 GATE, LAST command, once per round (must print GATE PASS): `{GATE}`
 

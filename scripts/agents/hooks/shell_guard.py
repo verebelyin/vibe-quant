@@ -6,10 +6,6 @@
   started (`$!`).
 - a `pgrep -f` wait loop: the pattern matches the loop's own command line, so it
   never ends. Wait on a pid: `while kill -0 <pid>`.
-- an unquoted heredoc whose body holds a backtick: the shell runs it (twice: once
-  ran ImageMagick's `import`). Quote the delimiter: `<<'EOF'`.
-- GNU `sed -i 's…'`: macOS (BSD) sed takes the word after `-i` as the backup suffix
-  and fails (97 times 10-15..11-05). Use `sed -i '' …` or the Edit tool.
 - a command stored in a variable (`AB="agent-browser --session x"; $AB open …`): zsh does not
   word-split, so it runs a program named "agent-browser --session x" (exit 127, 3 times
   2026-11-06..11-27). Write the command out, or use a function/array.
@@ -17,6 +13,10 @@
   and a maker's `pop` took another worktree's edits. Save a patch file instead. (No git hook
   can do this for the other models: git runs it after `pop` applied the edits.)
 Exit 2 blocks the call and shows stderr to the agent. Unparseable input fails open.
+
+Slips with one right answer are repaired instead (shell_repair.py): the hook returns the fixed
+command as `updatedInput`, without a permission decision, so the normal permission flow still judges
+it. Lost check failures are only repaired where no permission rule matches on the command's text.
 """
 
 import json
@@ -27,11 +27,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bd_notes_guard import _segments  # noqa: E402
+from shell_repair import repair  # noqa: E402
 
-_UNQUOTED_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*([A-Za-z_][\w.-]*)")
 _HEREDOC_BODY = re.compile(
     r"<<-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$", re.S | re.M
 )
+_NO_TEXT_RULES = {"bypassPermissions", "auto"}  # modes that do not ask per command text
 _SPACED_ASSIGN = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([\"'])[^\"'\n]*\s[^\"'\n]*\2")
 
 
@@ -68,21 +69,6 @@ def _pattern_kill(words: list[str]) -> bool:
     return words[0] == "pkill" and _has_f_flag(words[1:])
 
 
-def _heredoc_backtick(command: str) -> bool:
-    for m in _UNQUOTED_HEREDOC.finditer(command):
-        start = command.find("\n", m.end())
-        if start < 0:
-            continue
-        body: list[str] = []
-        for line in command[start + 1 :].split("\n"):
-            if line.strip() == m.group(1):
-                break
-            body.append(line)
-        if "`" in "\n".join(body):
-            return True
-    return False
-
-
 def _pgrep_loop(seg: str) -> bool:
     try:
         words = shlex.split(seg)
@@ -92,18 +78,6 @@ def _pgrep_loop(seg: str) -> bool:
         return False
     words = [w for w in words[1:] if w != "!"]
     return bool(words) and words[0] == "pgrep" and _has_f_flag(words[1:])
-
-
-def _gnu_sed_in_place(words: list[str]) -> bool:
-    """`sed ... -i <word>` where <word> is not '' or a `.suffix` (BSD takes it as the suffix)."""
-    for at, word in enumerate(words):
-        if word != "sed" and not word.endswith("/sed"):
-            continue
-        args = words[at + 1 :]
-        if "-i" in args:
-            nxt = args[args.index("-i") + 1 : args.index("-i") + 2]
-            return bool(nxt) and nxt[0] != "" and not nxt[0].startswith(".")
-    return False
 
 
 def _linked_worktree(where: Path) -> bool:
@@ -142,11 +116,6 @@ def reason(command: str, cwd: Path | None = None) -> str | None:
     for seg in segs:
         if _pattern_kill(_words(seg)):
             return "pkill -f / killall hits other agents' processes; kill the pid you started ($!)."
-        if _gnu_sed_in_place(_words(seg)):
-            return (
-                "macOS sed reads the word after -i as the backup suffix; "
-                "use sed -i '' 's/…/…/' file, or the Edit tool."
-            )
     if any(_pgrep_loop(seg) for seg in segs):
         return "a pgrep -f loop matches its own command line and never ends; wait with `while kill -0 <pid>`."
     name = _variable_command(command)
@@ -155,8 +124,6 @@ def reason(command: str, cwd: Path | None = None) -> str | None:
             f"${name} runs as one program name in zsh (no word splitting, exit 127); "
             "write the command out, or use a function or an array."
         )
-    if _heredoc_backtick(command):
-        return "unquoted heredoc body contains a backtick, which the shell would run; quote the delimiter (<<'EOF')."
     return None
 
 
@@ -173,6 +140,14 @@ def main() -> int:
     if why:
         print(f"shell_guard: {why}", file=sys.stderr)
         return 2
+    fixed = repair(command, checks=payload.get("permission_mode") in _NO_TEXT_RULES)
+    if fixed != command:
+        changed = {**payload["tool_input"], "command": fixed}
+        print(
+            json.dumps(
+                {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": changed}}
+            )
+        )
     return 0
 
 

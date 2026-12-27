@@ -38,38 +38,38 @@ You are the **chief**: you decompose, dispatch, check and integrate. You write g
 - Keep one background Bash call (`run_in_background`, timeout 7200000) on `bus.py --as chief wait-asks --timeout 7000`: exit 0 = ask or `[stalled]` helper (act), 3 = timeout; restart it.
 - On each child completion run `bus.py --as chief pending`, answer it; read `task_status` only when the handoff is not on the board.
 - `[stalled]` or overdue (> 45 min): read its thread, unblock it, tell the user (who alone cancels). After a T3 server restart, `task_status` every child before re-dispatching: a cancelled child can resume on its own.
-- Every status message to the user ends with three lines: **Running** (each item with elapsed and ETA) and **Startable** (from `chief.py status --job <job>`), and **Waiting on you** (open needs-user plus your unasked questions, asked there).
+- A status message is at most 350 words: first what is happening, then **Running** (each item by what it is for, elapsed and time left; `chief.py status --job <job>`), **Startable**, and **Waiting on you** (every open question, asked there in full, 60 words each). Tool trouble stays out unless the user must act.
 - Between dispatch waves, act on `bus.py --as chief digest`: answer, correct wrong claims (`reply --ref`), file beads, promote durable facts to `bd remember`.
-- A Claude subagent stopped by the session limit keeps its work: `SendMessage` it later.
+- A Claude subagent stopped by the session limit: `SendMessage` it later.
 
 ## Ground rules for the job
 
-- Full-size reruns at most once, in the final verifier pass (short proofs: CLAUDE.md § Agent speed rules).
+- Full-size reruns: once, in the final verifier pass.
 - Writes to shared real data (archive backfill, catalog rebuild) wait until no verifier or gate is reading the catalog. Ingesting new symbols or date ranges into `data/archive`/`data/catalog` needs the user's OK first: worktrees share them.
-- Never edit a script that running workers execute; write a new file and `mv` it over.
+- A script that running workers execute: write a new file and `mv` it over.
 - If main is force-pushed mid-job, running worktrees gate with `--base <old main tip>` until Land, and land by cherry-pick.
 - `bd update --notes` replaces notes; append decisions with `--append-notes`.
 - Anything published outside the repo (an issue, PR or third-party message) is drafted for the user and never offered as the recommended option.
 
 ## Asking the user
 
-Ask in plain words, as to a friend who is not reading the code. Per question, short lines:
+Ask as you would a friend who never sees the code. Per question:
 
 1. **The question**, one friendly sentence about what happens in the user's world.
 2. **What happens today**, as one real example with a coin, a time and numbers ("you hold BTC and ETH; ETH fails to save; the screen shows no positions").
 3. **The options**, each with its everyday consequence in one line, and your recommendation marked.
 
-Tag every number in an option `MEASURED (<command>)` or `Likely:`; an option that loosens a gate states its measured no-edge pass rate. Lint every question with `scripts/agents/ask_lint.py`; put evidence and tables after the questions. End with a one-line summary of what you need ("1 = A or B? 2 = OK?"), below the full questions in the same message (Stop hook `ask_guard.py` sends back a bare number). Put it all in the visible message, never only in AskUserQuestion previews.
+Say in words whether a number was measured ("measured on 20 coins since 2024") or is your estimate; an option that loosens a gate states its measured no-edge pass rate. Explain or drop every term the user has not used. Lint every question with `scripts/agents/ask_lint.py`; evidence goes after the questions, or stays out. End with a one-line summary of what you need ("1 = A or B? 2 = OK?"), below the full questions in the same message (Stop hook `ask_guard.py` sends back a bare number), never only in AskUserQuestion previews.
 
 ## Self-improvement
 
-You own the swarm's environment: scripts in `scripts/agents/`, this skill, `.claude/agents/*.md`, `docs/orchestration/`. Improve it at every Land step and whenever a task reaches its 3rd round, without asking, in a separate `self-improve:` commit, and report what changed.
+You own the swarm's environment: scripts in `scripts/agents/`, this skill, `.claude/agents/*.md`, `docs/orchestration/`. Improve it at every Land step and at a task's 3rd round, without asking, in a separate `self-improve:` commit, and report it.
 
 1. Collect every handoff's `improve:` line and the job's `#self-improvement` posts.
 2. A **mechanical** failure (wrong command, path, flag, format, forgotten step) gets a script, test or hook change so it cannot recur. No prose.
-3. A **judgement** failure seen at least twice gets one positively phrased line in the file that owns it (an agent definition, `brief-checklist.md`, this skill). The evidence goes in the commit message, never in the file.
-4. A rule that was broken again after it was written is a no-op: replace it with a check, or delete it.
-5. Every steering file has a word budget enforced by `tests/unit/test_steering_budget.py`. To add a line, merge or delete another. Raising a budget needs the user.
+3. A **judgement** failure seen at least twice gets one positively phrased line in the file that owns it (agent definition, `brief-checklist.md`, this skill). Evidence goes in the commit message.
+4. A rule broken again after it was written: replace it with a check, or delete it.
+5. Word budgets: `tests/unit/test_steering_budget.py`. To add a line, merge or delete another; raising one needs the user. Prove a change: `evals/agents/run.py run --case <id>`, before and after.
 6. Never weaken gates, maker-checker, verification rules or the hard rules below on your own: propose and wait.
 
 

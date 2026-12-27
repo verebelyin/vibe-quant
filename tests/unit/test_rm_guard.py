@@ -39,12 +39,31 @@ def test_temp_only_rm_is_allowed(command: str) -> None:
         "D=$HOME/x; rm -rf $D",
         "D=/tmp/x; D=$UNSET_VAR_FOR_TEST/y; rm -rf $D",
         "for d in a b; do rm -rf $d; done",
-        "H=$(git rev-parse HEAD); rm -rf /tmp/x",
         "rm -rf /tmp",
+        'rm -rf "$(git rev-parse --show-toplevel)/x"',
+        "D=$(cat /tmp/dir.txt); rm -rf $D",
+        "cd $(git rev-parse --show-toplevel) && rm -rf x",
+        "echo $(rm -rf build)",
+        "ls `rm -rf build`",
+        "echo $(echo $(rm -rf build))",
     ],
 )
 def test_rm_outside_temp_or_unknown_asks(command: str) -> None:
     assert guard.decide(command, CWD)[0] == "ask"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "H=$(git rev-parse HEAD); rm -rf /tmp/x",
+        'D=/tmp/x; echo "$(wc -l < $D/log) lines, $((1+2))"; rm -rf $D',
+        "echo `date` && rm -f /tmp/x.log",
+    ],
+)
+def test_a_substitution_that_never_reaches_the_target_is_left_to_the_normal_flow(
+    command: str,
+) -> None:
+    assert guard.decide(command, CWD)[0] is None
 
 
 def _hook(command: str, **extra: str) -> dict[str, dict[str, str]] | None:

@@ -66,7 +66,9 @@ _FIELD = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_-]*)\s*:[ \t]*(.*)$")
 _BULLET = re.compile(r"^\s*-\s")
 _MUTANTS_CLEAN = re.compile(r"MUTANTS compared=([1-9]\d*) lost=0 errors=0\b")
 _FIXED = re.compile(r"^\s*(?:[-*]\s+)?fixed\s*:\s*([A-Za-z0-9_.-]+)", re.IGNORECASE)
-_SIBLING_SCAN = r"^\s*(?:[-*]\s+)?sibling-scan\s*:\s*{name}(?![A-Za-z0-9_.-]).*->\s*\d+\s+site"
+_SIBLING_SCAN = (
+    r"^\s*(?:[-*]\s+)?sibling-scan\s*:\s*{name}(?![A-Za-z0-9_.-]).*(?:->|→)\s*\d+\s+site"
+)
 _GATE_LOG = re.compile(r"[^\s`'\"(]*_gate-logs/[^\s`'\")\]]+\.log")
 _SHA = re.compile(r"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
 _TRAILER = re.compile(r"^HEAD (\S+) TREE (\S+)$")
@@ -343,7 +345,10 @@ def check(
             problems.extend(gate_log_problems(body, root))
         for finding in _fixed_ids(block):
             if not _has_sibling_scan(block, finding):
-                problems.append(f"MISSING sibling-scan: {finding}")
+                problems.append(
+                    f"MISSING sibling-scan: {finding}"
+                    f" (one line: sibling-scan: {finding} <rg command> -> <N> sites (<fixed | why not>))"
+                )
         if mutants and _MUTANTS_CLEAN.search(body) is None:
             problems.append(
                 f"MISSING mutants: no 'MUTANTS compared=N lost=0 errors=0' line (mutate.py --compare-rev) in {_BLOCK}"
@@ -520,8 +525,13 @@ def template(role: str) -> str:
     if role == "research":
         head = _TEMPLATE_HEAD.replace("role: <agent id>", "role: <role name> (<agent id>)")
         return head + _TEMPLATE_RESEARCH + _TEMPLATE_TAIL
-    middle = _TEMPLATE_MAKER if role == "maker" else _TEMPLATE_REVIEWER
-    return _TEMPLATE_HEAD + middle + _TEMPLATE_TAIL
+    if role == "maker":
+        return _TEMPLATE_HEAD + _TEMPLATE_MAKER + _TEMPLATE_TAIL
+    tail = _TEMPLATE_TAIL.replace(
+        "open:\n",
+        "open:\n  - B1 blocking: <the finding, file:line>   (one per blocking finding when BLOCK)\n",
+    )
+    return _TEMPLATE_HEAD + _TEMPLATE_REVIEWER + tail
 
 
 def main(argv: list[str] | None = None) -> int:
