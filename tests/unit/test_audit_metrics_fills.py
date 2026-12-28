@@ -13,41 +13,31 @@ regression: vibe-quant-e70tl.2
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FillModel, MakerTakerFeeModel
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
 from nautilus_trader.model.events import OrderFilled, PositionOpened
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import Currency, Money
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
+from tests.unit.test_fee_schedule import _bar_ohlc as _bar
 from vibe_quant.data.catalog import create_instrument, get_bar_type
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.fill_model import (
     VolumeSlippageFillModel,
     VolumeSlippageFillModelConfig,
 )
 
+if TYPE_CHECKING:
+    from nautilus_trader.model.data import Bar, BarType
+
 IID = InstrumentId(Symbol("BTCUSDT-PERP"), Venue("BINANCE"))
 BT = get_bar_type("BTCUSDT", "1m")
 TICK = 0.1
-
-
-def _bar(o: float, h: float, lo: float, c: float, minute: int) -> Bar:
-    return Bar(
-        bar_type=BT,
-        open=Price.from_str(f"{o:.1f}"),
-        high=Price.from_str(f"{h:.1f}"),
-        low=Price.from_str(f"{lo:.1f}"),
-        close=Price.from_str(f"{c:.1f}"),
-        volume=Quantity.from_str("100.000"),
-        ts_event=minute * 60_000_000_000,
-        ts_init=(minute * 60_000 + 59_999) * 1_000_000,
-    )
 
 
 class _Cfg(StrategyConfig, frozen=True):
@@ -127,7 +117,6 @@ def _run(
     adaptive: bool = False,
 ) -> list[tuple[str, str, float]]:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,

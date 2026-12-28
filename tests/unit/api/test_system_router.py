@@ -15,11 +15,6 @@ from vibe_quant.jobs.manager import BacktestJobManager
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "system_test.db"
-
-
-@pytest.fixture()
 async def client(tmp_db: Path):
     app = create_app()
     state_mgr = StateManager(db_path=tmp_db)

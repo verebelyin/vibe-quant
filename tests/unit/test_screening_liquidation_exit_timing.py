@@ -27,6 +27,7 @@ import pytest
 from nautilus_trader.model.enums import OrderSide, OrderType, PriceType
 from nautilus_trader.model.identifiers import ClientOrderId
 
+from tests.unit.fake_engine import FakeFill
 from tests.unit.test_audit_metrics_funding import empty_archive
 from tests.unit.test_screening_liquidation import (
     BALANCE,
@@ -97,15 +98,9 @@ def _fresh_rate_cache() -> None:
 
 
 @dataclass
-class Fill:
+class Fill(FakeFill):
     """NT fill stub: what ``overlay._collect`` and ``resting_exit_inputs`` read."""
 
-    ts_event: int
-    order_side: Any
-    last_qty: float
-    last_px: float
-    commission: float = 0.0
-    order_type: Any = OrderType.MARKET
     client_order_id: Any = None
 
 
@@ -131,12 +126,10 @@ class Order:
     price: float | None = None
 
 
-def write_last_bars(
-    catalog: Path, bars: Bars, interval: str = "1m", symbol: str = "BTCUSDT"
-) -> None:
+def write_last_bars(catalog: Path, bars: Bars, symbol: str = "BTCUSDT") -> None:
     """Materialise ``bars`` as catalog LAST bars (ts_init = the bar close) for ``load_bar_windows``."""
     instrument = create_instrument(symbol)
-    bar_type = get_bar_type(symbol, interval, price_type=PriceType.LAST)
+    bar_type = get_bar_type(symbol, "1m", price_type=PriceType.LAST)
     rows = [
         {
             "open_time": START_MS + i * 60_000,
@@ -154,7 +147,6 @@ def write_last_bars(
     catalog_manager.write_bars(
         klines_to_bars(
             rows,
-            instrument.id,
             bar_type,
             instrument.size_precision,
             instrument.price_precision,
@@ -165,26 +157,24 @@ def write_last_bars(
 def sl_long(
     pid: str = "A",
     *,
-    open_min: int = BAR_OPEN_MIN,
     order_id: str = "SL-1",
     qty: float = 1.0,
     exit_qty: float | None = None,
     order_type: Any = OrderType.STOP_MARKET,
-    exit_px: float = SL_FILL_PX,
     instrument: str = BTC,
 ) -> StubPos:
-    """1-unit long: MARKET entry at ``open_min``, exit fill at the 4h boundary of 16:00.
+    """1-unit long: MARKET entry at ``BAR_OPEN_MIN``, exit fill at the 4h boundary of 16:00.
 
     ``exit_qty`` (a partial exit) defaults to the full ``qty``.
     """
     ts = at(BAR_CLOSE_MIN) - 1_000_000
     fills = [
-        Fill(at(open_min), OrderSide.BUY, qty, 40000.0, 0.0, OrderType.MARKET, None),
+        Fill(at(BAR_OPEN_MIN), OrderSide.BUY, qty, 40000.0, 0.0, OrderType.MARKET, None),
         Fill(
             ts,
             OrderSide.SELL,
             qty if exit_qty is None else exit_qty,
-            exit_px,
+            SL_FILL_PX,
             0.0,
             order_type,
             ClientOrderId(order_id),
@@ -193,7 +183,7 @@ def sl_long(
     return StubPos(
         id=pid,
         instrument_id=instrument,
-        ts_opened=at(open_min),
+        ts_opened=at(BAR_OPEN_MIN),
         ts_closed=ts,
         events=fills,
         realized_pnl=0.0,
@@ -206,12 +196,9 @@ def sl_long(
     )
 
 
-def market_only_long(
-    pid: str = "A", *, instrument: str = BTC, open_min: int = BAR_OPEN_MIN
-) -> StubPos:
+def market_only_long(pid: str = "A", *, instrument: str = BTC) -> StubPos:
     """1-unit long with MARKET fills only (no resting exit): the entry and the NT exit."""
-    pos = sl_long(pid, order_type=OrderType.MARKET, instrument=instrument, open_min=open_min)
-    return pos
+    return sl_long(pid, order_type=OrderType.MARKET, instrument=instrument)
 
 
 def stop_order(
@@ -220,13 +207,13 @@ def stop_order(
     *,
     accepted_at: int,
     updated_at: int | None = None,
-    order_type: Any = OrderType.STOP_MARKET,
-    side: Any = OrderSide.SELL,
 ) -> Order:
     events: list[Any] = [OrderAccepted(accepted_at)]
     if updated_at is not None:
         events.append(OrderUpdated(updated_at))
-    return Order(ClientOrderId(order_id), order_type, side, events, trigger_price=level)
+    return Order(
+        ClientOrderId(order_id), OrderType.STOP_MARKET, OrderSide.SELL, events, trigger_price=level
+    )
 
 
 def limit_order(
@@ -249,12 +236,12 @@ def engine_with_orders(
     return engine
 
 
+def boom(*_a: Any, **_k: Any) -> Any:
+    raise AssertionError("the exit refinement touched the engine cache")
+
+
 def no_cache_engine(positions: list[StubPos]) -> SimpleNamespace:
     """An engine whose cache raises on any read: proves a path never touches it (R17b)."""
-
-    def boom(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("the exit refinement touched the engine cache")
-
     engine = engine_for(positions, CALM_BARS)
     engine.kernel.cache.bars = boom
     engine.kernel.cache.order = boom
@@ -278,13 +265,11 @@ def spy_load_bar_windows(
     return calls
 
 
-def resting_inputs(
-    positions: list[StubPos], orders: dict[str, Order], bar_ns: int = E4H
-) -> list[Any]:
+def resting_inputs(positions: list[StubPos], orders: dict[str, Order]) -> list[Any]:
     from vibe_quant.screening.liquidation_metrics import resting_exit_inputs
 
     cache = engine_with_orders(positions, CALM_BARS, orders).kernel.cache
-    return resting_exit_inputs(cache, positions, bar_ns)
+    return resting_exit_inputs(cache, positions, E4H)
 
 
 def position_with(
@@ -430,18 +415,11 @@ def test_active_from_is_the_last_accepted_or_updated_event_at_or_before_the_fill
     later = stop_order(accepted_at=at(BAR_OPEN_MIN), updated_at=at(BAR_OPEN_MIN + 1))
     assert [i.active_from for i in resting_inputs([pos], {"SL-1": later})] == [at(BAR_OPEN_MIN + 1)]
 
-    def at_fill(event_ts: int) -> Order:
-        return Order(
-            ClientOrderId("SL-1"),
-            OrderType.STOP_MARKET,
-            OrderSide.SELL,
-            [OrderAccepted(event_ts)],
-            trigger_price=SL_LEVEL,
-        )
-
-    assert [i.active_from for i in resting_inputs([pos], {"SL-1": at_fill(ts)})] == [ts]
+    assert [i.active_from for i in resting_inputs([pos], {"SL-1": stop_order(accepted_at=ts)})] == [
+        ts
+    ]
     with pytest.raises(ValueError, match=r"order SL-1 has no OrderAccepted/OrderUpdated"):
-        resting_inputs([pos], {"SL-1": at_fill(ts + 1)})
+        resting_inputs([pos], {"SL-1": stop_order(accepted_at=ts + 1)})
 
 
 def test_an_unusable_order_on_the_boundary_names_the_key_and_client_order_id() -> None:
@@ -504,7 +482,8 @@ def test_mode_off_writes_no_exit_timing_and_only_the_liquidation_guard(
     """Mode off runs no new code at all -- no refinement, no notes, no file read."""
     catalog = marks_and_last(tmp_path)
     calls = spy_load_bar_windows(monkeypatch)
-    engine = no_cache_engine([sl_long()])
+    engine = engine_for([sl_long()], CALM_BARS)
+    engine.kernel.cache.order = boom
     runner = screening_runner(tmp_path, "off", catalog, leverage=50.0)
     runner._all_timeframes = {"4h"}
 

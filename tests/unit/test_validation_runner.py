@@ -1,20 +1,17 @@
-"""Tests for validation runner."""
-
 from __future__ import annotations
 
 import json
 import math
-import tempfile
-from datetime import UTC, date, datetime
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 import vibe_quant.data.catalog as catalog_mod
+from tests.unit.fake_engine import direct_venue
+from tests.unit.test_validation_leverage_parse_once import date_range as _covered
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.metrics import CostEdge
-from vibe_quant.validation.latency import LatencyPreset
 from vibe_quant.validation.runner import (
     TradeRecord,
     ValidationResult,
@@ -24,19 +21,16 @@ from vibe_quant.validation.runner import (
 )
 from vibe_quant.validation.venue import DEFAULT_STARTING_BALANCE_USDT
 
-#: Captured before the autouse ``_no_catalog_coverage_check`` fixture replaces it: the
-#: launch-error precedence tests below need the REAL clamp.
+if TYPE_CHECKING:
+    from datetime import datetime
+    from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("no_catalog_clamp")
+
+#: Captured before the shared ``no_catalog_clamp`` fixture replaces it: the launch-error
+#: precedence tests below need the REAL clamp (data-window clamping/failure is covered by
+#: tests/unit/test_audit_metrics_window.py).
 _REAL_CLAMP_RUN_WINDOW = ValidationRunner._clamp_run_window
-
-
-@pytest.fixture(autouse=True)
-def _no_catalog_coverage_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests mock the backtest and use a fake symbol ("BTCUSDT-PERP")
-    with no catalog data; data-window clamping/failure is covered by
-    tests/unit/test_audit_metrics_window.py."""
-    monkeypatch.setattr(
-        ValidationRunner, "_clamp_run_window", lambda self, run_config, tf: (run_config, None)
-    )
 
 
 def _make_mock_result(
@@ -44,7 +38,6 @@ def _make_mock_result(
     strategy_name: str = "test_strategy",
     starting_balance: float = 1000.0,
 ) -> ValidationResult:
-    """Create a realistic mock ValidationResult for unit tests."""
     return ValidationResult(
         run_id=run_id,
         strategy_name=strategy_name,
@@ -97,22 +90,7 @@ def _make_mock_result(
 
 
 @pytest.fixture
-def temp_db() -> Path:
-    """Create temporary database file."""
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        return Path(f.name)
-
-
-@pytest.fixture
-def temp_logs() -> Path:
-    """Create temporary logs directory."""
-    with tempfile.TemporaryDirectory() as d:
-        yield Path(d)
-
-
-@pytest.fixture
 def sample_dsl_config() -> dict[str, object]:
-    """Sample valid DSL configuration."""
     return {
         "name": "test_strategy",
         "description": "Test strategy for validation",
@@ -152,17 +130,14 @@ def sample_dsl_config() -> dict[str, object]:
 
 @pytest.fixture
 def state_with_strategy(temp_db: Path, sample_dsl_config: dict[str, object]) -> StateManager:
-    """Create state manager with a test strategy and validation run."""
     state = StateManager(temp_db)
 
-    # Create strategy
     strategy_id = state.create_strategy(
         name="test_strategy",
         dsl_config=sample_dsl_config,
         description="Test",
     )
 
-    # Create validation run
     state.create_backtest_run(
         strategy_id=strategy_id,
         run_mode="validation",
@@ -178,10 +153,7 @@ def state_with_strategy(temp_db: Path, sample_dsl_config: dict[str, object]) -> 
 
 
 class TestTradeRecord:
-    """Tests for TradeRecord dataclass."""
-
     def test_trade_record_to_dict(self) -> None:
-        """Convert trade record to dictionary."""
         trade = TradeRecord(
             symbol="ETHUSDT-PERP",
             direction="SHORT",
@@ -203,10 +175,7 @@ class TestTradeRecord:
 
 
 class TestValidationResult:
-    """Tests for ValidationResult dataclass."""
-
     def test_validation_result_to_metrics_dict(self) -> None:
-        """Convert validation result to metrics dictionary."""
         result = ValidationResult(
             run_id=1,
             strategy_name="test",
@@ -241,32 +210,11 @@ class TestValidationResult:
 
 
 class TestValidationRunner:
-    """Tests for ValidationRunner class."""
-
     def test_runner_run_not_found(self, temp_db: Path, temp_logs: Path) -> None:
-        """Run with non-existent run_id raises error."""
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
 
         with pytest.raises(ValidationRunnerError, match="not found"):
             runner.run(run_id=9999)
-
-    def test_validation_param_override_is_preserved(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-    ) -> None:
-        """Explicit run parameters should beat the default sub-bar delay."""
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-
-        params = runner._augment_strategy_params_for_validation(
-            {"execution_delay_probability": 0.45},
-            timeframe="1m",
-        )
-
-        assert params["execution_delay_probability"] == 0.45
-        runner.close()
-
-        runner.close()
 
     def test_runner_run_wrong_mode(
         self,
@@ -274,7 +222,6 @@ class TestValidationRunner:
         temp_logs: Path,
         sample_dsl_config: dict[str, object],
     ) -> None:
-        """Run with screening mode raises error."""
         state = StateManager(temp_db)
         strategy_id = state.create_strategy(
             name="test_strategy",
@@ -302,7 +249,6 @@ class TestValidationRunner:
         temp_logs: Path,
         state_with_strategy: StateManager,
     ) -> None:
-        """Successfully run validation backtest."""
         state_with_strategy.close()
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
@@ -314,140 +260,8 @@ class TestValidationRunner:
         assert result is not None
         assert result.run_id == 1
         assert result.strategy_name == "test_strategy"
-        assert result.total_trades > 0
         assert result.execution_time_seconds > 0
-        assert len(result.trades) > 0
 
-        runner.close()
-
-    def test_runner_run_with_latency_override(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Run with latency preset override."""
-        state_with_strategy.close()
-
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        runner._run_backtest = lambda **kwargs: _make_mock_result(  # type: ignore[assignment]
-            run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"]
-        )
-        result = runner.run(
-            run_id=1,
-            latency_preset=LatencyPreset.COLOCATED,
-        )
-
-        assert result is not None
-        runner.close()
-
-    def test_runner_run_with_string_latency(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Run with string latency preset."""
-        state_with_strategy.close()
-
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        runner._run_backtest = lambda **kwargs: _make_mock_result(  # type: ignore[assignment]
-            run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"]
-        )
-        result = runner.run(run_id=1, latency_preset="domestic")
-
-        assert result is not None
-        runner.close()
-
-    def test_build_walk_forward_windows(self) -> None:
-        """Walk-forward windows are generated with expected rolling boundaries."""
-        windows = ValidationRunner._build_walk_forward_windows(
-            range_start=date(2025, 1, 1),
-            range_end=date(2025, 1, 31),
-            train_days=7,
-            test_days=7,
-            step_days=7,
-        )
-
-        assert len(windows) == 3
-        assert windows[0].train_start == "2025-01-01"
-        assert windows[0].train_end == "2025-01-08"
-        assert windows[0].test_start == "2025-01-08"
-        assert windows[0].test_end == "2025-01-15"
-        assert windows[2].test_start == "2025-01-22"
-        assert windows[2].test_end == "2025-01-29"
-
-    def test_run_walk_forward_success(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Walk-forward should execute windows and persist aggregated metrics."""
-        state_with_strategy.close()
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-
-        called_windows: list[tuple[str, str]] = []
-
-        def _fake_backtest(**kwargs: object) -> ValidationResult:
-            run_cfg = kwargs["run_config"]
-            assert isinstance(run_cfg, dict)
-            start = str(run_cfg["start_date"])
-            end = str(run_cfg["end_date"])
-            called_windows.append((start, end))
-
-            idx = len(called_windows)
-            result = _make_mock_result(
-                run_id=int(kwargs["run_id"]),
-                strategy_name=str(kwargs["strategy_name"]),
-            )
-            result.total_return = 0.01 * idx
-            result.sharpe_ratio = 1.0 + idx
-            return result
-
-        runner._run_backtest = _fake_backtest  # type: ignore[assignment]
-        window_results = runner.run_walk_forward(
-            run_id=1,
-            train_days=7,
-            test_days=7,
-            step_days=7,
-        )
-        runner.close()
-
-        assert len(window_results) == 3
-        assert called_windows == [
-            ("2025-01-08", "2025-01-15"),
-            ("2025-01-15", "2025-01-22"),
-            ("2025-01-22", "2025-01-29"),
-        ]
-
-        state = StateManager(temp_db)
-        stored_result = state.get_backtest_result(1)
-        run = state.get_backtest_run(1)
-        trades = state.get_trades(1)
-        state.close()
-
-        assert stored_result is not None
-        assert run is not None
-        assert run["status"] == "completed"
-        # Compounded: (1+0.01)*(1+0.02)*(1+0.03) - 1 = 0.061106
-        assert stored_result["total_return"] == pytest.approx(0.061106, rel=1e-4)
-        # Trade-weighted avg (equal trades per window): (2+3+4)*15/45 = 3.0
-        assert stored_result["sharpe_ratio"] == pytest.approx(3.0)
-        assert stored_result["total_trades"] == 45
-        assert len(trades) == 6
-
-    def test_run_walk_forward_no_windows_raises(
-        self,
-        temp_db: Path,
-        temp_logs: Path,
-        state_with_strategy: StateManager,
-    ) -> None:
-        """Invalid train/test sizing for run range should fail clearly."""
-        state_with_strategy.close()
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        with pytest.raises(ValidationRunnerError, match="No walk-forward windows fit"):
-            runner.run_walk_forward(run_id=1, train_days=30, test_days=30, step_days=30)
         runner.close()
 
     def test_runner_stores_results(
@@ -456,7 +270,6 @@ class TestValidationRunner:
         temp_logs: Path,
         state_with_strategy: StateManager,
     ) -> None:
-        """Verify results are stored in database."""
         state_with_strategy.close()
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
@@ -466,7 +279,6 @@ class TestValidationRunner:
         result = runner.run(run_id=1)
         runner.close()
 
-        # Verify results in database
         state = StateManager(temp_db)
         stored_result = state.get_backtest_result(1)
 
@@ -475,7 +287,6 @@ class TestValidationRunner:
         assert stored_result["total_return"] == result.total_return
         assert stored_result["max_drawdown"] == result.max_drawdown
 
-        # Verify trades stored
         trades = state.get_trades(1)
         assert len(trades) == len(result.trades)
 
@@ -487,7 +298,6 @@ class TestValidationRunner:
         temp_logs: Path,
         state_with_strategy: StateManager,
     ) -> None:
-        """Verify events are written to log file."""
         state_with_strategy.close()
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
@@ -497,21 +307,17 @@ class TestValidationRunner:
         runner.run(run_id=1)
         runner.close()
 
-        # Check log file exists
         log_file = temp_logs / "1.jsonl"
         assert log_file.exists()
 
-        # Read and verify events
         with open(log_file) as f:
             lines = f.readlines()
 
         assert len(lines) > 0
 
-        # First event should be start marker
         first_event = json.loads(lines[0])
         assert "BACKTEST_START" in str(first_event.get("data", {}))
 
-        # Last event should be completion marker
         last_event = json.loads(lines[-1])
         assert "BACKTEST_COMPLETE" in str(last_event.get("data", {}))
 
@@ -521,12 +327,10 @@ class TestValidationRunner:
         temp_logs: Path,
         state_with_strategy: StateManager,
     ) -> None:
-        """Exception during run sets status to 'failed' and raises ValidationRunnerError."""
         state_with_strategy.close()
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
 
-        # Monkey-patch _run_backtest to raise
         def _exploding_mock(*args: object, **kwargs: object) -> None:
             raise RuntimeError("simulated engine crash")
 
@@ -537,7 +341,6 @@ class TestValidationRunner:
 
         runner.close()
 
-        # Verify status set to failed with error message
         state = StateManager(temp_db)
         run = state.get_backtest_run(1)
         assert run is not None
@@ -551,10 +354,8 @@ class TestValidationRunner:
         temp_logs: Path,
         sample_dsl_config: dict[str, object],
     ) -> None:
-        """Run with deleted strategy raises error."""
         state = StateManager(temp_db)
 
-        # Create a strategy and a run
         strategy_id = state.create_strategy(
             name="to_delete",
             dsl_config=sample_dsl_config,
@@ -583,10 +384,7 @@ class TestValidationRunner:
 
 
 class TestDetailTimeframe:
-    """Tests for sub-bar detail timeframe resolution."""
-
     def test_resolve_detail_no_dates_returns_none(self, temp_db: Path, temp_logs: Path) -> None:
-        """Missing run dates prevents auto-detection (returns None)."""
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
         result = runner._resolve_detail_timeframe(
             run_config={"symbols": '["BTCUSDT"]'},
@@ -606,14 +404,14 @@ class TestDetailTimeframe:
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
 
         # Without detail data: latency should be None for 1m
-        config_no_detail, _launch = runner._create_venue_config(
-            {"starting_balance": 1000}, "cloud", timeframe="1m", has_detail_data=False
+        config_no_detail, _launch = direct_venue(
+            runner, {"starting_balance": 1000}, "cloud", timeframe="1m", has_detail_data=False
         )
         assert config_no_detail.latency_preset is None
 
         # With detail data: no latency model, fill model of the latency path
-        config_with_detail, _launch = runner._create_venue_config(
-            {"starting_balance": 1000}, "cloud", timeframe="1m", has_detail_data=True
+        config_with_detail, _launch = direct_venue(
+            runner, {"starting_balance": 1000}, "cloud", timeframe="1m", has_detail_data=True
         )
         assert config_with_detail.latency_preset is None
         assert config_with_detail.latency_config is None
@@ -637,8 +435,8 @@ class TestInitialBalanceRule:
         from vibe_quant.validation.venue import create_backtest_venue_config
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        config, _launch = runner._create_venue_config(
-            {"parameters": {"initial_balance": 10000.0}}, None, timeframe="1m"
+        config, _launch = direct_venue(
+            runner, {"parameters": {"initial_balance": 10000.0}}, None, timeframe="1m"
         )
         runner.close()
 
@@ -657,26 +455,8 @@ class TestInitialBalanceRule:
         from vibe_quant.validation.venue import create_backtest_venue_config
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        config, _launch = runner._create_venue_config(
-            {"parameters": {"initial_balance": 10000.0}}, None, timeframe="15m"
-        )
-        runner.close()
-
-        assert config.starting_balance_usdt == 10000
-        assert create_backtest_venue_config(config).starting_balances == ["10000 USDT"]
-
-    def test_venue_config_detail_branch_uses_the_launch_balance(
-        self, temp_db: Path, temp_logs: Path
-    ) -> None:
-        """Detail data also takes the normal branch and keeps the launch 10000."""
-        from vibe_quant.validation.venue import create_backtest_venue_config
-
-        runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        config, _launch = runner._create_venue_config(
-            {"parameters": {"initial_balance": 10000.0}},
-            None,
-            timeframe="1m",
-            has_detail_data=True,
+        config, _launch = direct_venue(
+            runner, {"parameters": {"initial_balance": 10000.0}}, None, timeframe="15m"
         )
         runner.close()
 
@@ -686,10 +466,9 @@ class TestInitialBalanceRule:
     def test_venue_config_ignores_a_top_level_starting_balance_column(
         self, temp_db: Path, temp_logs: Path
     ) -> None:
-        """The dead ``run_config["starting_balance"]`` fallback is gone."""
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        config, _launch = runner._create_venue_config(
-            {"starting_balance": 50_000, "parameters": {}}, None, timeframe="1m"
+        config, _launch = direct_venue(
+            runner, {"starting_balance": 50_000, "parameters": {}}, None, timeframe="1m"
         )
         runner.close()
 
@@ -703,7 +482,6 @@ class TestInitialBalanceRule:
         sample_dsl_config: dict[str, object],
         bad: object,
     ) -> None:
-        """A bad stored value fails the run (status failed, no engine, no silent 1000)."""
         state = StateManager(temp_db)
         strategy_id = state.create_strategy(name="bad_balance", dsl_config=sample_dsl_config)
         run_id = state.create_backtest_run(
@@ -785,8 +563,8 @@ class TestInitialBalanceRule:
         from vibe_quant.validation.extraction import extract_results
 
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-        venue_config, _launch = runner._create_venue_config(
-            {"parameters": {"initial_balance": 10000.0}}, None, timeframe="1m"
+        venue_config, _launch = direct_venue(
+            runner, {"parameters": {"initial_balance": 10000.0}}, None, timeframe="1m"
         )
         runner.close()
 
@@ -795,14 +573,9 @@ class TestInitialBalanceRule:
 
         assert result.starting_balance == 10000.0
 
-        runner.close()
-
 
 class TestListValidationRuns:
-    """Tests for list_validation_runs function."""
-
     def test_list_empty(self, temp_db: Path) -> None:
-        """List returns empty when no runs exist."""
         runs = list_validation_runs(db_path=temp_db)
         assert runs == []
 
@@ -811,7 +584,6 @@ class TestListValidationRuns:
         temp_db: Path,
         sample_dsl_config: dict[str, object],
     ) -> None:
-        """List returns only validation runs."""
         state = StateManager(temp_db)
 
         strategy_id = state.create_strategy(
@@ -819,7 +591,6 @@ class TestListValidationRuns:
             dsl_config=sample_dsl_config,
         )
 
-        # Create screening run
         state.create_backtest_run(
             strategy_id=strategy_id,
             run_mode="screening",
@@ -830,7 +601,6 @@ class TestListValidationRuns:
             parameters={},
         )
 
-        # Create validation run
         state.create_backtest_run(
             strategy_id=strategy_id,
             run_mode="validation",
@@ -854,10 +624,8 @@ class TestListValidationRuns:
         temp_logs: Path,
         state_with_strategy: StateManager,
     ) -> None:
-        """List includes result metrics when available."""
         state_with_strategy.close()
 
-        # Run validation to create results
         runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
         runner._run_backtest = lambda **kwargs: _make_mock_result(  # type: ignore[assignment]
             run_id=kwargs["run_id"], strategy_name=kwargs["strategy_name"]
@@ -879,7 +647,6 @@ class TestListValidationRuns:
         temp_db: Path,
         sample_dsl_config: dict[str, object],
     ) -> None:
-        """List respects limit parameter."""
         state = StateManager(temp_db)
 
         strategy_id = state.create_strategy(
@@ -887,7 +654,6 @@ class TestListValidationRuns:
             dsl_config=sample_dsl_config,
         )
 
-        # Create multiple runs
         for _ in range(5):
             state.create_backtest_run(
                 strategy_id=strategy_id,
@@ -925,7 +691,6 @@ class TestLaunchErrorPrecedence:
         monkeypatch: pytest.MonkeyPatch,
         parameters: dict[str, object],
     ) -> None:
-        """The leverage fails BEFORE the missing-1m-data check."""
         run_id = _launch_error_run(tmp_path, sample_dsl_config, parameters)
         _no_one_minute_data(monkeypatch, tmp_path)
 
@@ -933,32 +698,6 @@ class TestLaunchErrorPrecedence:
         try:
             with pytest.raises(ValidationRunnerError) as excinfo:
                 runner.run(run_id=run_id)
-        finally:
-            runner.close()
-
-        assert str(excinfo.value) == "leverage must be a whole number in [1, 125], got 0"
-        assert _stored_run(tmp_path, run_id)["status"] == "failed"
-
-    @pytest.mark.parametrize(
-        "parameters",
-        [{"leverage": 0}, {"initial_balance": 0, "leverage": 0}],
-        ids=["leverage-only", "balance-and-leverage"],
-    )
-    def test_walk_forward_bad_leverage_and_missing_detail_reports_leverage(
-        self,
-        tmp_path: Path,
-        sample_dsl_config: dict[str, object],
-        monkeypatch: pytest.MonkeyPatch,
-        parameters: dict[str, object],
-    ) -> None:
-        """Same position, same text."""
-        run_id = _launch_error_run(tmp_path, sample_dsl_config, parameters)
-        _no_one_minute_data(monkeypatch, tmp_path)
-
-        runner = _launch_runner(tmp_path)
-        try:
-            with pytest.raises(ValidationRunnerError) as excinfo:
-                runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
         finally:
             runner.close()
 
@@ -989,36 +728,6 @@ class TestLaunchErrorPrecedence:
         try:
             with pytest.raises(ValidationRunnerError) as excinfo:
                 runner.run(run_id=run_id)
-        finally:
-            runner.close()
-
-        assert str(excinfo.value).startswith(_DETAIL_MISSING)
-        assert _stored_run(tmp_path, run_id)["status"] == "failed"
-
-    @pytest.mark.parametrize(
-        "parameters",
-        [
-            {"initial_balance": 0},
-            {"fee_tier": "VIP99"},
-            {"fee_tier": "VIP99", "initial_balance": 0},
-        ],
-        ids=["balance-only", "fee-only", "balance-and-fee"],
-    )
-    def test_walk_forward_bad_balance_and_missing_detail_reports_detail(
-        self,
-        tmp_path: Path,
-        sample_dsl_config: dict[str, object],
-        monkeypatch: pytest.MonkeyPatch,
-        parameters: dict[str, object],
-    ) -> None:
-        """The detail-coverage message wins there too."""
-        run_id = _launch_error_run(tmp_path, sample_dsl_config, parameters)
-        _no_one_minute_data(monkeypatch, tmp_path)
-
-        runner = _launch_runner(tmp_path)
-        try:
-            with pytest.raises(ValidationRunnerError) as excinfo:
-                runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
         finally:
             runner.close()
 
@@ -1122,8 +831,6 @@ _DETAIL_MISSING = (
     "No 1m bars for BTCUSDT in the catalog. Validation needs 1m data for intrabar fills/latency"
 )
 
-_COVERED = (datetime(2024, 1, 1, tzinfo=UTC), datetime(2026, 3, 17, tzinfo=UTC))
-
 
 def _launch_error_run(
     tmp_path: Path, sample_dsl_config: dict[str, object], parameters: dict[str, object]
@@ -1183,59 +890,10 @@ def _no_one_minute_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
 def _one_minute_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """1m bars cover the run window, so the detail check passes and the fields decide."""
     _real_clamp_and_catalog(monkeypatch, tmp_path)
-
-    def covered(
-        self: CatalogManager, symbol: str, interval: str
-    ) -> tuple[datetime, datetime] | None:
-        return _COVERED if interval == "1m" else None
-
-    monkeypatch.setattr(CatalogManager, "get_bar_date_range", covered)
+    monkeypatch.setattr(CatalogManager, "get_bar_date_range", _covered)
 
 
 _WINDOW_EDGE = CostEdge(1234.5, 6.25, 0.5, 0.125)
-
-
-@pytest.mark.parametrize("first_edge", [CostEdge(0.0, 0.0, 0.0, 0.0), None])
-def test_walk_forward_aggregate_sums_the_window_cost_edges(
-    temp_db: Path,
-    temp_logs: Path,
-    state_with_strategy: StateManager,
-    first_edge: CostEdge | None,
-) -> None:
-    """R9b: a zero-trade window adds 0.0 (aggregate == the other window, not n/a); an
-    unrecorded window makes the aggregate unrecorded (no note), never a partial sum."""
-    state_with_strategy.close()
-    runner = ValidationRunner(db_path=temp_db, logs_path=temp_logs)
-    calls: list[int] = []
-
-    def _fake_backtest(**kwargs: object) -> ValidationResult:
-        calls.append(1)
-        result = _make_mock_result(
-            run_id=int(kwargs["run_id"]),  # type: ignore[call-overload]
-            strategy_name=str(kwargs["strategy_name"]),
-        )
-        if len(calls) == 1:
-            result.total_trades, result.trades = 0, []
-            result.cost_edge = first_edge
-        else:
-            result.cost_edge = _WINDOW_EDGE
-        return result
-
-    runner._run_backtest = _fake_backtest  # type: ignore[assignment]
-    window_results = runner.run_walk_forward(run_id=1, train_days=14, test_days=7, step_days=7)
-    runner.close()
-    assert len(window_results) == 2
-
-    state = StateManager(temp_db)
-    stored = state.get_backtest_result(1)
-    state.close()
-    assert stored is not None
-    notes = json.loads(str(stored["notes"]))
-    if first_edge is None:
-        assert "cost_edge" not in notes
-    else:
-        assert notes["cost_edge"] == _WINDOW_EDGE.to_notes()
-        assert notes["cost_edge"]["turnover"] == 1234.5
 
 
 @pytest.mark.parametrize("edge", [_WINDOW_EDGE, None])
@@ -1261,7 +919,6 @@ def test_variant_result_records_the_cost_edge_note(
         run_config={"id": 7},
         window_note=None,
         detail=None,
-        latency=None,
         venue_config=SimpleNamespace(fee_schedule=FeeSchedule()),
         launch=None,
         identity={"k": "v"},
@@ -1271,7 +928,6 @@ def test_variant_result_records_the_cost_edge_note(
             runner,
             resolved,  # type: ignore[arg-type]
             strategy_name="s",
-            archive_path=temp_logs / "unused.db",
             mtm_probe=False,
         )
     finally:

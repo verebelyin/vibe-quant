@@ -20,70 +20,20 @@ regression: vibe-quant-z9qzi
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator  # noqa: TCH003
-from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
-from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+from tests.unit.api.test_backtest_sizing_api import _launch
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 
 SUFFIX = "must be a finite number"
 
 
-@pytest.fixture()
-async def client(
-    tmp_path: Path,
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_path / "test.db")
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
 def _run_count(state: StateManager) -> int:
     return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
-
-
-async def _post(ac: AsyncClient, url: str, body: dict[str, Any]) -> Any:
-    """Send a raw body: httpx's ``json=`` refuses NaN/Infinity, but the app's own
-    parser (``json.loads``) accepts the bare literals — the API must reject them."""
-    return await ac.post(
-        url,
-        content=json.dumps(body),
-        headers={"content-type": "application/json"},
-    )
-
-
-async def _launch(
-    ac: AsyncClient, job_mgr: BacktestJobManager, url: str, body: dict[str, Any]
-) -> tuple[Any, Any]:
-    with (
-        patch.object(job_mgr, "is_process_alive", return_value=True),
-        patch("subprocess.Popen") as popen,
-    ):
-        popen.return_value.pid = 12345
-        return await _post(ac, url, body), popen
 
 
 def _backtest_body(state: StateManager, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -160,29 +110,8 @@ _DISCOVERY_NON_FINITE = [
         "cross_window_months.1",
         id="nan-in-list",
     ),
-]
-
-
-@pytest.mark.parametrize(("override", "path"), _DISCOVERY_NON_FINITE)
-async def test_discovery_non_finite_is_422_named_and_never_launches(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-    override: dict[str, Any],
-    path: str,
-) -> None:
-    ac, state, job_mgr = client
-    before = _run_count(state)
-
-    r, popen = await _launch(ac, job_mgr, "/api/discovery/launch", {**_DISCOVERY_BODY, **override})
-
-    assert r.status_code == 422, r.text
-    assert f"{path}: {SUFFIX}" in r.text
-    assert _run_count(state) == before
-    assert popen.call_count == 0
-
-
-# A non-finite number plus another before-validator error (null leverage) must still
-# name the non-finite path: the finite diagnostic is never hidden (review B1).
-_DISCOVERY_MIXED = [
+    # A non-finite number plus another before-validator error (null leverage) must still
+    # name the non-finite path: the finite diagnostic is never hidden (review B1).
     pytest.param(
         {"leverage": None, "mutation_rate": float("nan")}, "mutation_rate", id="null-lev-nan-rate"
     ),
@@ -194,8 +123,8 @@ _DISCOVERY_MIXED = [
 ]
 
 
-@pytest.mark.parametrize(("override", "path"), _DISCOVERY_MIXED)
-async def test_discovery_non_finite_not_hidden_by_null_leverage(
+@pytest.mark.parametrize(("override", "path"), _DISCOVERY_NON_FINITE)
+async def test_discovery_non_finite_is_422_named_and_never_launches(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
     override: dict[str, Any],
     path: str,

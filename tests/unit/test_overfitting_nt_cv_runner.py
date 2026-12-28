@@ -10,76 +10,28 @@ regression: vibe-quant-xrli
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.overfitting_harness import seed_run_db
 from vibe_quant.fees import FeeSchedule
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _seed_db(tmp_path: Path, *, timeframe: str = "4h") -> Path:
-    db = tmp_path / "state.db"
-    conn = sqlite3.connect(str(db))
-    conn.executescript(
-        """
-        CREATE TABLE strategies (
-            id INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            dsl_config TEXT NOT NULL
-        );
-        CREATE TABLE backtest_runs (
-            id INTEGER PRIMARY KEY,
-            strategy_id INTEGER,
-            symbols TEXT NOT NULL,
-            timeframe TEXT,
-            parameters JSON NOT NULL
-        );
-        CREATE TABLE sweep_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        CREATE TABLE backtest_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        """
-    )
-    dsl = {"name": "stub", "timeframe": timeframe, "indicators": {}}
-    conn.execute(
-        "INSERT INTO strategies (id, name, dsl_config) VALUES (?,?,?)",
-        (1, "stub", json.dumps(dsl)),
-    )
-    conn.execute(
-        "INSERT INTO backtest_runs (id, strategy_id, symbols, timeframe, parameters) "
-        "VALUES (?,?,?,?,?)",
-        (42, 1, json.dumps(["BTCUSDT"]), timeframe, "{}"),
-    )
-    conn.execute(
-        "INSERT INTO backtest_results (run_id, starting_balance) VALUES (?,?)", (42, 1000.0)
-    )
-    conn.commit()
-    conn.close()
-    return db
-
-
-def _seed_catalog(tmp_path: Path, *, n_bars: int = 100, timeframe_dir: str = "4-HOUR") -> Path:
+def _seed_catalog(tmp_path: Path) -> Path:
     """Write a tiny parquet bar file with monotonic ts_event values."""
     import pandas as pd
 
     catalog = tmp_path / "catalog"
-    bar_dir = catalog / "data" / "bar" / f"BTCUSDT-PERP.BINANCE-{timeframe_dir}-LAST-EXTERNAL"
+    bar_dir = catalog / "data" / "bar" / "BTCUSDT-PERP.BINANCE-4-HOUR-LAST-EXTERNAL"
     bar_dir.mkdir(parents=True)
     base = datetime(2024, 1, 1, tzinfo=UTC)
     # Use 4h spacing so the date math is easy to reason about.
-    ts_event = [int((base + timedelta(hours=4 * i)).timestamp() * 1e9) for i in range(n_bars)]
+    ts_event = [int((base + timedelta(hours=4 * i)).timestamp() * 1e9) for i in range(100)]
     df = pd.DataFrame({"ts_event": ts_event, "ts_init": ts_event})
     df.to_parquet(bar_dir / "bars.parquet", index=False)
     return catalog
@@ -87,7 +39,7 @@ def _seed_catalog(tmp_path: Path, *, n_bars: int = 100, timeframe_dir: str = "4-
 
 @pytest.fixture
 def stub_env(tmp_path: Path) -> tuple[Path, Path]:
-    return _seed_db(tmp_path), _seed_catalog(tmp_path)
+    return seed_run_db(tmp_path), _seed_catalog(tmp_path)
 
 
 def test_resolves_run_and_loads_bars(stub_env: tuple[Path, Path]) -> None:
@@ -112,7 +64,7 @@ def test_missing_run_raises(stub_env: tuple[Path, Path]) -> None:
 def test_unsupported_timeframe_raises(tmp_path: Path) -> None:
     from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 
-    db = _seed_db(tmp_path, timeframe="2h")
+    db = seed_run_db(tmp_path, timeframe="2h")
     catalog = _seed_catalog(tmp_path)  # parquet under 4-HOUR; lookup uses 2h → mismatch
     with pytest.raises(ValueError, match="Unsupported timeframe"):
         NTPurgedKFoldRunner(run_id=42, db_path=db, catalog_path=catalog)
@@ -121,7 +73,7 @@ def test_unsupported_timeframe_raises(tmp_path: Path) -> None:
 def test_missing_catalog_raises(tmp_path: Path) -> None:
     from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 
-    db = _seed_db(tmp_path)
+    db = seed_run_db(tmp_path)
     empty_catalog = tmp_path / "empty"
     (empty_catalog / "data" / "bar").mkdir(parents=True)
     with pytest.raises(ValueError, match="No parquet files"):
@@ -220,81 +172,17 @@ def test_runs_through_purgedkfoldcv(
 # ---------------------------------------------------------------------------
 
 
-def _seed_fee_db(tmp_path: Path, *, parameters: dict[str, object]) -> Path:
-    """Minimal state DB whose run row carries ``parameters`` (E2 contract)."""
-    db = tmp_path / "state.db"
-    conn = sqlite3.connect(str(db))
-    conn.executescript(
-        """
-        CREATE TABLE strategies (
-            id INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            dsl_config TEXT NOT NULL
-        );
-        CREATE TABLE backtest_runs (
-            id INTEGER PRIMARY KEY,
-            strategy_id INTEGER,
-            symbols TEXT NOT NULL,
-            timeframe TEXT,
-            parameters JSON NOT NULL
-        );
-        CREATE TABLE sweep_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        CREATE TABLE backtest_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        """
-    )
-    dsl = {"name": "stub", "timeframe": "4h", "indicators": {}}
-    conn.execute(
-        "INSERT INTO strategies (id, name, dsl_config) VALUES (?,?,?)",
-        (1, "stub", json.dumps(dsl)),
-    )
-    conn.execute(
-        "INSERT INTO backtest_runs (id, strategy_id, symbols, timeframe, parameters) "
-        "VALUES (?,?,?,?,?)",
-        (42, 1, json.dumps(["BTCUSDT"]), "4h", json.dumps(parameters)),
-    )
-    conn.execute(
-        "INSERT INTO backtest_results (run_id, starting_balance) VALUES (?,?)", (42, 1000.0)
-    )
-    conn.commit()
-    conn.close()
-    return db
-
-
 @pytest.fixture
-def cv_fee_kwargs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+def cv_fee_kwargs(
+    fee_runner_kwargs: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, object]]:
     """Capture the kwargs the CV runner builds each NTScreeningRunner with (E2)."""
-    import vibe_quant.screening.nt_runner as ntr
-    import vibe_quant.screening.pipeline as sp
     from vibe_quant.overfitting import nt_cv_runner
 
-    captured: list[dict[str, object]] = []
-
-    class _NoTicks:
-        def get(self, _start: str, _end: str) -> None:
-            return None
-
-    def _build(**kwargs: object) -> object:
-        captured.append(kwargs)
-
-        def _run(_params: dict[str, object]) -> object:
-            return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
-
-        return _run
-
-    monkeypatch.setattr(ntr, "NTScreeningRunner", _build)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: _NoTicks())
     monkeypatch.setattr(
         nt_cv_runner.NTPurgedKFoldRunner, "_load_bar_timestamps", lambda _self: None
     )
-    return captured
+    return fee_runner_kwargs
 
 
 def test_cv_runner_builds_default_fee_schedule(
@@ -304,32 +192,27 @@ def test_cv_runner_builds_default_fee_schedule(
     from vibe_quant.overfitting import nt_cv_runner
 
     runner = nt_cv_runner.NTPurgedKFoldRunner(
-        run_id=42, db_path=_seed_fee_db(tmp_path, parameters={}), catalog_path=tmp_path / "catalog"
+        run_id=42, db_path=seed_run_db(tmp_path, parameters={}), catalog_path=tmp_path / "catalog"
     )
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
 
-    assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule()
     assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule(bnb_discount=True)  # type: ignore[union-attr]
 
 
 def test_cv_runner_reads_bnb_discount(
     tmp_path: Path, cv_fee_kwargs: list[dict[str, object]]
 ) -> None:
-    """E2 row 2: the parent run's BNB discount reaches the CV runner (rawtz).
-
-    VIP0 is the only tier that ships, so the reachable non-default schedule
-    is VIP0 + BNB; the runner must forward it, not the plain default.
-    """
+    """E2 row 2: the parent run's BNB-discount flag reaches the CV runner (rawtz)."""
     from vibe_quant.overfitting import nt_cv_runner
 
     runner = nt_cv_runner.NTPurgedKFoldRunner(
         run_id=42,
-        db_path=_seed_fee_db(tmp_path, parameters={"bnb_discount": True}),
+        db_path=seed_run_db(tmp_path, parameters={"bnb_discount": False}),
         catalog_path=tmp_path / "catalog",
     )
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
 
-    assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule(tier="VIP0", bnb_discount=True)
+    assert cv_fee_kwargs[0]["launch"].fee_schedule == FeeSchedule(tier="VIP0", bnb_discount=False)
 
 
 def test_cv_runner_unknown_fee_tier_fails_closed(tmp_path: Path) -> None:
@@ -339,6 +222,6 @@ def test_cv_runner_unknown_fee_tier_fails_closed(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown fee tier"):
         nt_cv_runner.NTPurgedKFoldRunner(
             run_id=42,
-            db_path=_seed_fee_db(tmp_path, parameters={"fee_tier": "VIP1"}),
+            db_path=seed_run_db(tmp_path, parameters={"fee_tier": "VIP1"}),
             catalog_path=tmp_path / "catalog",
         )

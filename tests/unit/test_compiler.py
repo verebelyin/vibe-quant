@@ -17,7 +17,6 @@ from vibe_quant.dsl.compiler import CompilerError
 
 @pytest.fixture
 def minimal_strategy_yaml() -> str:
-    """Minimal valid strategy YAML."""
     return """
 name: test_minimal
 timeframe: 5m
@@ -39,7 +38,6 @@ take_profit:
 
 @pytest.fixture
 def between_strategy_yaml() -> str:
-    """Strategy with BETWEEN condition."""
     return """
 name: between_strategy
 timeframe: 5m
@@ -61,7 +59,6 @@ take_profit:
 
 @pytest.fixture
 def compiler() -> StrategyCompiler:
-    """Create a StrategyCompiler instance."""
     return StrategyCompiler()
 
 
@@ -71,28 +68,22 @@ def compiler() -> StrategyCompiler:
 
 
 class TestConditionCodeGeneration:
-    """Tests for condition code generation."""
-
     def test_compile_between_conditions(
         self, compiler: StrategyCompiler, between_strategy_yaml: str
     ) -> None:
-        """BETWEEN conditions should generate correct code."""
         dsl = parse_strategy_string(between_strategy_yaml)
         source = compiler.compile(dsl)
 
         compile(source, "<generated>", "exec")
-        # Should have range check
-        assert "30" in source
-        assert "50" in source
+        assert (
+            'self.config.rsi_30_0_threshold <= self._get_indicator_value("rsi") <= 50.0' in source
+        )
 
 
 class TestCompileToModule:
-    """Tests for compile_to_module."""
-
     def test_compile_to_module_strategy_has_required_methods(
         self, compiler: StrategyCompiler, minimal_strategy_yaml: str
     ) -> None:
-        """Strategy class should have required methods."""
         dsl = parse_strategy_string(minimal_strategy_yaml)
         module = compiler.compile_to_module(dsl)
 
@@ -106,7 +97,6 @@ class TestCompileToModule:
         minimal_strategy_yaml: str,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """AST validation should block unsafe runtime calls in generated code."""
         dsl = parse_strategy_string(minimal_strategy_yaml)
         monkeypatch.setattr(
             compiler,
@@ -123,7 +113,6 @@ class TestCompileToModule:
         minimal_strategy_yaml: str,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """AST validation should block non-whitelisted imports."""
         dsl = parse_strategy_string(minimal_strategy_yaml)
         monkeypatch.setattr(
             compiler,
@@ -136,8 +125,6 @@ class TestCompileToModule:
 
 
 class TestEdgeCases:
-    """Tests for edge cases."""
-
     def test_macd_signal_forces_pandas_ta_fallback(self, compiler: StrategyCompiler) -> None:
         """MACD with .signal/.histogram conditions must use pandas-ta, not NT.
 
@@ -186,12 +173,9 @@ take_profit:
 
 
 class TestCompiledModuleImports:
-    """Tests that verify compiled modules can import."""
-
     def test_compiled_module_can_instantiate_config(
         self, compiler: StrategyCompiler, minimal_strategy_yaml: str
     ) -> None:
-        """Should be able to instantiate config from compiled module."""
         dsl = parse_strategy_string(minimal_strategy_yaml)
         module = compiler.compile_to_module(dsl)
 
@@ -219,11 +203,8 @@ class TestPerDirectionSLTPCompiler:
         )
         compiler = StrategyCompiler()
         source = compiler.compile(dsl)
-        assert "stop_loss_long_type" in source
-        assert "stop_loss_long_percent" in source
-        assert "1.09" in source
-        assert "stop_loss_short_type" in source
-        assert "8.29" in source
+        assert "stop_loss_long_percent: float = 1.09" in source
+        assert "stop_loss_short_percent: float = 8.29" in source
 
     def test_per_direction_tp_emits_config_attrs(self) -> None:
         from vibe_quant.dsl.compiler import StrategyCompiler
@@ -241,7 +222,5 @@ class TestPerDirectionSLTPCompiler:
         )
         compiler = StrategyCompiler()
         source = compiler.compile(dsl)
-        assert "take_profit_long_type" in source
-        assert "17.13" in source
-        assert "take_profit_short_type" in source
-        assert "13.06" in source
+        assert "take_profit_long_percent: float = 17.13" in source
+        assert "take_profit_short_percent: float = 13.06" in source

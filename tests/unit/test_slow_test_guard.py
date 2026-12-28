@@ -12,44 +12,32 @@ fails closed. Tests call slow_tests_check directly: run_checks costs ~0.8 s of r
 
 from __future__ import annotations
 
-import importlib.util
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tests.unit.conftest import load_script
+from tests.unit.test_simple_test_guard import _git
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "agents" / "swarm_check.py"
-if "swarm_check" in sys.modules:
-    swarm_check = sys.modules["swarm_check"]
-else:
-    _spec = importlib.util.spec_from_file_location("swarm_check", _SCRIPT)
-    assert _spec is not None and _spec.loader is not None
-    swarm_check = importlib.util.module_from_spec(_spec)
-    sys.modules["swarm_check"] = swarm_check
-    _spec.loader.exec_module(swarm_check)
+swarm_check = load_script("swarm_check", _SCRIPT)
 
 JUNIT_OPT = "--junitxml="
 
 
-def _git(repo: Path, *args: str) -> None:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def _repo(tmp_path: Path, base_test: str = "def test_base() -> None:\n    pass\n") -> Path:
+def _repo(tmp_path: Path) -> Path:
     """A git repo whose HEAD holds one committed test; every later edit is the diff."""
     repo = tmp_path / "wt"
     (repo / "tests" / "unit").mkdir(parents=True)
     (repo / "vibe_quant").mkdir()
     (repo / "vibe_quant" / "keep.py").write_text("X = 1\n")
-    (repo / "tests" / "unit" / "test_base.py").write_text(base_test)
+    (repo / "tests" / "unit" / "test_base.py").write_text("def test_base() -> None:\n    pass\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.email=m@example.com", "-c", "user.name=m", "commit", "-qm", "base")
@@ -109,7 +97,6 @@ class Runner:
         self.alone_rc = alone_rc
         self.alone_xml = alone_xml
         self.calls: list[list[str]] = []
-        self.timeouts: list[int] = []
 
     def __call__(
         self,
@@ -123,7 +110,6 @@ class Runner:
         if c[0] == "git":
             proc = subprocess.run(c, cwd=str(cwd), capture_output=True, text=True, check=False)
             return proc.returncode, proc.stdout + proc.stderr
-        self.timeouts.append(timeout)
         node = next(a for a in c if "::" in a)
         xml = _junit_path(c, env)
         if xml is not None and self.alone_xml:

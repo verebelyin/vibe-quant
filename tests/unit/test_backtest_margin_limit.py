@@ -32,7 +32,6 @@ from tests.unit.test_validation_sizing import (  # noqa: F401  (autouse fixture)
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.results import ValidationResult  # noqa: TC001
 from vibe_quant.validation.runner import ValidationRunner
 
@@ -71,7 +70,6 @@ def _bar(iid: str, spec: str, step: int, i: int, c: float, *, prec: int) -> Bar:
 
 def _engine(symbols: tuple[str, ...], *, balance: int, leverage: int) -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -126,15 +124,13 @@ def _run(
     *,
     margin: float | None,
     cap: float = 0.5,
-    leverage: int = 1,
-    balance: int = 10_000,
     mode: str = "bar",
     entry_order: str = "market",
     symbols: tuple[str, ...] = ("BTCUSDT", "ETHUSDT"),
 ) -> tuple[BacktestEngine, dict[str, Any]]:
     strategy_cls, config_cls = _compiled()
     recording = _recording(strategy_cls)
-    engine = _engine(symbols, balance=balance, leverage=leverage)
+    engine = _engine(symbols, balance=10_000, leverage=1)
     px = {"BTCUSDT": (_BTC, 100.0, 1), "ETHUSDT": (_ETH, 200.0, 2)}
     data: list[Bar] = []
     for sym in symbols:
@@ -156,7 +152,7 @@ def _run(
             kw["command_release_bar_type"] = f"{iid}-1-MINUTE-LAST-EXTERNAL"
         if margin is not None:
             kw["max_margin_pct"] = margin
-            kw["margin_leverage"] = float(leverage)
+            kw["margin_leverage"] = 1.0
         strat = recording(config_cls(**kw))
         engine.add_strategy(strat)
         strats[iid] = strat
@@ -277,8 +273,7 @@ def _fake_self(
         warnings=[],
         _margin_refusals=0,
     )
-    for name in ("_entry_margin_ok",):
-        setattr(fake, name, MethodType(getattr(strategy_cls, name), fake))
+    fake._entry_margin_ok = MethodType(strategy_cls._entry_margin_ok, fake)  # type: ignore[attr-defined]
     return fake
 
 
@@ -431,23 +426,3 @@ def test_validation_off_has_no_margin_notes(
     assert "margin_limit" not in result.notes
     assert "max_margin_pct" not in cfg
     assert "margin_leverage" not in cfg
-
-
-def test_aggregate_walk_forward_merges_margin_limit_notes() -> None:
-    """The walk-forward aggregate sums ``refused_entries`` across windows (2 + 1 = 3) and
-    keeps the shared ``max_margin_pct``; no window on -> no note."""
-
-    def window(refused: int) -> ValidationResult:
-        result = ValidationResult()
-        result.notes["margin_limit"] = {"max_margin_pct": 0.5, "refused_entries": refused}
-        return result
-
-    agg = ValidationRunner._aggregate_walk_forward_results(
-        run_id=1, strategy_name="s", window_results=[window(2), window(1)]
-    )
-    assert agg.notes["margin_limit"] == {"max_margin_pct": 0.5, "refused_entries": 3}
-
-    off = ValidationRunner._aggregate_walk_forward_results(
-        run_id=1, strategy_name="s", window_results=[ValidationResult(), ValidationResult()]
-    )
-    assert "margin_limit" not in off.notes

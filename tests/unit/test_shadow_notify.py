@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_shadow_store import _row as _store_row
 from vibe_quant.alerts.telegram import AlertType, TelegramBot
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.shadow import notify
@@ -20,31 +21,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-_PREREG = "Pre-registered: forward Sharpe > 1 on BTC 4h after costs."
 _MARKER = "SEND-EXPLODED-7f3a"
 
 
 def _row(name: str, *, is_test: bool) -> dict[str, object]:
-    return {
-        "name": name,
-        "source_kind": "strategy",
-        "dsl_json": "{}",
-        "dsl_sha256": "ab" * 32,
-        "compiler_hash": "c0ffee",
-        "symbols": ["BTCUSDT"],
-        "timeframe": "4h",
-        "parameters": {},
-        "frozen_identity": {},
-        "enrolled_at": "2026-11-22T18:00:00.000000+00:00",
-        "first_day": "2026-11-23",
-        "run_start": "2026-05-27",
-        "is_test": int(is_test),
-        "family": None if is_test else "F1",
-        "pre_registration": _PREREG,
-        "max_dd_limit": 0.2,
-        "engine_epoch": 1,
-        "engine_epoch_last": 1,
-    }
+    return _store_row(
+        name=name, is_test=int(is_test), family=None if is_test else "F1", parameters={}
+    )
 
 
 @pytest.fixture

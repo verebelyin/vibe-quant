@@ -226,7 +226,7 @@ def test_raising_entry_check_denies_the_order(
 
     assert [msg.reason for _endpoint, msg in msgbus.sent] == [_gate_error_reason(class_name)]
     assert risk.commands == []
-    assert guard.gate_denials == 1
+    assert guard._gate_denials == 1
 
 
 @pytest.mark.parametrize(("exc_cls", "class_name"), _GATE_ERROR_CASES)
@@ -268,7 +268,7 @@ def test_raising_entry_check_denies_every_order_in_the_list(
         _gate_error_reason("_MarginError")
     ] * 3
     assert risk.commands == []
-    assert guard.gate_denials == 3
+    assert guard._gate_denials == 3
 
 
 def test_denied_order_is_closed_and_the_next_entry_is_admitted(
@@ -306,7 +306,7 @@ def test_reduce_only_order_is_never_denied_by_a_raising_check(
 
     assert msgbus.sent == []
     assert risk.commands == [command]
-    assert guard.gate_denials == 0
+    assert guard._gate_denials == 0
 
 
 def test_base_exception_is_not_caught(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,4 +324,4 @@ def test_base_exception_is_not_caught(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert msgbus.sent == []
     assert risk.commands == []
-    assert guard.gate_denials == 0
+    assert guard._gate_denials == 0

@@ -29,6 +29,15 @@ if TYPE_CHECKING:
     from vibe_quant.paper.node import PaperTradingNode
 
 
+def past_midnight(guard: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard's next risk pass sees a new UTC day (equity readable)."""
+    from datetime import date
+    from decimal import Decimal
+
+    monkeypatch.setattr(guard, "current_equity", lambda: Decimal("1000"))
+    guard._risk.day = date(2020, 1, 1)
+
+
 @pytest.fixture()
 def synthetic_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
     """Seed every strategy with flat synthetic bars instead of public Binance klines."""
@@ -57,10 +66,8 @@ class LeverageAccount:
 
     def __init__(self) -> None:
         self.leverages: dict[Any, Decimal] = {}
-        self.sets: list[tuple[str, Decimal]] = []
 
     def set_leverage(self, instrument_id: Any, leverage: Decimal) -> None:
-        self.sets.append((str(instrument_id), leverage))
         self.leverages[instrument_id] = leverage
 
     def leverage(self, instrument_id: Any) -> Decimal | None:
@@ -69,7 +76,7 @@ class LeverageAccount:
 
 def matching_body(node: PaperTradingNode) -> list[dict[str, object]]:
     """The symbolConfig answer that matches the node's resolved config exactly."""
-    resolved = node.resolved_config
+    resolved = node._resolved
     assert resolved is not None
     return [
         {"symbol": symbol, "leverage": resolved.leverage, "marginType": resolved.margin_type}
@@ -77,19 +84,15 @@ def matching_body(node: PaperTradingNode) -> list[dict[str, object]]:
     ]
 
 
-def venue_pass(node: PaperTradingNode, monkeypatch: pytest.MonkeyPatch) -> LeverageAccount | None:
-    """Apply one matching venue answer through the node's real apply path.
-
-    Returns the stand-in account when the guard's portfolio had none (unit guards).
-    """
+def venue_pass(node: PaperTradingNode, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply one matching venue answer through the node's real apply path."""
     from nautilus_trader.model.identifiers import Venue
 
     import vibe_quant.paper.node as node_module
     from vibe_quant.paper.venue_config import publish_leverage
 
-    guard = node.guard
+    guard = node._guard
     assert guard is not None
-    stand_in: LeverageAccount | None = None
     portfolio = guard.portfolio
     account = None if portfolio is None else portfolio.account(Venue(guard.config.venue))
     if not hasattr(account, "set_leverage"):
@@ -100,13 +103,12 @@ def venue_pass(node: PaperTradingNode, monkeypatch: pytest.MonkeyPatch) -> Lever
             return publish_leverage(stand_in, iids, leverage)
 
         monkeypatch.setattr(node_module, "publish_leverage", publish)
-    resolved = node.resolved_config
+    resolved = node._resolved
     assert resolved is not None
     verdict = classify_symbol_configs(
         matching_body(node), resolved.symbols, resolved.leverage, resolved.margin_type
     )
     assert node._venue_apply(verdict, None) is True, "the matching answer did not pass"
-    return stand_in
 
 
 def inject_matching_read(monkeypatch: pytest.MonkeyPatch, node: PaperTradingNode) -> list[int]:

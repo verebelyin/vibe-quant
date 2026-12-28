@@ -599,8 +599,7 @@ def test_snapshot_only(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("the job read the strategies table")
 
     for name in ("get_strategy", "get_strategy_by_name", "list_strategies"):
-        if hasattr(StateManager, name):
-            monkeypatch.setattr(StateManager, name, no_strategy_reads)
+        monkeypatch.setattr(StateManager, name, no_strategy_reads)
     run_id = world.parent()
     report_id, job_id = world.admit(run_id)
     inputs = world.report(report_id)["inputs"]
@@ -733,11 +732,6 @@ def _rerun_failed(world: World, run_id: int) -> None:
     world.write("UPDATE backtest_runs SET status = 'failed' WHERE id = ?", (run_id,))
 
 
-def _cli_detail_rerun(world: World, run_id: int) -> None:
-    """A CLI-only ``--detail-timeframe`` re-run: same row, a new result (new id)."""
-    _replace_result(world, run_id)
-
-
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -745,7 +739,6 @@ def _cli_detail_rerun(world: World, run_id: int) -> None:
         (_replace_result, "result_replaced"),
         (_rerun_in_flight, "parent_not_completed (running)"),
         (_rerun_failed, "parent_not_completed (failed)"),
-        (_cli_detail_rerun, "result_replaced"),
     ],
 )
 @pytest.mark.parametrize("stage", ["size", "margin"])
@@ -1294,29 +1287,6 @@ sqlite3.connect = _recording_connect
 REAL_START, REAL_END = "2025-03-01", "2025-04-01"
 
 
-def _real_archive(path: Path, symbol: str) -> Path:
-    """Nonzero 8h funding + Vision intervals over the window (plus margins)."""
-    from datetime import UTC, datetime
-
-    from vibe_quant.data.archive import RawDataArchive
-
-    day = 86_400_000
-    start = int(datetime(2025, 3, 1, tzinfo=UTC).timestamp() * 1000) - 3 * day
-    end = int(datetime(2025, 4, 1, tzinfo=UTC).timestamp() * 1000) + 2 * day
-    settlements = range(start, end, 8 * 3_600_000)
-    archive = RawDataArchive(path)
-    try:
-        archive.insert_funding_rates(
-            symbol,
-            [(t, 0.0003 if i % 2 else -0.0001, None) for i, t in enumerate(settlements)],
-            "test",
-        )
-        archive.insert_funding_intervals(symbol, [(t, 8) for t in settlements], "test")
-    finally:
-        archive.close()
-    return path
-
-
 def _tree_digest(root: Path) -> dict[str, tuple[int, int]]:
     return {
         str(p.relative_to(root)): (p.stat().st_size, p.stat().st_mtime_ns)
@@ -1339,7 +1309,7 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
     import subprocess
     import sys
 
-    from tests.unit.test_validation_variant import _BARS, _NEEDED, clone_catalog
+    from tests.unit.test_validation_variant import _BARS, _NEEDED, clone_catalog, funded_archive
     from vibe_quant.validation.runner import ValidationRunner
 
     mark = "BTCUSDT-PERP.BINANCE-1-MINUTE-MARK-EXTERNAL"
@@ -1349,7 +1319,7 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
     catalog = clone_catalog(
         tmp_path / "catalog", ["BTCUSDT"], ["4-HOUR-LAST", "1-MINUTE-LAST", "1-MINUTE-MARK"]
     )
-    archive = _real_archive(tmp_path / "raw_data.db", "BTCUSDT")
+    archive = funded_archive(tmp_path / "raw_data.db", ["BTCUSDT"])
     hasher = dsl_hasher(NAME)
     params = {"liquidation_mode": "isolated", "leverage": 50, "max_position_pct": 1.0}
     sm = StateManager(db)

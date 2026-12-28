@@ -262,13 +262,17 @@ def test_worst_mode_annualizes_fees_over_unequal_symbol_balances() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_rejection_rows_carry_fee_drag() -> None:
+def _pipeline() -> DiscoveryPipeline:
     cfg = DiscoveryConfig(
         population_size=4, max_generations=2, elite_count=1, top_k=2,
         min_trades=1, symbols=["BTC/USDT"], timeframe="1h",
         start_date="2024-01-01", end_date="2024-02-01", max_workers=1,
     )  # fmt: skip
-    pipe = DiscoveryPipeline(cfg, lambda chrom: {})
+    return DiscoveryPipeline(cfg, lambda chrom: {})
+
+
+def test_rejection_rows_carry_fee_drag() -> None:
+    pipe = _pipeline()
     pipe.gates.reject(_chromosome(), _fit(fee_drag=0.2, fees_pct=0.05), "guardrails", ["nope"])
     entry = pipe.gates.rejections[0]
     assert entry["stage"] == "guardrails"
@@ -303,12 +307,7 @@ def test_entries_carry_cost_edge_only_when_recorded() -> None:
     bare = champion_entry(_chromosome(), _fit(), timeframe="1h", dsr=None, buy_hold=None)
     assert "cost_edge" not in bare
 
-    cfg = DiscoveryConfig(
-        population_size=4, max_generations=2, elite_count=1, top_k=2,
-        min_trades=1, symbols=["BTC/USDT"], timeframe="1h",
-        start_date="2024-01-01", end_date="2024-02-01", max_workers=1,
-    )  # fmt: skip
-    pipe = DiscoveryPipeline(cfg, lambda chrom: {})
+    pipe = _pipeline()
     zero = CostEdge(0.0, 0.0, 0.0, 0.0)
     pipe.gates.reject(_chromosome(), _fit(ce=zero), "guardrails", ["nope"])
     pipe.gates.reject(_chromosome(), _fit(), "guardrails", ["nope"])
@@ -414,22 +413,6 @@ def test_score_bit_identical_with_and_without_fee_fields(
 # ---------------------------------------------------------------------------
 # Hard-gated candidates still report the fees they paid
 # ---------------------------------------------------------------------------
-
-
-def test_trade_gated_fitness_still_reports_fee_drag() -> None:
-    """Zero score (too few trades / negative return) must not hide the cost."""
-    for trades, ret in ((10, 0.5), (100, -0.1)):
-        bt = {
-            "sharpe_ratio": 1.0, "max_drawdown": 0.1, "profit_factor": 1.5,
-            "total_trades": trades, "total_return": ret, "trade_returns": (0.0,) * trades,
-            "total_fees": 40.0, "gross_pnl": 80.0, "starting_balance": 1000.0, "days": 100,
-        }  # fmt: skip
-        fit = _evaluate_single(
-            _chromosome(), lambda c, b=bt: dict(b), min_trades=50, timeframe="1h"
-        )
-        assert fit.adjusted_score == 0.0
-        assert fit.fee_drag == 0.5
-        assert fit.fees_pct_equity_yr == 40.0 / 1000.0 * 365.0 / 100.0
 
 
 def test_window_trade_gate_aggregate_keeps_fee_fields() -> None:
@@ -589,12 +572,7 @@ def test_champion_entry_persists_unavailable_drag_as_json_null() -> None:
 
 
 def test_rejection_row_persists_unavailable_drag_as_json_null() -> None:
-    cfg = DiscoveryConfig(
-        population_size=4, max_generations=2, elite_count=1, top_k=2,
-        min_trades=1, symbols=["BTC/USDT"], timeframe="1h",
-        start_date="2024-01-01", end_date="2024-02-01", max_workers=1,
-    )  # fmt: skip
-    pipe = DiscoveryPipeline(cfg, lambda chrom: {})
+    pipe = _pipeline()
     pipe.gates.reject(_chromosome(), _fit(), "guardrails", ["nope"])
     loaded = json.loads(json.dumps(pipe.gates.rejections[0]))
     assert "fee_drag" in loaded and loaded["fee_drag"] is None

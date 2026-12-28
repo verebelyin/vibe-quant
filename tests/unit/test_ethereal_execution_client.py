@@ -1,5 +1,3 @@
-"""Tests for Ethereal execution client."""
-
 from __future__ import annotations
 
 import os
@@ -33,11 +31,16 @@ TEST_PRIVATE_KEY = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 TEST_WALLET_ADDRESS = Account.from_key(TEST_PRIVATE_KEY).address
 
 
-class TestEtherealConfig:
-    """Tests for EtherealConfig."""
+def _mock_http(client: EtherealExecutionClient, verb: str, response: MagicMock) -> AsyncMock:
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    setattr(mock_http, verb, AsyncMock(return_value=response))
+    mock_http.is_closed = False
+    client._client = mock_http
+    return mock_http
 
+
+class TestEtherealConfig:
     def test_from_env_missing_key(self) -> None:
-        """Raises error if private key missing."""
         with (
             patch.dict(os.environ, {}, clear=True),
             pytest.raises(ConfigurationError, match="ETHEREAL_PRIVATE_KEY"),
@@ -45,7 +48,6 @@ class TestEtherealConfig:
             EtherealConfig.from_env()
 
     def test_from_env_success(self) -> None:
-        """Creates config from env vars."""
         env = {"ETHEREAL_PRIVATE_KEY": TEST_PRIVATE_KEY}
         with patch.dict(os.environ, env, clear=True):
             config = EtherealConfig.from_env()
@@ -53,31 +55,24 @@ class TestEtherealConfig:
         assert config.private_key == TEST_PRIVATE_KEY
 
     def test_api_base_testnet(self) -> None:
-        """Returns testnet API base."""
         config = EtherealConfig(private_key=TEST_PRIVATE_KEY, testnet=True)
         assert "etherealtest" in config.api_base
 
     def test_api_base_mainnet(self) -> None:
-        """Returns mainnet API base."""
         config = EtherealConfig(private_key=TEST_PRIVATE_KEY, testnet=False)
         assert "ethereal.trade" in config.api_base
 
     def test_chain_id_testnet(self) -> None:
-        """Returns testnet chain ID."""
         config = EtherealConfig(private_key=TEST_PRIVATE_KEY, testnet=True)
         assert config.chain_id == ETHEREAL_TESTNET_CHAIN_ID
 
     def test_chain_id_mainnet(self) -> None:
-        """Returns mainnet chain ID."""
         config = EtherealConfig(private_key=TEST_PRIVATE_KEY, testnet=False)
         assert config.chain_id == 1
 
 
 class TestEtherealOrder:
-    """Tests for EtherealOrder."""
-
     def test_limit_order_requires_price(self) -> None:
-        """Limit order without price raises error."""
         with pytest.raises(ValueError, match="Limit orders require a price"):
             EtherealOrder(
                 symbol="BTC-USD",
@@ -87,7 +82,6 @@ class TestEtherealOrder:
             )
 
     def test_quantity_must_be_positive(self) -> None:
-        """Zero or negative quantity raises error."""
         with pytest.raises(ValueError, match="Quantity must be positive"):
             EtherealOrder(
                 symbol="BTC-USD",
@@ -98,10 +92,7 @@ class TestEtherealOrder:
 
 
 class TestEIP712Signing:
-    """Tests for EIP-712 signature generation."""
-
     def test_generate_nonce_format(self) -> None:
-        """Nonce is a positive integer based on time."""
         nonce = generate_nonce()
         assert isinstance(nonce, int)
         assert nonce > 0
@@ -109,7 +100,6 @@ class TestEIP712Signing:
         assert nonce > 1_000_000_000_000  # After year 2001
 
     def test_eip712_order_data_to_message(self) -> None:
-        """Order data converts to message dict."""
         order_data = EIP712OrderData(
             symbol="BTC-USD",
             side=1,
@@ -130,7 +120,6 @@ class TestEIP712Signing:
         assert msg["nonce"] == 12345
 
     def test_sign_order_produces_signature(self) -> None:
-        """sign_order produces valid hex signature."""
         order_data = EIP712OrderData(
             symbol="BTC-USD",
             side=1,
@@ -149,12 +138,10 @@ class TestEIP712Signing:
             verifying_contract="0x0000000000000000000000000000000000000000",
         )
 
-        # Signature should be hex string
         assert len(signature) == 130  # 65 bytes = 130 hex chars
         assert all(c in "0123456789abcdef" for c in signature)
 
     def test_sign_order_deterministic(self) -> None:
-        """Same input produces same signature."""
         order_data = EIP712OrderData(
             symbol="BTC-USD",
             side=1,
@@ -183,7 +170,6 @@ class TestEIP712Signing:
         assert sig1 == sig2
 
     def test_different_orders_different_signatures(self) -> None:
-        """Different order data produces different signatures."""
         order1 = EIP712OrderData(
             symbol="BTC-USD",
             side=1,
@@ -223,7 +209,6 @@ class TestEIP712Signing:
         assert sig1 != sig2
 
     def test_eip712_types_structure(self) -> None:
-        """EIP-712 types have correct structure."""
         assert "Order" in EIP712_ORDER_TYPES
 
         order_fields = {f["name"] for f in EIP712_ORDER_TYPES["Order"]}
@@ -234,20 +219,15 @@ class TestEIP712Signing:
 
 
 class TestEtherealExecutionClient:
-    """Tests for EtherealExecutionClient."""
-
     @pytest.fixture
     def config(self) -> EtherealConfig:
-        """Create test config."""
         return EtherealConfig(private_key=TEST_PRIVATE_KEY, testnet=True)
 
     @pytest.fixture
     def client(self, config: EtherealConfig) -> EtherealExecutionClient:
-        """Create test client."""
         return EtherealExecutionClient(config=config)
 
     def test_from_env(self) -> None:
-        """Creates client from env vars."""
         env = {"ETHEREAL_PRIVATE_KEY": TEST_PRIVATE_KEY}
         with patch.dict(os.environ, env, clear=True):
             client = EtherealExecutionClient.from_env()
@@ -255,7 +235,6 @@ class TestEtherealExecutionClient:
         assert client.config.private_key == TEST_PRIVATE_KEY
 
     def test_prepare_order_data(self, client: EtherealExecutionClient) -> None:
-        """Prepares order data for signing."""
         order = EtherealOrder(
             symbol="BTC-USD",
             side=OrderSide.BUY,
@@ -272,7 +251,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_place_order_success(self, client: EtherealExecutionClient) -> None:
-        """Successfully places order."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {
@@ -280,10 +258,7 @@ class TestEtherealExecutionClient:
             "status": "pending",
         }
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.post = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        mock_http = _mock_http(client, "post", mock_response)
 
         order = EtherealOrder(
             symbol="BTC-USD",
@@ -299,7 +274,6 @@ class TestEtherealExecutionClient:
         assert result.client_order_id == "my-order-1"
         assert result.status == OrderStatus.PENDING
 
-        # Verify POST was called
         mock_http.post.assert_called_once()
         call_args = mock_http.post.call_args
         assert "/orders" in call_args.args[0]
@@ -309,7 +283,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_place_order_api_error(self, client: EtherealExecutionClient) -> None:
-        """Raises EtherealAPIError on HTTP error."""
         mock_response = MagicMock()
         mock_response.status_code = 400
         mock_response.text = "Invalid order"
@@ -317,10 +290,7 @@ class TestEtherealExecutionClient:
             "Bad Request", request=MagicMock(), response=mock_response
         )
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.post = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        _mock_http(client, "post", mock_response)
 
         order = EtherealOrder(
             symbol="BTC-USD",
@@ -334,14 +304,10 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_cancel_order_success(self, client: EtherealExecutionClient) -> None:
-        """Successfully cancels order."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.request = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        mock_http = _mock_http(client, "request", mock_response)
 
         result = await client.cancel_order("order-123")
 
@@ -353,17 +319,13 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_cancel_order_not_found(self, client: EtherealExecutionClient) -> None:
-        """Returns False if order not found."""
         mock_response = MagicMock()
         mock_response.status_code = 404
         mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
             "Not Found", request=MagicMock(), response=mock_response
         )
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.request = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        _mock_http(client, "request", mock_response)
 
         result = await client.cancel_order("nonexistent")
 
@@ -371,7 +333,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_get_orders(self, client: EtherealExecutionClient) -> None:
-        """Gets list of orders."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {
@@ -381,10 +342,7 @@ class TestEtherealExecutionClient:
             ]
         }
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.get = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        _mock_http(client, "get", mock_response)
 
         orders = await client.get_orders()
 
@@ -393,15 +351,11 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_get_orders_with_filter(self, client: EtherealExecutionClient) -> None:
-        """Gets orders with symbol filter."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {"orders": []}
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.get = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        mock_http = _mock_http(client, "get", mock_response)
 
         await client.get_orders(symbol="BTC-USD", status=OrderStatus.OPEN)
 
@@ -412,7 +366,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_get_fills(self, client: EtherealExecutionClient) -> None:
-        """Gets fills for a symbol."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {
@@ -430,10 +383,7 @@ class TestEtherealExecutionClient:
             ]
         }
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.get = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        _mock_http(client, "get", mock_response)
 
         start_time = datetime(2023, 11, 1, tzinfo=UTC)
         fills = await client.get_fills("BTC-USD", start_time)
@@ -448,15 +398,11 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_get_fills_with_end_time(self, client: EtherealExecutionClient) -> None:
-        """Gets fills with end time filter."""
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {"fills": []}
 
-        mock_http = AsyncMock(spec=httpx.AsyncClient)
-        mock_http.get = AsyncMock(return_value=mock_response)
-        mock_http.is_closed = False
-        client._client = mock_http
+        mock_http = _mock_http(client, "get", mock_response)
 
         start = datetime(2023, 11, 1, tzinfo=UTC)
         end = datetime(2023, 11, 15, tzinfo=UTC)
@@ -468,7 +414,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_close(self, client: EtherealExecutionClient) -> None:
-        """Closes HTTP client."""
         mock_http = AsyncMock(spec=httpx.AsyncClient)
         mock_http.is_closed = False
         mock_http.aclose = AsyncMock()
@@ -481,7 +426,6 @@ class TestEtherealExecutionClient:
 
     @pytest.mark.asyncio
     async def test_close_already_closed(self, client: EtherealExecutionClient) -> None:
-        """Close handles already closed client."""
         mock_http = AsyncMock(spec=httpx.AsyncClient)
         mock_http.is_closed = True
         client._client = mock_http
@@ -492,8 +436,5 @@ class TestEtherealExecutionClient:
 
 
 class TestOrderSideEnum:
-    """Tests for OrderSide enum."""
-
     def test_sell_value(self) -> None:
-        """SELL has value 2."""
         assert int(OrderSide.SELL) == 2

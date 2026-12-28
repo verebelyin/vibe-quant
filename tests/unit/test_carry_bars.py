@@ -32,14 +32,14 @@ from vibe_quant.portfolio.instruments import build_snapshot, load_snapshot, rese
 from vibe_quant.portfolio.signal import decision_signals
 from vibe_quant.portfolio.spec import DAY_NS, CarryDataError, CarrySpec, decision_times
 from vibe_quant.portfolio.ticks import load_carry_inputs, trend_closes
-from vibe_quant.validation.funding import clear_rate_cache
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from pathlib import Path
 
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
+
 HOUR_MS = 3_600_000
-HOUR_NS = HOUR_MS * 1_000_000
 DAY_MS = 86_400_000
 SYMBOL = "BTCUSDT"
 
@@ -147,14 +147,13 @@ def use_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     archive: Path,
     filters: Mapping[str, Mapping[str, str]] | None = None,
-    cutoff: str = "2026-11-22",
     onboard: Mapping[str, int] | None = None,
 ) -> Path:
     """Build a snapshot from a tmp payload + ``archive`` and point the loader at it."""
     chosen = DEFAULT_FILTERS if filters is None else filters
     payload = write_payload(tmp_path / "exchangeinfo.json", chosen, onboard)
     out = tmp_path / "research_instruments.json"
-    out.write_bytes(build_snapshot(payload, archive, sorted(chosen), ns(cutoff)))
+    out.write_bytes(build_snapshot(payload, archive, sorted(chosen), ns("2026-11-22")))
     monkeypatch.setattr(instruments_module, "SNAPSHOT_PATH", out)
     return out
 
@@ -163,7 +162,6 @@ def trend_spec(
     symbols: tuple[str, ...] = ("BTCUSDT", "ETHUSDT"),
     start: str = "2024-03-01",
     end: str = "2024-03-20",
-    tier: str = "1h",
 ) -> CarrySpec:
     return CarrySpec.from_dates(
         symbols,
@@ -174,13 +172,8 @@ def trend_spec(
         weighting="time_series",
         direction="long_flat",
         vol_target=0.4,
-        fill_granularity=tier,
+        fill_granularity="1h",
     )
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    clear_rate_cache()
 
 
 def _increment() -> Decimal:

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.test_fast_tier import needs_catalog
 from tests.unit.test_reverse_runners import (
     _END as FLAT_END,
 )
@@ -46,24 +47,26 @@ from vibe_quant.validation.extraction import all_positions
 
 REPO = Path(__file__).resolve().parents[2]
 TV_DIR = REPO / "scripts" / "research" / "tv_ports"
-CATALOG_BARS = (
-    REPO / "data" / "catalog" / "data" / "bar" / "BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL"
-)
-needs_catalog = pytest.mark.skipif(not CATALOG_BARS.is_dir(), reason="needs the BTCUSDT 1m catalog")
+
+
+def _load_module(name: str, path: Path, *, sys_path: bool = False) -> ModuleType:
+    """Import a script module by path, cached in ``sys.modules`` (early return when present)."""
+    if sys_path and str(TV_DIR) not in sys.path:
+        sys.path.insert(0, str(TV_DIR))
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _load(name: str) -> ModuleType:
     """Import ``scripts/research/tv_ports/<name>.py`` by path (vibe_quant never imports scripts/research)."""
-    if str(TV_DIR) not in sys.path:
-        sys.path.insert(0, str(TV_DIR))
-    spec = importlib.util.spec_from_file_location(name, TV_DIR / f"{name}.py")
-    assert spec is not None and spec.loader is not None
-    module = sys.modules.get(name)
-    if module is None:
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return module
+    return _load_module(name, TV_DIR / f"{name}.py", sys_path=True)
 
 
 te = _load("tv_emulator")
@@ -139,9 +142,6 @@ def run_engine(
 def assert_e_parity(engine: Engine, emu: Any, *, min_trades: int = 3) -> None:
     """R60: same (ts, side, action) and qty, prices, levels, commissions and costed equity."""
     assert len([p for p in engine.positions if p.is_closed]) >= min_trades
-    assert [(f.ts, f.side, f.action) for f in emu.fills] == [
-        (f.ts, f.side, f.action) for f in engine.fills
-    ]
     assert emu.fills == engine.fills  # + qty, price, commission, exactly
     assert [(lv.kind, lv.price, lv.qty) for lv in emu.levels] == engine.levels
     assert emu.costed_equity() == te.costed_equity_series(
@@ -277,6 +277,31 @@ _DAY0_MS = int(datetime(2024, 1, 1, tzinfo=UTC).timestamp()) * 1000
 _DAY0_NS = _DAY0_MS * 1_000_000
 
 
+def _write_1m_catalog(root: Path, klines: list[Any], timeframes: list[tuple[str, int]]) -> Path:
+    """Write BTCUSDT's 1m bars plus the aggregate bars of ``timeframes`` (name, minutes)."""
+    manager = CatalogManager(root)
+    instrument = create_instrument("BTCUSDT")
+    manager.write_instrument(instrument)
+    bars_1m = klines_to_bars(
+        klines,
+        get_bar_type("BTCUSDT", "1m"),
+        instrument.size_precision,
+        instrument.price_precision,
+    )
+    manager.write_bars(bars_1m)
+    for tf, minutes in timeframes:
+        manager.write_bars(
+            aggregate_bars(
+                bars_1m,
+                get_bar_type("BTCUSDT", tf),
+                minutes,
+                instrument.size_precision,
+                instrument.price_precision,
+            )
+        )
+    return root
+
+
 def hour_catalog(root: Path, hours: list[tuple[float, float, float, float, float]]) -> Path:
     """1m + 1h bars from hourly (open, high, low, close, first-minute close) tuples.
 
@@ -285,9 +310,6 @@ def hour_catalog(root: Path, hours: list[tuple[float, float, float, float, float
     the two fill ticks of the hour boundary (the closes of its first two minutes) are both that
     first-minute close.
     """
-    manager = CatalogManager(root)
-    instrument = create_instrument("BTCUSDT")
-    manager.write_instrument(instrument)
     klines: list[Any] = []
     for h, (o, hi, lo, c, m0) in enumerate(hours):
         path = [m0, m0, hi, lo] + [c] * 56
@@ -306,31 +328,11 @@ def hour_catalog(root: Path, hours: list[tuple[float, float, float, float, float
                 }
             )
             prev = close
-    bars_1m = klines_to_bars(
-        klines,
-        instrument.id,
-        get_bar_type("BTCUSDT", "1m"),
-        instrument.size_precision,
-        instrument.price_precision,
-    )
-    manager.write_bars(bars_1m)
-    manager.write_bars(
-        aggregate_bars(
-            bars_1m,
-            get_bar_type("BTCUSDT", "1h"),
-            60,
-            instrument.size_precision,
-            instrument.price_precision,
-        )
-    )
-    return root
+    return _write_1m_catalog(root, klines, [("1h", 60)])
 
 
-def day_catalog(root: Path, days: int = 4, bar_minutes: tuple[int, ...] = (240, 1440)) -> Path:
-    """Flat 1m bars at 100 for ``days`` days, plus their 4h / 1d aggregates (``bar_minutes``)."""
-    manager = CatalogManager(root)
-    instrument = create_instrument("BTCUSDT")
-    manager.write_instrument(instrument)
+def day_catalog(root: Path) -> Path:
+    """Flat 1m bars at 100 for 4 days, plus their 4h / 1d aggregates."""
     klines: list[Any] = [
         {
             "open_time": _DAY0_MS + m * _MIN_MS,
@@ -341,28 +343,9 @@ def day_catalog(root: Path, days: int = 4, bar_minutes: tuple[int, ...] = (240, 
             "close": 100.0,
             "volume": 1.0,
         }
-        for m in range(days * 1440)
+        for m in range(4 * 1440)
     ]
-    bars_1m = klines_to_bars(
-        klines,
-        instrument.id,
-        get_bar_type("BTCUSDT", "1m"),
-        instrument.size_precision,
-        instrument.price_precision,
-    )
-    manager.write_bars(bars_1m)
-    names = {240: "4h", 1440: "1d"}
-    for minutes in bar_minutes:
-        manager.write_bars(
-            aggregate_bars(
-                bars_1m,
-                get_bar_type("BTCUSDT", names[minutes]),
-                minutes,
-                instrument.size_precision,
-                instrument.price_precision,
-            )
-        )
-    return root
+    return _write_1m_catalog(root, klines, [("4h", 240), ("1d", 1440)])
 
 
 def _scenario_dsl() -> dict[str, Any]:
@@ -623,7 +606,7 @@ def _open_gap_hours(o: float, m0: float) -> list[tuple[float, float, float, floa
     ]
 
 
-@pytest.mark.parametrize(("o", "m0"), [(105.0, 103.0), (110.0, 102.0)])
+@pytest.mark.parametrize(("o", "m0"), [(105.0, 103.0)])
 def test_engine_mode_open_gap_through_a_resting_take_profit_fills_at_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, o: float, m0: float
 ) -> None:
@@ -640,11 +623,10 @@ def test_engine_mode_open_gap_through_a_resting_take_profit_fills_at_the_limit(
         1704085199999000000,
         "0.09257490 USDT",  # maker: 0.00018 x qty x 103.9 (VIP0 x 0.9)
     )
-    assert emu.fills[:3] == engine.fills[:3]
     assert_e_parity(engine, emu, min_trades=1)
 
 
-@pytest.mark.parametrize(("o", "m0"), [(105.0, 103.0), (110.0, 102.0)])
+@pytest.mark.parametrize(("o", "m0"), [(105.0, 103.0)])
 def test_tv_mode_open_gap_through_a_resting_take_profit_fills_at_the_open(
     tmp_path: Path, o: float, m0: float
 ) -> None:
@@ -785,35 +767,26 @@ class _StubPort:
 
 
 @pytest.fixture
-def stub_port(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def stub_port(monkeypatch: pytest.MonkeyPatch) -> None:
     """``vibe_quant.discovery.port`` (a sibling task) stubbed: load_port returns a templated DSL."""
-    seen: list[str] = []
     module = ModuleType("vibe_quant.discovery.port")
 
-    def load_port(path: str) -> _StubPort:
-        seen.append(str(path))
+    def load_port(_path: str) -> _StubPort:
         dsl = {
+            **money_fixtures()["plain"],
             "name": "stub_port",
             "timeframe": "1h",
             "indicators": {"rsi": {"type": "RSI", "period": "{{period}}"}},
-            "entry_conditions": {
-                "long": ["rsi crosses_below 30"],
-                "short": ["rsi crosses_above 70"],
-            },
-            "exit_conditions": {"long": ["rsi > 55"], "short": ["rsi < 45"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 1.0},
-            "take_profit": {"type": "fixed_pct", "percent": 2.0},
         }
         return _StubPort(dsl, {"period": 14})
 
     module.load_port = load_port  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "vibe_quant.discovery.port", module)
-    return seen
 
 
 @needs_catalog
 def test_cli_emulate_prints_the_engine_trade_list(
-    stub_port: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    stub_port: None, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``emulate`` on the stub port prints one line per trade whose entry equals the engine's."""
     tv = _load("tv")

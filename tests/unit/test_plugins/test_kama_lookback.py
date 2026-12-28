@@ -30,17 +30,9 @@ from pta_stream_harness import (  # noqa: E402
 from vibe_quant.dsl.indicators import pta_lookback  # noqa: E402
 from vibe_quant.dsl.plugins import kama as kama_mod  # noqa: E402
 from vibe_quant.dsl.plugins.kama import compute_kama  # noqa: E402
-from vibe_quant.dsl.prefix_memo import MEMO  # noqa: E402
 
 SHORT_PERIODS = [5, 6, 7, 8, 9]  # 3 * period < 30 bars
 SLOW = 30
-
-
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
 
 
 def _stream(period: int, n_bars: int = 80) -> list[dict[str, float]]:
@@ -52,12 +44,11 @@ def _stream(period: int, n_bars: int = 80) -> list[dict[str, float]]:
 
 
 @pytest.mark.parametrize("period", SHORT_PERIODS)
-@pytest.mark.parametrize("port_ok", [True, False])
 def test_short_kama_stream_emits_no_pandas_ta_warning(
-    period: int, port_ok: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    period: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Real generated feed path; ``port_ok=False`` is the pandas fallback that warns."""
-    monkeypatch.setattr(kama_mod, "_kama_port_ok", lambda: port_ok)
+    """Real generated feed path; the pandas fallback is the path that warns."""
+    monkeypatch.setattr(kama_mod, "_kama_port_ok", lambda: False)
     with caplog.at_level(logging.WARNING):
         _stream(period)
     short = [r.getMessage() for r in caplog.records if "indicator requires" in r.getMessage()]

@@ -15,11 +15,18 @@ import numpy as np
 import pytest
 
 TV_DIR = Path(__file__).resolve().parents[2] / "scripts" / "research" / "tv_ports"
-_spec = importlib.util.spec_from_file_location("oos_analysis", TV_DIR / "oos_analysis.py")
-assert _spec is not None and _spec.loader is not None
-oa = importlib.util.module_from_spec(_spec)
-sys.modules["oos_analysis"] = oa  # dataclasses resolve their module by name
-_spec.loader.exec_module(oa)
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve their module by name
+    spec.loader.exec_module(module)
+    return module
+
+
+oa = _load_module("oos_analysis", TV_DIR / "oos_analysis.py")
 
 FEE = 2.0**-7  # 0.0078125, binary-exact
 
@@ -121,6 +128,8 @@ def test_null_on_flat_prices_is_the_fees() -> None:
         FEE,
         50,
         np.random.default_rng(0),
+        np.zeros(10, dtype=np.int64),
+        1,
     )
     assert set(totals.tolist()) == {(1 - 2 * FEE) ** 2 - 1.0}
 

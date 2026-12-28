@@ -9,8 +9,6 @@ import pytest
 
 from vibe_quant.research import sources as sources_pkg
 from vibe_quant.research.sources import (
-    _reset_for_tests,
-    get_load_errors,
     get_source,
     list_sources,
     load_builtin_sources,
@@ -20,12 +18,7 @@ from vibe_quant.research.sources import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> None:
-    _reset_for_tests()
-    yield
-    _reset_for_tests()
+pytestmark = pytest.mark.usefixtures("_isolate_research_registry")
 
 
 def _write_source_file(name: str, body: str) -> Path:
@@ -36,7 +29,7 @@ def _write_source_file(name: str, body: str) -> Path:
     return p
 
 
-def test_load_then_list(tmp_path: Path) -> None:
+def test_load_then_list() -> None:
     p = _write_source_file(
         "_test_dummy_source",
         """
@@ -55,7 +48,7 @@ def test_load_then_list(tmp_path: Path) -> None:
     p.unlink()
 
 
-def test_drop_source_in_dir_is_discovered(tmp_path: Path) -> None:
+def test_drop_source_in_dir_is_discovered() -> None:
     p = _write_source_file(
         "fake_test_source_for_unit",
         """
@@ -108,7 +101,9 @@ def test_class_missing_fetch_raises_type_error_at_registration() -> None:
             name = "nofetch"
 
 
-def test_broken_source_file_does_not_break_others() -> None:
+def test_broken_source_file_does_not_break_others(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     broken = _write_source_file(
         "broken_source_for_unit",
         """
@@ -130,8 +125,8 @@ def test_broken_source_file_does_not_break_others() -> None:
     try:
         load_builtin_sources(force=True)
         assert "good_unit" in list_sources()
-        errs = get_load_errors()
-        assert any("broken_source_for_unit" in e.module for e in errs)
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert any("broken_source_for_unit" in message for message in errors)
     finally:
         broken.unlink()
         good.unlink()

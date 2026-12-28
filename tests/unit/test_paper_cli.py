@@ -1,18 +1,14 @@
-"""Tests for paper trading CLI module."""
-
 from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pytest
 
-from vibe_quant.alerts.telegram import (
-    ConfigurationError as TelegramConfigurationError,
-)
+from tests.unit.test_paper_admission_matrix import _paper_run_row, _rows, _write_config
 from vibe_quant.alerts.telegram import (
     TelegramUnavailableError,
 )
@@ -23,14 +19,11 @@ from vibe_quant.paper.cli import (
     load_config_from_json,
     main,
     run_with_config,
-    save_config_to_json,
 )
 from vibe_quant.paper.config import (
     BinanceTestnetConfig,
     ConfigurationError,
     PaperTradingConfig,
-    RiskModuleConfig,
-    SizingModuleConfig,
     account_id,
 )
 from vibe_quant.paper.persistence import StateCheckpoint, StatePersistence
@@ -46,8 +39,6 @@ def _binance_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestLoadConfigFromJson:
-    """Tests for load_config_from_json."""
-
     def test_load_minimal_config(self, tmp_path: Path) -> None:
         """Load minimal valid config; testnet creds come from BINANCE_TESTNET_*."""
         config_data = {
@@ -72,7 +63,6 @@ class TestLoadConfigFromJson:
         assert config.strategy_id == 1
 
     def test_load_full_config(self, tmp_path: Path) -> None:
-        """Load config with all fields."""
         config_data = {
             "trader_id": "PAPER-002",
             "binance": {
@@ -86,7 +76,6 @@ class TestLoadConfigFromJson:
                 "max_leverage": "15",
                 "max_position_pct": "0.3",
                 "risk_per_trade": "0.01",
-                "kelly_fraction": "0.25",
                 "atr_multiplier": "2.0",
             },
             "risk": {
@@ -114,19 +103,19 @@ class TestLoadConfigFromJson:
         assert config.symbols == ["BTCUSDT", "ETHUSDT"]
         assert config.sizing.method == "kelly"
         assert config.sizing.max_leverage == 15
+        assert config.sizing.risk_per_trade == Decimal("0.01")
+        assert config.risk.max_drawdown_pct == Decimal("0.10")
         assert config.risk.max_consecutive_losses == 5
         assert config.db_path == Path("/tmp/test.db")
         assert config.state_persistence_interval == 120
 
     def test_load_missing_file(self, tmp_path: Path) -> None:
-        """Error for missing config file."""
         config_path = tmp_path / "nonexistent.json"
 
         with pytest.raises(ConfigurationError, match="Config file not found"):
             load_config_from_json(config_path)
 
     def test_load_defaults(self, tmp_path: Path) -> None:
-        """Missing optional fields use defaults."""
         config_data = {
             "trader_id": "PAPER-001",
             "binance": {},
@@ -137,7 +126,6 @@ class TestLoadConfigFromJson:
 
         config = load_config_from_json(config_path)
 
-        # Defaults should be applied
         assert config.binance.testnet is True
         assert config.binance.account_type == "USDT_FUTURES"
         assert config.sizing.method == "fixed_fractional"
@@ -170,69 +158,13 @@ class TestLoadConfigFromJson:
         assert any("BINANCE_TESTNET_API_KEY" in e for e in config.validate())
 
 
-class TestSaveConfigToJson:
-    """Tests for save_config_to_json and the load round-trip."""
-
-    def test_save_creates_the_directory_and_round_trips_decimals(self, tmp_path: Path) -> None:
-        """The parent directory is created; Decimal sizing/risk values survive the trip."""
-        from decimal import Decimal
-
-        config = PaperTradingConfig(
-            trader_id="PAPER-TEST",
-            binance=BinanceTestnetConfig(
-                api_key="test_key",
-                api_secret="test_secret",
-                testnet=True,
-            ),
-            symbols=["BTCUSDT", "ETHUSDT"],
-            strategy_id=123,
-            sizing=SizingModuleConfig(
-                method="fixed_fractional",
-                max_leverage=Decimal("12.5"),
-                risk_per_trade=Decimal("0.015"),
-            ),
-            risk=RiskModuleConfig(
-                max_drawdown_pct=Decimal("0.123"),
-            ),
-            db_path=Path("/tmp/test.db"),
-        )
-
-        config_path = tmp_path / "nested" / "dir" / "saved_config.json"
-        save_config_to_json(config, config_path)
-
-        assert config_path.exists()
-        reloaded = load_config_from_json(config_path)
-        assert reloaded.trader_id == "PAPER-TEST"
-        assert reloaded.symbols == ["BTCUSDT", "ETHUSDT"]
-        assert reloaded.strategy_id == 123
-        assert reloaded.start_fresh is False
-        assert reloaded.sizing.max_leverage == Decimal("12.5")
-        assert reloaded.sizing.risk_per_trade == Decimal("0.015")
-        assert reloaded.risk.max_drawdown_pct == Decimal("0.123")
-
-
 class TestRunWithConfig:
-    """Tests for run_with_config lifecycle behavior."""
-
-    @staticmethod
-    def _write_minimal_config(path: Path) -> None:
-        data = {
-            "trader_id": "PAPER-001",
-            "binance": {
-                "testnet": True,
-            },
-            "symbols": ["BTCUSDT"],
-            "strategy_id": 1,
-        }
-        with path.open("w") as f:
-            json.dump(data, f)
-
     @pytest.mark.asyncio
     async def test_run_with_config_cleans_up_heartbeat_on_success(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
 
         class _FakeManager:
             def __init__(self) -> None:
@@ -293,19 +225,6 @@ class TestAccountLock:
     """
 
     @staticmethod
-    def _write_minimal_config(path: Path) -> None:
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "PAPER-001",
-                    "binance": {"testnet": True},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                }
-            )
-        )
-
-    @staticmethod
     def _fake_heartbeat(
         monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[list[tuple[int, str | None]], dict[str, int]]:
@@ -336,7 +255,7 @@ class TestAccountLock:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
 
         async def _fake_run(_config: PaperTradingConfig) -> None:
             return
@@ -354,7 +273,7 @@ class TestAccountLock:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
 
         async def _failing_run(_config: PaperTradingConfig) -> None:
             raise RuntimeError("kaboom")
@@ -371,7 +290,7 @@ class TestAccountLock:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         started: list[PaperTradingConfig] = []
 
         async def _fake_run(config: PaperTradingConfig) -> None:
@@ -399,6 +318,23 @@ def _write_trader_config(path: Path, *, trader_id: str = "PAPER-001", testnet: b
             }
         )
     )
+
+
+class _FakeManager:
+    """run_with_heartbeat manager stub; ``error`` is the class mark_completed raises."""
+
+    def __init__(self, error: type[Exception] | None = None) -> None:
+        self._error = error
+
+    def claim_process(self, run_id: int, pid: int, identity: str | None) -> str | None:
+        return None
+
+    def mark_completed(self, run_id: int, error: str | None = None) -> None:
+        if self._error is not None:
+            raise self._error("mark failed: HEARTBEAT_SECRET_MARKER")
+
+    def close(self) -> None:
+        return
 
 
 def _trader_lock_is_free(trader_id: str) -> bool:
@@ -521,27 +457,13 @@ class TestLiveStartFresh:
     regression: vibe-quant-30vki
     """
 
-    @staticmethod
-    def _write(path: Path, *, testnet: bool, start_fresh: bool) -> None:
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "LIVE-001" if not testnet else "PAPER-001",
-                    "binance": {"testnet": testnet},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                    "start_fresh": start_fresh,
-                }
-            )
-        )
-
     @pytest.mark.asyncio
     async def test_testnet_start_fresh_needs_no_extra_flag(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A testnet start_fresh is not a LIVE consent: it runs without the flag."""
         config_path = tmp_path / "testnet_fresh.json"
-        self._write(config_path, testnet=True, start_fresh=True)
+        _write_config(config_path, testnet=True, start_fresh=True)
         started: list[PaperTradingConfig] = []
 
         async def _fake_run(config: PaperTradingConfig) -> None:
@@ -568,20 +490,6 @@ class TestLiveAccountWithoutCheckpoint:
         "drawdown, daily-loss and losing-streak limits would start from zero; "
         "re-run with --confirm-fresh-live to confirm"
     )
-
-    @staticmethod
-    def _write(path: Path, *, db_path: Path, testnet: bool = False) -> None:
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "PAPER-001" if testnet else "LIVE-001",
-                    "binance": {"testnet": testnet},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                    "db_path": str(db_path),
-                }
-            )
-        )
 
     @staticmethod
     def _seed(db_path: Path, account: str, trader_id: str = "OTHER-001") -> None:
@@ -623,7 +531,7 @@ class TestLiveAccountWithoutCheckpoint:
         db_path = tmp_path / "state.db"
         self._seed(db_path, _live_account())
         config_path = tmp_path / "live.json"
-        self._write(config_path, db_path=db_path)
+        _write_config(config_path, testnet=False, db_path=db_path)
         started: list[PaperTradingConfig] = []
         heartbeats: list[int | None] = []
         self._patch(monkeypatch, started, heartbeats)
@@ -647,7 +555,7 @@ class TestLiveAccountWithoutCheckpoint:
 
         monkeypatch.setattr(lineage, "has_prior_state", _boom)
         config_path = tmp_path / "live.json"
-        self._write(config_path, db_path=tmp_path / "state.db")
+        _write_config(config_path, testnet=False, db_path=tmp_path / "state.db")
         started: list[PaperTradingConfig] = []
         heartbeats: list[int | None] = []
         self._patch(monkeypatch, started, heartbeats)
@@ -670,60 +578,6 @@ class TestNoCheckpointRefusalIsPersisted:
     records "Process terminated unexpectedly", hiding the operator action.
     """
 
-    @staticmethod
-    def _live_run(db_path: Path) -> int:
-        """A paper run + running job row, as the API leaves them after launching the CLI."""
-        from vibe_quant.db.state_manager import StateManager
-
-        state = StateManager(db_path=db_path)
-        try:
-            strategy_id = state.create_strategy(
-                "s",
-                {
-                    "name": "s",
-                    "timeframe": "1h",
-                    "indicators": {"rsi_14": {"type": "RSI", "period": 14}},
-                    "entry_conditions": {"long": ["rsi_14 < 30"]},
-                    "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-                    "take_profit": {"type": "fixed_pct", "percent": 4.0},
-                },
-            )
-            run_id = state.create_backtest_run(
-                strategy_id=strategy_id,
-                run_mode="paper",
-                symbols=["BTCUSDT"],
-                timeframe="",
-                start_date="",
-                end_date="",
-                parameters={},
-            )
-            state.update_backtest_run_status(run_id, "running", pid=4242)
-            state.conn.execute(
-                """INSERT INTO background_jobs
-                   (run_id, pid, job_type, status, started_at, heartbeat_at)
-                   VALUES (?, 4242, 'paper', 'running', datetime('now'), datetime('now'))""",
-                (run_id,),
-            )
-            state.conn.commit()
-            return run_id
-        finally:
-            state.close()
-
-    @staticmethod
-    def _rows(db_path: Path, run_id: int) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
-
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            run = conn.execute(
-                "SELECT status, error_message FROM backtest_runs WHERE id = ?", (run_id,)
-            ).fetchone()
-            job = conn.execute(
-                "SELECT status, error_message FROM background_jobs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-        finally:
-            conn.close()
-        return (run[0], run[1]), (job[0], job[1])
-
     @pytest.mark.asyncio
     async def test_run_and_job_fail_with_the_curated_text(
         self,
@@ -732,9 +586,9 @@ class TestNoCheckpointRefusalIsPersisted:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         db_path = tmp_path / "state.db"
-        run_id = self._live_run(db_path)
+        run_id = _paper_run_row(db_path)
         config_path = tmp_path / "live.json"
-        TestLiveAccountWithoutCheckpoint._write(config_path, db_path=db_path)
+        _write_config(config_path, testnet=False, db_path=db_path)
         started: list[PaperTradingConfig] = []
         heartbeats: list[int | None] = []
         TestLiveAccountWithoutCheckpoint._patch(monkeypatch, started, heartbeats)
@@ -746,7 +600,7 @@ class TestNoCheckpointRefusalIsPersisted:
         assert started == []
         assert heartbeats == []
         assert capsys.readouterr().err.splitlines() == [refusal]
-        assert self._rows(db_path, run_id) == (("failed", refusal), ("failed", refusal))
+        assert _rows(db_path, run_id) == (("failed", refusal), ("failed", refusal))
         assert not (tmp_path / "paper_locks").exists()
 
     @pytest.mark.asyncio
@@ -766,9 +620,9 @@ class TestNoCheckpointRefusalIsPersisted:
 
         monkeypatch.setattr(BacktestJobManager, "mark_completed", _boom)
         db_path = tmp_path / "state.db"
-        run_id = self._live_run(db_path)
+        run_id = _paper_run_row(db_path)
         config_path = tmp_path / "live.json"
-        TestLiveAccountWithoutCheckpoint._write(config_path, db_path=db_path)
+        _write_config(config_path, testnet=False, db_path=db_path)
         TestLiveAccountWithoutCheckpoint._patch(monkeypatch, [], [])
 
         with caplog.at_level(logging.DEBUG):
@@ -811,19 +665,6 @@ def test_main_passes_both_live_flags(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestMarkCompletedFailure:
     """A heartbeat failure never changes the run's exit code, and logs class only."""
 
-    @staticmethod
-    def _write_minimal_config(path: Path) -> None:
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "PAPER-001",
-                    "binance": {"testnet": True},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                }
-            )
-        )
-
     @pytest.mark.asyncio
     async def test_success_path_failure_logs_and_keeps_zero(
         self,
@@ -832,21 +673,11 @@ class TestMarkCompletedFailure:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
-
-        class _FakeManager:
-            def claim_process(self, run_id: int, pid: int, identity: str | None) -> str | None:
-                return None
-
-            def mark_completed(self, run_id: int, error: str | None = None) -> None:
-                raise RuntimeError("mark failed: HEARTBEAT_SECRET_MARKER")
-
-            def close(self) -> None:
-                return
+        _write_trader_config(config_path)
 
         monkeypatch.setattr(
             "vibe_quant.paper.cli.run_with_heartbeat",
-            lambda run_id, db_path: (_FakeManager(), lambda: None),
+            lambda run_id, db_path: (_FakeManager(RuntimeError), lambda: None),
         )
 
         async def _ok_run(_config: PaperTradingConfig) -> None:
@@ -872,21 +703,11 @@ class TestMarkCompletedFailure:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
-
-        class _FakeManager:
-            def claim_process(self, run_id: int, pid: int, identity: str | None) -> str | None:
-                return None
-
-            def mark_completed(self, run_id: int, error: str | None = None) -> None:
-                raise SystemError("mark failed: HEARTBEAT_SECRET_MARKER")
-
-            def close(self) -> None:
-                return
+        _write_trader_config(config_path)
 
         monkeypatch.setattr(
             "vibe_quant.paper.cli.run_with_heartbeat",
-            lambda run_id, db_path: (_FakeManager(), lambda: None),
+            lambda run_id, db_path: (_FakeManager(SystemError), lambda: None),
         )
 
         async def _failing_run(_config: PaperTradingConfig) -> None:
@@ -913,17 +734,7 @@ class TestMarkCompletedFailure:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
-
-        class _FakeManager:
-            def claim_process(self, run_id: int, pid: int, identity: str | None) -> str | None:
-                return None
-
-            def mark_completed(self, run_id: int, error: str | None = None) -> None:
-                return
-
-            def close(self) -> None:
-                return
+        _write_trader_config(config_path)
 
         monkeypatch.setattr(
             "vibe_quant.paper.cli.run_with_heartbeat",
@@ -950,38 +761,22 @@ class TestMarkCompletedFailure:
 class TestMarginCushionConfig:
     """sizing.max_margin_pct in the node's config file: absent = paper default, null = error."""
 
-    @staticmethod
-    def _write(tmp_path: Path, sizing: dict[str, object]) -> Path:
-        path = tmp_path / "c.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "PAPER-001",
-                    "binance": {"testnet": True},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                    "sizing": sizing,
-                }
-            )
+    def test_absent_is_none_and_value_loads(self, tmp_path: Path) -> None:
+        assert (
+            load_config_from_json(
+                TestBoolConfigKeys._write(tmp_path, {"sizing": {}})
+            ).sizing.max_margin_pct
+            is None
         )
-        return path
-
-    def test_absent_is_none_and_value_round_trips(self, tmp_path: Path) -> None:
-        from decimal import Decimal
-
-        assert load_config_from_json(self._write(tmp_path, {})).sizing.max_margin_pct is None
-        loaded = load_config_from_json(self._write(tmp_path, {"max_margin_pct": 0.3}))
+        loaded = load_config_from_json(
+            TestBoolConfigKeys._write(tmp_path, {"sizing": {"max_margin_pct": 0.3}})
+        )
         assert loaded.sizing.max_margin_pct == Decimal("0.3")
-        out = tmp_path / "out.json"
-        save_config_to_json(loaded, out)
-        assert json.loads(out.read_text())["sizing"]["max_margin_pct"] == 0.3
-        again = load_config_from_json(out)
-        assert again.sizing.max_margin_pct == Decimal("0.3")
-        save_config_to_json(load_config_from_json(self._write(tmp_path, {})), out)
-        assert "max_margin_pct" not in json.loads(out.read_text())["sizing"]
         # The upper bound is inclusive; the owner's table is
         # ``tests/unit/test_sizing_settings.py``.
-        loaded = load_config_from_json(self._write(tmp_path, {"max_margin_pct": 1}))
+        loaded = load_config_from_json(
+            TestBoolConfigKeys._write(tmp_path, {"sizing": {"max_margin_pct": 1}})
+        )
         assert loaded.sizing.max_margin_pct == Decimal("1")
 
     @pytest.mark.parametrize("bad", [None, 0, 1.5, True, float("nan")])
@@ -991,7 +786,18 @@ class TestMarginCushionConfig:
         The value bounds themselves are pinned by ``tests/unit/test_sizing_settings.py``.
         """
         with pytest.raises(ConfigurationError, match="max_margin_pct"):
-            load_config_from_json(self._write(tmp_path, {"max_margin_pct": bad}))
+            load_config_from_json(
+                TestBoolConfigKeys._write(tmp_path, {"sizing": {"max_margin_pct": bad}})
+            )
+
+    def test_a_malformed_retired_kelly_fraction_still_fails_the_load(self, tmp_path: Path) -> None:
+        assert load_config_from_json(
+            TestBoolConfigKeys._write(tmp_path, {"sizing": {"kelly_fraction": 0.5}})
+        )
+        with pytest.raises(InvalidOperation):
+            load_config_from_json(
+                TestBoolConfigKeys._write(tmp_path, {"sizing": {"kelly_fraction": None}})
+            )
 
 
 class TestBoolConfigKeys:
@@ -1026,55 +832,19 @@ class TestBoolConfigKeys:
         with pytest.raises(ConfigurationError, match=f"{key} must be true or false"):
             load_config_from_json(self._write(tmp_path, {key: bad}))
 
-    def test_round_trip(self, tmp_path: Path) -> None:
-        for key in ("start_fresh", "trade_alerts"):
-            config = PaperTradingConfig(
-                trader_id="PAPER-001",
-                binance=BinanceTestnetConfig(api_key="k", api_secret="s", testnet=True),
-                start_fresh=key == "start_fresh",
-                trade_alerts=key == "trade_alerts",
-            )
-            out = tmp_path / f"out_{key}.json"
-            save_config_to_json(config, out)
-            assert json.loads(out.read_text())[key] is True
-            assert getattr(load_config_from_json(out), key) is True
-
 
 class TestAllowlistedRefusalMessage:
     """The curated refusal message prints for allowlisted errors only.
 
-    The three allowlisted classes are ``paper.config.ConfigurationError``,
-    ``alerts.telegram.ConfigurationError`` and ``alerts.telegram.TelegramUnavailableError``;
+    The allowlisted classes are ``paper.config.ConfigurationError`` and
+    ``alerts.telegram.TelegramUnavailableError``;
     every other exception keeps the class-only stderr line (R1-R5).
 
     regression: vibe-quant-u52nu
     """
 
     @staticmethod
-    def _write_minimal_config(path: Path) -> None:
-        path.write_text(
-            json.dumps(
-                {
-                    "trader_id": "PAPER-001",
-                    "binance": {"testnet": True},
-                    "symbols": ["BTCUSDT"],
-                    "strategy_id": 1,
-                }
-            )
-        )
-
-    @staticmethod
     def _fake_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
-        class _FakeManager:
-            def claim_process(self, run_id: int, pid: int, identity: str | None) -> str | None:
-                return None
-
-            def mark_completed(self, run_id: int, error: str | None = None) -> None:
-                return
-
-            def close(self) -> None:
-                return
-
         monkeypatch.setattr(
             "vibe_quant.paper.cli.run_with_heartbeat",
             lambda run_id, db_path: (_FakeManager(), lambda: None),
@@ -1092,7 +862,6 @@ class TestAllowlistedRefusalMessage:
         ("cls", "message"),
         [
             (ConfigurationError, "sizing.max_margin_pct: must be in (0, 1], got 1.5"),
-            (TelegramConfigurationError, "Missing TELEGRAM_CHAT_ID environment variable"),
             (
                 TelegramUnavailableError,
                 "Telegram alerts are configured but not working (HTTP 401 Unauthorized); "
@@ -1112,7 +881,7 @@ class TestAllowlistedRefusalMessage:
     ) -> None:
         """The curated text prints for each allowlisted class, with or without a run id."""
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         if run_id is not None:
             self._fake_heartbeat(monkeypatch)
         self._raise_with(monkeypatch, cls(message))
@@ -1132,7 +901,7 @@ class TestAllowlistedRefusalMessage:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         token = "123456789:AAFakeBotTokenAbcdefghij"
         self._raise_with(
             monkeypatch,
@@ -1161,7 +930,7 @@ class TestAllowlistedRefusalMessage:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         self._raise_with(monkeypatch, RuntimeError("secret-xyz"))
 
         rc = await run_with_config(config_path, run_id=None)
@@ -1182,7 +951,7 @@ class TestAllowlistedRefusalMessage:
             pass
 
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         self._fake_heartbeat(monkeypatch)
         self._raise_with(monkeypatch, _PaperConfigError("derived refusal reason"))
 
@@ -1205,7 +974,7 @@ class TestAllowlistedRefusalMessage:
             pass
 
         config_path = tmp_path / "paper_config.json"
-        self._write_minimal_config(config_path)
+        _write_trader_config(config_path)
         self._raise_with(monkeypatch, NotAllowlistedConfigurationError("nope-xyz"))
 
         rc = await run_with_config(config_path, run_id=None)

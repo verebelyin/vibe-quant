@@ -9,9 +9,12 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_discovery_concurrency import _LAUNCH_BODY as _BASE_BODY
+from tests.unit.test_discovery_cli import _seed_chromosome
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
+from vibe_quant.discovery.genome import chromosome_to_serializable
 from vibe_quant.jobs.manager import BacktestJobManager
 
 
@@ -41,39 +44,6 @@ async def client(tmp_db: Path):
     await ws_mgr.stop()
     job_mgr.close()
     state_mgr.close()
-
-
-_BASE_BODY = {
-    "symbols": ["BTCUSDT"],
-    "timeframes": ["4h"],
-    "population": 12,
-    "generations": 10,
-    "mutation_rate": 0.15,
-    "crossover_rate": 0.7,
-    "elite_count": 2,
-    "tournament_size": 3,
-    "convergence_generations": 5,
-}
-
-
-def _seed_chromosome() -> dict[str, object]:
-    """A minimally valid serialized chromosome, via the real serializer."""
-    from vibe_quant.discovery.genome import chromosome_to_serializable
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    chrom = StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=3.0,
-        direction=Direction.LONG,
-    )
-    return chromosome_to_serializable(chrom)
 
 
 def _seed_discovery_run(state: StateManager) -> int:
@@ -171,7 +141,6 @@ async def test_warm_start_400_when_compiler_mismatch(
     ac, state, job_mgr = client
     from vibe_quant.dsl.compiler import compiler_version_hash
 
-    # Seed an existing discovery run with a stale compiler version
     seed_id = state.create_backtest_run(
         strategy_id=None,
         run_mode="discovery",
@@ -198,10 +167,7 @@ async def test_warm_start_400_when_compiler_mismatch(
 async def test_bootstrap_ci_flags_pass_through_to_params_and_command(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
-    """no_bootstrap_ci + bootstrap_min_sharpe land in run params AND CLI command.
-
-    regression: vibe-quant-l8ka
-    """
+    """no_bootstrap_ci + bootstrap_min_sharpe land in run params AND CLI command."""
     ac, state, job_mgr = client
 
     body = {
@@ -258,7 +224,11 @@ async def test_warm_start_passes_through_when_compiler_matches(
     seed_id = _seed_discovery_run(state)
     state.save_backtest_result(
         seed_id,
-        {"notes": json.dumps({"top_strategies": [{"chromosome": _seed_chromosome()}]})},
+        {
+            "notes": json.dumps(
+                {"top_strategies": [{"chromosome": chromosome_to_serializable(_seed_chromosome())}]}
+            )
+        },
     )
 
     body = {**_BASE_BODY, "seed_run_id": seed_id}
@@ -365,8 +335,6 @@ async def test_job_response_exposes_notes_seed(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
     """Completed run with notes seed → response.seed; run without notes → None."""
-    import json
-
     ac, state, job_mgr = client
     ids = []
     for pid in (12345, 12346):

@@ -7,12 +7,12 @@ holds a different archive, shifting a backtest's net return and Sharpe.
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.validation import funding
 from vibe_quant.validation.funding import FundingCalculator
 
@@ -26,19 +26,11 @@ _T0_MS = 1_704_067_200_000  # 2024-01-01 00:00 UTC
 def _root(base: Path, name: str, rate: float) -> Path:
     root = base / name
     (root / "data" / "archive").mkdir(parents=True)
-    conn = sqlite3.connect(str(root / _REL))
-    conn.execute(
-        """CREATE TABLE raw_funding_rates (
-            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, funding_time INTEGER NOT NULL,
-            funding_rate REAL NOT NULL, mark_price REAL, source TEXT,
-            UNIQUE(symbol, funding_time))"""
-    )
-    conn.execute(
-        "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-        ("BTCUSDT", _T0_MS + 3, rate),
-    )
-    conn.commit()
-    conn.close()
+    archive = RawDataArchive(root / _REL)
+    try:
+        archive.insert_funding_rates("BTCUSDT", [(_T0_MS + 3, rate)], "test")
+    finally:
+        archive.close()
     return root
 
 

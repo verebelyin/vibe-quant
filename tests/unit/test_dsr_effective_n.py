@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from scipy.linalg import hadamard
 
+from tests.unit.test_discovery_dsr_pooled import _chrom, _fit, _pipeline, _series
 from vibe_quant.discovery.gate_chain import TrialBudget
 from vibe_quant.discovery.neff import (
     N_RULE_EFFECTIVE,
@@ -56,13 +57,6 @@ def _w(*indices: int) -> list[np.ndarray]:
     return [np.tile(_H[i], _TILE) for i in indices]
 
 
-def _series(sr_ann: float, n: int = 1264, seed: int = 1) -> DailyReturns:
-    z = np.random.default_rng(seed).normal(size=n)
-    z = (z - z.mean()) / z.std(ddof=1)
-    x = z * 0.01 + sr_ann / math.sqrt(252.0) * 0.01
-    return DailyReturns(19_000, array("d", x.tobytes()))
-
-
 # ---------------------------------------------------------------------------
 # The estimator's core arithmetic
 # ---------------------------------------------------------------------------
@@ -75,7 +69,6 @@ def test_identical_series_count_once_scaled() -> None:
     assert eff.source == "ev_mc" and eff.fallback_reason is None
     # n_used stays the PRE-collapse retained count, so it scales raw/n_used.
     assert eff.n_used == 5
-    assert eff.n_distinct == 1
     # one distinct series -> n_m 1 analytically, scaled by raw/n_used = 40/5
     assert eff.neff_ev == pytest.approx(8.0)
     assert eff.run_n_eff == 8
@@ -91,7 +84,6 @@ def test_duplicate_rows_collapse_to_distinct_series() -> None:
     """
     eff = effective_trials(_w(1, 1, 1, 1, 2), 40)
     assert eff.source == "ev_mc" and eff.fallback_reason is None
-    assert eff.n_distinct == 2
     assert eff.n_used == 5
     # 2 independent series -> n_m 3, scaled by raw/n_used = 40/5 -> 24.0
     assert eff.neff_ev == pytest.approx(24.0)
@@ -150,7 +142,6 @@ def test_collapse_never_chains_across_rows() -> None:
     eff = effective_trials(rows, 40)
     assert eff.source == "ev_mc" and eff.fallback_reason is None
     assert eff.n_used == 30  # pre-collapse retained count is unchanged
-    assert eff.n_distinct == 13
 
 
 @pytest.mark.parametrize(
@@ -180,7 +171,6 @@ def test_symmetric_root_ignores_eigenvector_signs(
     a, b = _w(1)[0], _w(2)[0]
     rows = _rows(a, a, a, a, 0.1 * a + math.sqrt(0.99) * b)
     baseline = effective_trials(rows, 40)
-    assert baseline.n_distinct == 2
     assert baseline.neff_ev == pytest.approx(24.0)
     assert baseline.run_n_eff == 24
 
@@ -192,7 +182,6 @@ def test_symmetric_root_ignores_eigenvector_signs(
 
     monkeypatch.setattr(np.linalg, "eigh", sign_flipped)
     flipped = effective_trials(rows, 40)
-    assert flipped.n_distinct == baseline.n_distinct
     assert flipped.neff_ev == pytest.approx(24.0)
     assert flipped.run_n_eff == 24
 
@@ -415,51 +404,6 @@ def test_eval_windows_chained_series_use_ev_mc(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 # No DSR -> no estimator, but the run is still charged at raw (B1)
 # ---------------------------------------------------------------------------
-
-
-def _chrom(**kw: Any) -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    base: dict[str, Any] = {
-        "entry_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        "exit_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        "stop_loss_pct": 2.0, "take_profit_pct": 4.0, "direction": Direction.LONG,
-    }  # fmt: skip
-    base.update(kw)
-    return StrategyChromosome(**base)
-
-
-def _fit(**kw: Any) -> Any:
-    from vibe_quant.discovery.fitness import FitnessResult
-
-    base: dict[str, Any] = {
-        "sharpe_ratio": 0.1, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 200, "total_return": 0.3, "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0, "sl_tp_penalty": 0.0, "raw_score": 0.5,
-        "adjusted_score": 0.5, "passed_filters": True, "filter_results": {},
-    }  # fmt: skip
-    base.update(kw)
-    return FitnessResult(**base)
-
-
-def _pipeline(**cfg: Any) -> Any:
-    from vibe_quant.discovery.backtest_fn import NTBacktestFn
-    from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-
-    base: dict[str, Any] = {
-        "population_size": 6, "max_generations": 1, "elite_count": 1, "top_k": 5,
-        "min_trades": 50, "max_workers": None, "timeframe": "4h",
-        "start_date": "2022-06-01", "end_date": "2025-11-17",
-        "require_bootstrap_ci": False, "require_dsr": True,
-    }  # fmt: skip
-    base.update(cfg)
-    fn = NTBacktestFn(["BTCUSDT"], "4h", base["start_date"], base["end_date"])
-    return DiscoveryPipeline(DiscoveryConfig(**base), backtest_fn=fn)
 
 
 def test_no_dsr_no_estimator(monkeypatch: pytest.MonkeyPatch) -> None:

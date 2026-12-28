@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import random
+from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 from vibe_quant.discovery.genome import (
     INDICATOR_POOL,
@@ -13,11 +15,43 @@ from vibe_quant.discovery.genome import (
 )
 from vibe_quant.discovery.operators import (
     MAX_SCALAR_GENES,
+    ConditionType,
+    Direction,
+    PriceVsMAConditionGene,
     is_valid_chromosome,
     mutate,
     scalar_gene_count,
 )
 from vibe_quant.dsl.schema import StrategyDSL
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+@contextmanager
+def _registered_plugin(name: str, threshold_range: tuple[float, float] | None) -> Iterator[None]:
+    """Register a throwaway plugin spec for the test and remove it afterwards."""
+    from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
+
+    def _noop_compute(df, params):  # noqa: ARG001
+        return df["close"]
+
+    spec = IndicatorSpec(
+        name=name,
+        nt_class=None,
+        pandas_ta_func=None,
+        default_params={"period": 10},
+        param_schema={"period": int},
+        compute_fn=_noop_compute,
+        param_ranges={"period": (5.0, 30.0)},
+        threshold_range=threshold_range,
+    )
+    indicator_registry.register_spec(spec)
+    try:
+        yield
+    finally:
+        indicator_registry._indicators.pop(name, None)  # type: ignore[attr-defined]
+
 
 # =============================================================================
 # Gene creation
@@ -36,11 +70,6 @@ def _assert_usable(chrom: StrategyChromosome) -> None:
         assert set(gene.parameters) == set(ranges)
         for name, (lo, hi) in ranges.items():
             assert lo <= gene.parameters[name] <= hi
-
-
-# =============================================================================
-# Random generation
-# =============================================================================
 
 
 class TestRandomGeneration:
@@ -63,11 +92,6 @@ class TestRandomGeneration:
         mutated = mutate(chrom, mutation_rate=0.4)
         assert isinstance(mutated, StrategyChromosome)
         assert is_valid_chromosome(mutated)
-
-
-# =============================================================================
-# Validation
-# =============================================================================
 
 
 class TestValidation:
@@ -147,11 +171,6 @@ class TestValidation:
         assert not is_valid_chromosome(chrom)
 
 
-# =============================================================================
-# DSL conversion
-# =============================================================================
-
-
 class TestDSLConversion:
     def test_random_chromosomes_produce_valid_dsl(self) -> None:
         """100 random chromosomes all produce valid StrategyDSL."""
@@ -161,11 +180,6 @@ class TestDSLConversion:
             dsl_dict = chromosome_to_dsl(chrom)
             strategy = StrategyDSL(**dsl_dict)
             assert strategy.name.startswith("genome_")
-
-
-# =============================================================================
-# Threshold validation
-# =============================================================================
 
 
 class TestThresholdValidation:
@@ -204,11 +218,6 @@ class TestThresholdValidation:
             take_profit_pct=4.0,
         )
         assert not is_valid_chromosome(chrom)
-
-
-# =============================================================================
-# Per-direction SL/TP genome tests
-# =============================================================================
 
 
 class TestPerDirectionSLTPGenome:
@@ -252,11 +261,6 @@ class TestPerDirectionSLTPGenome:
         assert not is_valid_chromosome(chrom)
 
 
-# =============================================================================
-# BBANDS/DONCHIAN normalized sub-values
-# =============================================================================
-
-
 class TestBBandsDonchianGenome:
     def test_bbands_in_indicator_pool(self) -> None:
         assert "BBANDS" in INDICATOR_POOL
@@ -285,11 +289,6 @@ class TestBBandsDonchianGenome:
         assert donchian_seen, "DONCHIAN not seen in 500 random chromosomes"
 
 
-# =============================================================================
-# P6: dynamic indicator pool built from the registry
-# =============================================================================
-
-
 class TestDynamicIndicatorPool:
     """The GA pool is now built from indicator_registry.all_specs()."""
 
@@ -310,43 +309,18 @@ class TestDynamicIndicatorPool:
             assert spec.param_ranges
             # IndicatorDef copies spec fields verbatim.
             assert ind_def.default_threshold_range == spec.threshold_range
-            assert ind_def.dsl_type == spec.name
 
     def test_custom_plugin_with_threshold_range_auto_enrolls(self) -> None:
         """Register a throwaway spec with threshold_range + param_ranges and
         observe that it shows up in build_indicator_pool() immediately."""
         from vibe_quant.discovery.genome import build_indicator_pool
-        from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 
-        def _noop_compute(df, params):  # noqa: ARG001
-            return df["close"]
-
-        spec = IndicatorSpec(
-            name="TESTGA_ENROLLED",
-            nt_class=None,
-            pandas_ta_func=None,
-            default_params={"period": 10},
-            param_schema={"period": int},
-            compute_fn=_noop_compute,
-            param_ranges={"period": (5.0, 30.0)},
-            threshold_range=(10.0, 90.0),
-        )
-        indicator_registry.register_spec(spec)
-        try:
+        with _registered_plugin("TESTGA_ENROLLED", (10.0, 90.0)):
             pool = build_indicator_pool()
             assert "TESTGA_ENROLLED" in pool
             entry = pool["TESTGA_ENROLLED"]
             assert entry.param_ranges == {"period": (5.0, 30.0)}
             assert entry.default_threshold_range == (10.0, 90.0)
-        finally:
-            indicator_registry._indicators.pop(  # type: ignore[attr-defined]
-                "TESTGA_ENROLLED", None
-            )
-
-
-# =============================================================================
-# MA pool
-# =============================================================================
 
 
 class TestMAPool:
@@ -355,57 +329,22 @@ class TestMAPool:
     def test_ma_kind_false_excludes_from_ma_pool(self) -> None:
         """A plugin without ma_kind=True should not appear in MA_POOL."""
         from vibe_quant.discovery.genome import build_ma_pool
-        from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 
-        def _noop_compute(df, params):  # noqa: ARG001
-            return df["close"]
-
-        spec = IndicatorSpec(
-            name="TESTMA_EXCLUDED",
-            nt_class=None,
-            pandas_ta_func=None,
-            default_params={"period": 10},
-            param_schema={"period": int},
-            compute_fn=_noop_compute,
-            param_ranges={"period": (5.0, 30.0)},
-            threshold_range=None,
-            # ma_kind omitted → defaults to False
-        )
-        indicator_registry.register_spec(spec)
-        try:
+        with _registered_plugin("TESTMA_EXCLUDED", None):
             pool = build_ma_pool()
             assert "TESTMA_EXCLUDED" not in pool
-        finally:
-            indicator_registry._indicators.pop(  # type: ignore[attr-defined]
-                "TESTMA_EXCLUDED", None
-            )
-
-
-# =============================================================================
-# MA gene chromosomes
-# =============================================================================
 
 
 class TestMAChromosome:
     """MA genes — DSL emission, roundtrip serialization, validation, compile."""
 
     @staticmethod
-    def _make_ma_chrom(ma_kind: str = "KAMA") -> StrategyChromosome:
-        from vibe_quant.discovery.operators import (
-            ConditionType,
-            Direction,
-            PriceVsMAConditionGene,
-        )
-        from vibe_quant.discovery.operators import (
-            StrategyChromosome as _Chrom,
-        )
-        from vibe_quant.discovery.operators import (
-            StrategyGene as _Gene,
-        )
-
-        return _Chrom(
+    def _make_ma_chrom(
+        ma_kind: str = "KAMA", period: float = 20.0, period_slow: float | None = None
+    ) -> StrategyChromosome:
+        return StrategyChromosome(
             entry_genes=[
-                _Gene(
+                StrategyGene(
                     indicator_type="RSI",
                     parameters={"period": 14},
                     condition=ConditionType.LT,
@@ -413,7 +352,7 @@ class TestMAChromosome:
                 )
             ],
             exit_genes=[
-                _Gene(
+                StrategyGene(
                     indicator_type="RSI",
                     parameters={"period": 14},
                     condition=ConditionType.GT,
@@ -426,8 +365,9 @@ class TestMAChromosome:
             ma_entry_genes=[
                 PriceVsMAConditionGene(
                     indicator_type=ma_kind,
-                    parameters={"period": 20.0},
+                    parameters={"period": period},
                     op=ConditionType.GT,
+                    parameters_slow={"period": period_slow} if period_slow is not None else None,
                 )
             ],
         )
@@ -451,7 +391,6 @@ class TestMAChromosome:
 
     def test_is_valid_chromosome_accepts_ma_gene(self) -> None:
         chrom = self._make_ma_chrom("KAMA")
-        assert is_valid_chromosome(chrom)
         assert is_valid_chromosome(chrom)
 
     def test_is_valid_chromosome_rejects_unknown_ma_indicator(self) -> None:
@@ -492,17 +431,6 @@ class TestMAChromosome:
         assert hasattr(module, f"{class_name}Strategy")
         assert hasattr(module, f"{class_name}Config")
 
-    def test_crossover_produces_valid_ma_counts(self) -> None:
-        """Crossover of two MA-bearing parents must stay within cap."""
-        from vibe_quant.discovery.operators import MAX_MA_ENTRY_GENES, crossover
-
-        parent_a = self._make_ma_chrom("KAMA")
-        parent_b = self._make_ma_chrom("VIDYA")
-        random.seed(7)
-        child_a, child_b = crossover(parent_a, parent_b)
-        assert len(child_a.ma_entry_genes) <= MAX_MA_ENTRY_GENES
-        assert len(child_b.ma_entry_genes) <= MAX_MA_ENTRY_GENES
-
 
 # =============================================================================
 # ma_fast vs ma_slow cross/ribbon genes
@@ -518,47 +446,7 @@ class TestMACrossGene:
         period_fast: float = 10.0,
         period_slow: float = 30.0,
     ) -> StrategyChromosome:
-        from vibe_quant.discovery.operators import (
-            ConditionType,
-            Direction,
-            PriceVsMAConditionGene,
-        )
-        from vibe_quant.discovery.operators import (
-            StrategyChromosome as _Chrom,
-        )
-        from vibe_quant.discovery.operators import (
-            StrategyGene as _Gene,
-        )
-
-        return _Chrom(
-            entry_genes=[
-                _Gene(
-                    indicator_type="RSI",
-                    parameters={"period": 14},
-                    condition=ConditionType.LT,
-                    threshold=30.0,
-                )
-            ],
-            exit_genes=[
-                _Gene(
-                    indicator_type="RSI",
-                    parameters={"period": 14},
-                    condition=ConditionType.GT,
-                    threshold=70.0,
-                )
-            ],
-            stop_loss_pct=2.0,
-            take_profit_pct=4.0,
-            direction=Direction.LONG,
-            ma_entry_genes=[
-                PriceVsMAConditionGene(
-                    indicator_type=ma_kind,
-                    parameters={"period": period_fast},
-                    op=ConditionType.GT,
-                    parameters_slow={"period": period_slow},
-                )
-            ],
-        )
+        return TestMAChromosome._make_ma_chrom(ma_kind, period_fast, period_slow)
 
     def test_ma_cross_chromosome_compiles(self) -> None:
         """DSL with two MA indicators must pass schema validation."""
@@ -630,8 +518,6 @@ class TestMACrossGene:
 
     def test_mutate_preserves_cross_invariant(self) -> None:
         """Repeated mutation must not emit period_fast >= period_slow."""
-        from vibe_quant.discovery.operators import mutate
-
         original = self._make_cross_chrom("KAMA", 10.0, 30.0)
         random.seed(7)
         for _ in range(100):

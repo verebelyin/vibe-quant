@@ -99,13 +99,17 @@ class _RaisingNotional:
 
 
 def _runner() -> NTScreeningRunner:
-    return NTScreeningRunner(
+    runner = NTScreeningRunner(
         dsl_dict={},
         symbols=["BTCUSDT"],
         start_date="",
         end_date="",
         funding_archive_path=NO_ARCHIVE,
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
+    return runner
 
 
 def test_screening_moments_cases() -> None:
@@ -479,20 +483,18 @@ def _costs(
     exit_ns: int = DAY,
     accrual: Any = None,
     pos: Any = None,
-    mark: Any = None,
-    pos_fees: float = 0.0,
     slippage_cost: float = 0.0,
     entry_slippage: float = 0.0,
     exit_slippage: float = 0.0,
 ) -> PositionCosts:
     return PositionCosts(
         pos=_closed("P1") if pos is None else pos,
-        mark=mark,
+        mark=None,
         realized_pnl=realized_pnl,
         exit_price=0.0,
         exit_ns=exit_ns,
-        exit_reason="signal" if mark is None else "end_of_data",
-        pos_fees=pos_fees,
+        exit_reason="signal",
+        pos_fees=0.0,
         slippage_cost=slippage_cost,
         accrual=accrual,
         turnover=0.0,
@@ -742,9 +744,7 @@ def test_validation_liquidated_run_keeps_the_fill_at_the_hit_instant() -> None:
 
 def _witness_hit() -> SimpleNamespace:
     """realized_pnl -7.7 and clearance 0.3: loss = 0.3 - (-7.7) = 8.0 (the scanner's identity)."""
-    hit = SimpleNamespace(ts=5, realized_pnl=-7.7, clearance_fee=0.3, loss=8.0)
-    assert hit.loss == hit.clearance_fee - hit.realized_pnl
-    return hit
+    return SimpleNamespace(ts=5, realized_pnl=-7.7, clearance_fee=0.3, loss=8.0)
 
 
 def test_liquidated_close_one_formula_both_tiers() -> None:

@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from vibe_quant.portfolio.spec import (
-    TREND_LOOKBACKS_DAYS,
     CarrySpec,
     decision_times,
     family_num_trials,
@@ -74,10 +73,18 @@ def _funding(**over: Any) -> CarrySpec:
         ({"vol_target": True}, "vol_target"),
         ({"vol_target": 10**400}, "vol_target"),
         ({"vol_target": "0.4"}, "vol_target"),
+        # R7: trend refuses cross liquidation and the volume filter; spread range
+        ({"liquidation_mode": "cross"}, "liquidation_mode"),
+        ({"min_quote_volume": 1_000_000.0}, "min_quote_volume"),
+        ({"spread": float("nan")}, "spread"),
+        ({"spread": -1e-9}, "spread"),
+        ({"spread": 0.0101}, "spread"),
+        ({"spread": "1"}, "spread"),
+        ({"spread": True}, "spread"),
     ],
 )
 def test_trend_requires_its_fields(over: dict[str, Any], field: str) -> None:
-    """R6: a trend spec without (or with a bad) required field names that field."""
+    """R6/R7: a trend spec without (or with a bad) required field names that field."""
     with pytest.raises(ValueError, match=field):
         _trend(**over)
 
@@ -125,24 +132,6 @@ def test_unknown_enum_values(over: dict[str, Any], field: str) -> None:
 
 
 # --- R7: trend refuses cross liquidation and the volume filter; spread range ---
-
-
-@pytest.mark.parametrize(
-    ("over", "field"),
-    [
-        ({"liquidation_mode": "cross"}, "liquidation_mode"),
-        ({"min_quote_volume": 1_000_000.0}, "min_quote_volume"),
-        ({"spread": float("nan")}, "spread"),
-        ({"spread": -1e-9}, "spread"),
-        ({"spread": 0.0101}, "spread"),
-        ({"spread": "1"}, "spread"),
-        ({"spread": True}, "spread"),
-    ],
-)
-def test_trend_refuses_bad_combinations(over: dict[str, Any], field: str) -> None:
-    """R7: ValueError at construction (before any load) naming the field."""
-    with pytest.raises(ValueError, match=field):
-        _trend(**over)
 
 
 def test_spread_edges_and_storage() -> None:
@@ -277,7 +266,6 @@ def test_trend_to_json_carries_every_economic_input() -> None:
         "trend_lookbacks_days": [10, 20, 40, 80, 160],
         "spread": 0.0001,
     }
-    assert TREND_LOOKBACKS_DAYS == (10, 20, 40, 80, 160)
 
 
 def test_legacy_serialization_kept() -> None:

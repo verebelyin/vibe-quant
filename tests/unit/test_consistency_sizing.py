@@ -14,21 +14,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.validation.consistency import find_screening_reference
+from vibe_quant.validation.consistency import lookup_screening_reference
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from vibe_quant.db.state_manager import StateManager
 
 WINDOW = ("2024-01-01", "2025-01-01")
 SYMBOLS = ["BTCUSDT"]
-
-
-@pytest.fixture
-def state(tmp_path: Path) -> StateManager:
-    s = StateManager(db_path=tmp_path / "t.db")
-    yield s
-    s.close()
 
 
 def _screening(
@@ -60,14 +52,14 @@ def _screening(
 
 
 def _scoped(state: StateManager, sid: int, **kwargs: object) -> object:
-    return find_screening_reference(
+    return lookup_screening_reference(
         state,
         sid,
         "s1",
         val_window=WINDOW,
         val_symbols=SYMBOLS,
         **kwargs,  # type: ignore[arg-type]
-    )
+    )[0]
 
 
 def test_sizing_keys_do_not_block_exact_row_match(state: StateManager) -> None:
@@ -114,44 +106,23 @@ def test_reference_run_must_share_sizing(state: StateManager) -> None:
 def test_discovery_fallback_must_share_sizing(state: StateManager) -> None:
     """S29: the discovery champion is only a reference at the same recorded sizing."""
     sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
-    disc_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=SYMBOLS,
-        timeframe="4h",
-        start_date=WINDOW[0],
-        end_date=WINDOW[1],
-        parameters={},
-    )
-    state.update_backtest_run_status(disc_id, "completed")
-    state.save_backtest_result(
-        disc_id,
-        {
-            "sharpe_ratio": 1.8,
-            "notes": json.dumps(
-                {
-                    "sizing": {"max_position_pct": 1.0},
-                    "top_strategies": [
-                        {"dsl": {"name": "genome_abc123"}, "sharpe": 1.8, "trades": 64}
-                    ],
-                }
-            ),
-        },
-    )
+    disc_id = _discovery_with_notes(state, _champion_notes(sizing={"max_position_pct": 1.0}))
 
-    covered = find_screening_reference(
+    covered = lookup_screening_reference(
         state, sid, "genome_abc123", val_sizing={"max_position_pct": 1.0}
-    )
+    )[0]
     assert covered is not None
     assert covered.source == f"discovery_run:{disc_id}"
 
-    assert find_screening_reference(state, sid, "genome_abc123", val_sizing={}) is None
+    assert lookup_screening_reference(state, sid, "genome_abc123", val_sizing={})[0] is None
     assert (
-        find_screening_reference(state, sid, "genome_abc123", val_sizing={"risk_per_trade": 0.01})
+        lookup_screening_reference(
+            state, sid, "genome_abc123", val_sizing={"risk_per_trade": 0.01}
+        )[0]
         is None
     )
     # val_sizing=None = no filter: legacy callers are unchanged.
-    unfiltered = find_screening_reference(state, sid, "genome_abc123")
+    unfiltered = lookup_screening_reference(state, sid, "genome_abc123")[0]
     assert unfiltered is not None
     assert unfiltered.source == f"discovery_run:{disc_id}"
 
@@ -227,7 +198,7 @@ def test_absent_notes_sizing_reads_as_defaults(state: StateManager) -> None:
     """S29d: a discovery run with no ``notes.sizing`` key was launched at the defaults."""
     sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
     disc_id = _discovery_with_notes(state, _champion_notes())
-    ref = find_screening_reference(state, sid, "genome_abc123", val_sizing={})
+    ref = lookup_screening_reference(state, sid, "genome_abc123", val_sizing={})[0]
     assert ref is not None
     assert ref.source == f"discovery_run:{disc_id}"
 
@@ -239,14 +210,14 @@ def test_non_dict_notes_sizing_is_skipped(state: StateManager, recorded: object)
     """S29d (SF1): a PRESENT non-dict ``notes.sizing`` is unreadable — skip, never defaults."""
     sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
     _discovery_with_notes(state, _champion_notes(sizing=recorded))
-    assert find_screening_reference(state, sid, "genome_abc123", val_sizing={}) is None
+    assert lookup_screening_reference(state, sid, "genome_abc123", val_sizing={})[0] is None
 
 
 def test_invalid_dict_notes_sizing_is_skipped(state: StateManager) -> None:
     """S29d/S23b: a dict ``notes.sizing`` holding an invalid value is unreadable too."""
     sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
     _discovery_with_notes(state, _champion_notes(sizing={"max_position_pct": -1}))
-    assert find_screening_reference(state, sid, "genome_abc123", val_sizing={}) is None
+    assert lookup_screening_reference(state, sid, "genome_abc123", val_sizing={})[0] is None
 
 
 def test_max_margin_filtered(state: StateManager) -> None:

@@ -15,7 +15,7 @@ regression: vibe-quant-qa42q
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -53,7 +53,6 @@ class Row:
     halt: str | None = None
     hwm: str = "10600"
     raw: str | None = None
-    extra: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -277,7 +276,6 @@ def test_gate_and_restore_agree_on_risk_carry(
     seeded: dict[str, Any],  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The gate says "consent needed" exactly when nothing carries."""
     case = CASES[name]
     _seed(seeded["db"], case.rows)
 
@@ -321,7 +319,6 @@ def test_testnet_start_ignores_live_rows(
     seeded: dict[str, Any],  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A testnet start never mixes the live env's rows into its risk."""
     _seed(seeded["db"], [Row(TRADER, T_OLD, hwm="10000"), _manual(K_OLD)])
 
     with caplog.at_level(logging.WARNING):

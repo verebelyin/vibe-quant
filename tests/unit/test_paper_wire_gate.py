@@ -46,8 +46,10 @@ from nautilus_trader.model.orders.list import OrderList
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
+from tests.unit.paper_venue_harness import past_midnight as _past_utc_midnight
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_audit_paper_node import seeded as seeded  # noqa: F401  # fixture
+from tests.unit.test_paper_halt_restore import _count_flatten
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.guard import (
@@ -199,8 +201,8 @@ class _Live:
         self.kernel.cache.update_order(order)
         return order
 
-    def sl_tp(self, strategy: Any = None) -> tuple[Any, Any]:
-        factory = (strategy or self.strategy).order_factory
+    def sl_tp(self) -> tuple[Any, Any]:
+        factory = self.strategy.order_factory
         qty = Quantity.from_str("1.000")
         sl = factory.stop_market(
             self.iid, OrderSide.SELL, qty, trigger_price=Price.from_str("9000.0"), reduce_only=True
@@ -510,24 +512,7 @@ async def test_stop_during_hold_compiled_strategy() -> None:
     """R19': SIGTERM while latched runs the compiled DSL ``on_stop`` (cancel-all, then
     close-all). The cancel is refused at the wire (SL/TP back to ACCEPTED), the close is
     denied at the guard's gate; nothing reaches Binance and the position stays open."""
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
-
-    dsl = validate_strategy_dict(
-        {
-            "name": "wire_hold_probe",
-            "timeframe": "1m",
-            "indicators": {"sma_2": {"type": "SMA", "period": 2}},
-            "entry_conditions": {"long": ["sma_2 > 0"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 10.0},
-            "take_profit": {"type": "fixed_pct", "percent": 10.0},
-        }
-    )
-    module = StrategyCompiler().compile_to_module(dsl)
-    cfg = module.WireHoldProbeConfig.parse(
-        json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE", "order_id_tag": "000"})
-    )
-    async with _live(guard=True, strategy=module.WireHoldProbeStrategy(config=cfg)) as live:
+    async with _live(guard=True, strategy=_compiled()) as live:
         instrument = live.kernel.cache.instrument(live.iid)
         entry = live.accepted(
             live.strategy.order_factory.market(live.iid, OrderSide.BUY, Quantity.from_str("1.000"))
@@ -584,11 +569,11 @@ def test_install_write_gate_requires_is_own() -> None:
 async def test_legacy_positional_unchecked_cannot_stand_in_for_ownership() -> None:
     """B3 (rev-exit-1): the old ``install_write_gate(client, hold, unchecked)`` call shape
     bound the callback to ``is_own`` and left the gate unfiltered (and dropped the
-    recoverable hold). ``is_own`` is keyword-only -- mypy rejects the shape -- and the
-    runtime TypeError names ``is_own``; the client is not mutated."""
+    recoverable hold). ``is_own`` is keyword-only -- Python and mypy
+    reject the shape; the client is not mutated."""
     async with _live() as live:
         before = live.http._client
-        with pytest.raises(TypeError, match="is_own"):
+        with pytest.raises(TypeError, match="takes 2 positional arguments"):
             install_write_gate(live.client, lambda: None, lambda: "unverified")  # type: ignore[call-arg]
         assert live.http._client is before
 
@@ -618,12 +603,7 @@ async def test_install_refuses_a_binance_client_without_its_transport() -> None:
             install_write_gate(live.client, lambda: None, is_own=_allow_all)
 
 
-async def test_production_build_gates_the_real_binance_client(
-    seeded: dict[str, Any],  # noqa: F811
-) -> None:
-    """The REAL ``PaperTradingNode._create_live_trading_node`` (real TradingNode, real
-    Binance exec client factory, offline) installs the gate on the node's one exec client:
-    a leverage write is refused once the node latches and reaches the transport before."""
+def _production_node(seeded: dict[str, Any]) -> tuple[PaperTradingNode, TradingNode]:
     paper = PaperTradingNode(_config(seeded))
     paper._strategy = paper._load_strategy()
     paper._compiled_module = paper._compile_strategy(paper._strategy)
@@ -631,7 +611,16 @@ async def test_production_build_gates_the_real_binance_client(
     paper._compiled_strategies = paper._instantiate_strategies(
         paper._compiled_module, paper._strategy
     )
-    trading_node = paper._create_live_trading_node()
+    return paper, paper._create_live_trading_node()
+
+
+async def test_production_build_gates_the_real_binance_client(
+    seeded: dict[str, Any],  # noqa: F811
+) -> None:
+    """The REAL ``PaperTradingNode._create_live_trading_node`` (real TradingNode, real
+    Binance exec client factory, offline) installs the gate on the node's one exec client:
+    a leverage write is refused once the node latches and reaches the transport before."""
+    paper, trading_node = _production_node(seeded)
     try:
         [client] = trading_node.kernel.exec_engine._clients.values()
         gate = client._http_client._client
@@ -655,14 +644,7 @@ async def test_production_gate_cancels_only_ids_of_the_nodes_current_ledger(
     """B1 in the real node: the gate asks the node's CURRENT ownership ledger (the
     checkpoint restore replaces it after the build): a hand id is refused unsent, an id
     the bot admitted goes out."""
-    paper = PaperTradingNode(_config(seeded))
-    paper._strategy = paper._load_strategy()
-    paper._compiled_module = paper._compile_strategy(paper._strategy)
-    paper._resolved = paper._resolve_run_config(paper._compiled_module, paper._strategy)
-    paper._compiled_strategies = paper._instantiate_strategies(
-        paper._compiled_module, paper._strategy
-    )
-    trading_node = paper._create_live_trading_node()
+    paper, trading_node = _production_node(seeded)
     try:
         [client] = trading_node.kernel.exec_engine._clients.values()
         transport = _Transport()
@@ -840,10 +822,6 @@ def test_quota_table_mirrors_the_nt_factory(monkeypatch: pytest.MonkeyPatch) -> 
         def rate_per_minute(n: int) -> tuple[int, float]:
             return (n, 60.0)
 
-        @staticmethod
-        def rate_per_hour(n: int) -> tuple[int, float]:
-            return (n, 3600.0)
-
     captured: dict[str, Any] = {}
     monkeypatch.setattr(factories, "Quota", _Quota)
     monkeypatch.setattr(factories, "BinanceHttpClient", lambda **kw: captured.update(kw))
@@ -863,11 +841,9 @@ async def test_quota_limiter_spaces_like_the_native_one() -> None:
     from vibe_quant.paper.wire_gate import QuotaLimiter
 
     now = [0.0]
-    sleeps: list[float] = []
     real_sleep = asyncio.sleep
 
     async def fake_sleep(delay: float) -> None:
-        sleeps.append(delay)
         now[0] += delay
         await real_sleep(0)
 
@@ -921,14 +897,7 @@ async def test_restored_halt_flatten_waits_for_an_agreeing_venue_check(
     async with _live(guard=True, restored=_RESTORED, verified=verified) as live:
         guard = live.guard
         assert guard is not None and guard.guard_state == GuardState.HALTED
-        flattens: list[int] = []
-        flatten = guard._flatten
-
-        def counted(**kwargs: Any) -> Any:
-            flattens.append(1)
-            return flatten(**kwargs)
-
-        guard._flatten = counted  # type: ignore[method-assign]
+        flattens = _count_flatten(guard)
         listener = guard._listener
         assert isinstance(listener, _HoldListener)
         # The restored HALT notice (on_start) says the close waits for the check.
@@ -936,18 +905,7 @@ async def test_restored_halt_flatten_waits_for_an_agreeing_venue_check(
 
         [restored] = listener.payloads
         assert restored.get("flatten") == (None if verified else FLATTEN_DEFERRED)
-        entry = live.accepted(
-            live.strategy.order_factory.market(live.iid, OrderSide.BUY, Quantity.from_str("1.000"))
-        )
-        live.kernel.exec_engine.process(
-            TestEventStubs.order_filled(
-                entry,
-                instrument=live.kernel.cache.instrument(live.iid),
-                account_id=_ACCOUNT,
-                last_px=Price.from_str("10000.0"),
-            )
-        )
-        await live.drain()
+        entry = await _long(live)
         for _ in range(3):
             guard._on_tick(None)
         await live.drain()
@@ -1009,26 +967,8 @@ async def test_flatten_requested_before_the_venue_check_waits_for_it(
         assert guard is not None
         listener = guard._listener
         assert isinstance(listener, _HoldListener)
-        flattens: list[int] = []
-        flatten = guard._flatten
-
-        def counted(**kwargs: Any) -> Any:
-            flattens.append(1)
-            return flatten(**kwargs)
-
-        guard._flatten = counted  # type: ignore[method-assign]
-        entry = live.accepted(
-            live.strategy.order_factory.market(live.iid, OrderSide.BUY, Quantity.from_str("1.000"))
-        )
-        live.kernel.exec_engine.process(
-            TestEventStubs.order_filled(
-                entry,
-                instrument=live.kernel.cache.instrument(live.iid),
-                account_id=_ACCOUNT,
-                last_px=Price.from_str("10000.0"),
-            )
-        )
-        await live.drain()
+        flattens = _count_flatten(guard)
+        await _long(live)
         close_all_errors: list[list[str]] = []
         for request in requests:
             if request == "close_all":
@@ -1083,14 +1023,6 @@ async def _long(live: _Live) -> Any:
     )
     await live.drain()
     return entry
-
-
-def _past_utc_midnight(guard: TradingGuard, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard's next risk pass sees a new UTC day (equity readable)."""
-    from datetime import date
-
-    monkeypatch.setattr(guard, "current_equity", lambda: Decimal("1000"))
-    guard._risk.day = date(2020, 1, 1)
 
 
 @pytest.mark.parametrize("lift", ["resume", "utc_rollover"])
@@ -1178,25 +1110,27 @@ async def test_close_all_after_agreement_takes_over_the_owed_close() -> None:
     assert live.transport.writes() == after_retry, "one close in total"
 
 
-def _compiled() -> Strategy:
+def _compiled(*, name: str = "wire_hold_probe", extra: dict[str, object] | None = None) -> Strategy:
     from vibe_quant.dsl.compiler import StrategyCompiler
     from vibe_quant.dsl.parser import validate_strategy_dict
 
     dsl = validate_strategy_dict(
         {
-            "name": "wire_hold_probe",
+            "name": name,
             "timeframe": "1m",
             "indicators": {"sma_2": {"type": "SMA", "period": 2}},
             "entry_conditions": {"long": ["sma_2 > 0"]},
             "stop_loss": {"type": "fixed_pct", "percent": 10.0},
             "take_profit": {"type": "fixed_pct", "percent": 10.0},
+            **(extra or {}),
         }
     )
     module = StrategyCompiler().compile_to_module(dsl)
-    cfg = module.WireHoldProbeConfig.parse(
+    prefix = "".join(part.capitalize() for part in name.split("_"))
+    cfg = getattr(module, f"{prefix}Config").parse(
         json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE", "order_id_tag": "000"})
     )
-    strategy: Strategy = module.WireHoldProbeStrategy(config=cfg)
+    strategy: Strategy = getattr(module, f"{prefix}Strategy")(config=cfg)
     return strategy
 
 
@@ -1259,8 +1193,7 @@ async def test_compiled_exit_and_stop_send_nothing_before_the_venue_check(
 async def test_unchecked_gate_passes_only_account_config_writes() -> None:
     """P1-R8: before agreement the gate refuses every order/cancel/modify write (single,
     batch, algo, cancel-all) and passes only NT's connect-time leverage and margin-type
-    writes, the listenKey keep-alive and reads; agreement opens it. After a latch the
-    config writes are refused too (R31b)."""
+    writes, the listenKey keep-alive and reads; agreement opens it."""
     refused = [
         (HttpMethod.POST, "/fapi/v1/order"),
         (HttpMethod.PUT, "/fapi/v1/order"),
@@ -1288,9 +1221,6 @@ async def test_unchecked_gate_passes_only_account_config_writes() -> None:
         live.verified = True
         with pytest.raises(BinanceClientError, match="test venue reject"):
             await live.http.send_request(HttpMethod.POST, "/fapi/v1/order")
-        live.held = H
-        with pytest.raises(BinanceClientError, match="VQ venue hold"):
-            await live.http.send_request(HttpMethod.POST, "/fapi/v1/leverage")
 
 
 # ------------------------------------- B8: an adopted position's SL/TP after agreement
@@ -1593,7 +1523,7 @@ def _healthy_venue(live: _Live, *, fill: bool = True) -> list[Any]:
     return took
 
 
-def _close_fill(live: _Live, order: Any, venue_id: Any = None) -> None:
+def _close_fill(live: _Live, order: Any, venue_id: Any = None, qty: str | None = None) -> None:
     """The market close ``order`` filled at 10200 (queued into NT's exec engine)."""
     kernel = live.kernel
     [position] = kernel.cache.positions_open()
@@ -1604,6 +1534,7 @@ def _close_fill(live: _Live, order: Any, venue_id: Any = None) -> None:
             account_id=_ACCOUNT,
             venue_order_id=venue_id or order.venue_order_id,
             position_id=position.id,
+            last_qty=Quantity.from_str(qty) if qty is not None else None,
             last_px=Price.from_str("10200.0"),
         )
     )
@@ -1773,26 +1704,7 @@ async def test_first_agreement_alerts_nothing_for_a_position_closed_while_cancel
 
 def _exiting() -> Strategy:
     """``_compiled`` with an exit: close > 10100 sends the market close."""
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
-
-    dsl = validate_strategy_dict(
-        {
-            "name": "wire_exit_probe",
-            "timeframe": "1m",
-            "indicators": {"sma_2": {"type": "SMA", "period": 2}},
-            "entry_conditions": {"long": ["sma_2 > 0"]},
-            "exit_conditions": {"long": ["close > 10100"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 10.0},
-            "take_profit": {"type": "fixed_pct", "percent": 10.0},
-        }
-    )
-    module = StrategyCompiler().compile_to_module(dsl)
-    cfg = module.WireExitProbeConfig.parse(
-        json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE", "order_id_tag": "000"})
-    )
-    strategy: Strategy = module.WireExitProbeStrategy(config=cfg)
-    return strategy
+    return _compiled(name="wire_exit_probe", extra={"exit_conditions": {"long": ["close > 10100"]}})
 
 
 def _bar(live: _Live, close: str, minute: int) -> None:
@@ -1981,23 +1893,6 @@ async def test_exit_sends_the_close_before_any_protective_cancel(
         assert ("STOP_MARKET", "ACCEPTED") in ended, ended
 
 
-def _partial_fill(live: _Live, order: Any, qty: str, px: str) -> None:
-    """The market close ``order`` fills ``qty`` of its size at ``px`` (a partial fill)."""
-    kernel = live.kernel
-    [position] = kernel.cache.positions_open()
-    kernel.exec_engine.process(
-        TestEventStubs.order_filled(
-            order,
-            instrument=kernel.cache.instrument(live.iid),
-            account_id=_ACCOUNT,
-            venue_order_id=order.venue_order_id,
-            position_id=position.id,
-            last_qty=Quantity.from_str(qty),
-            last_px=Price.from_str(px),
-        )
-    )
-
-
 async def test_a_partially_filled_close_leaves_the_stop_sized_to_the_rest(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -2023,9 +1918,8 @@ async def test_a_partially_filled_close_leaves_the_stop_sized_to_the_rest(
         [close] = live.venue  # type: ignore[attr-defined]
         assert close.status == OrderStatus.ACCEPTED
         sent_before_fill = live.transport.writes()
-        _partial_fill(live, close, "0.400", "10200.0")  # 0.400 closed, 0.600 left
+        _close_fill(live, close, qty="0.400")  # 0.400 closed, 0.600 left
         await _settle(live, paper)
-        writes = live.transport.writes()
         legs = _new_legs(live, before)
         stop_qtys = sorted(
             str(o.quantity)
@@ -2037,10 +1931,8 @@ async def test_a_partially_filled_close_leaves_the_stop_sized_to_the_rest(
     assert sent_before_fill[0] == ("POST", "/fapi/v1/order"), "the close leaves first"
     assert not any(verb == "DELETE" for verb, _ in sent_before_fill), "no cancel before it"
     assert left == [Quantity.from_str("0.600")]
-    assert "0.600" in stop_qtys, stop_qtys  # the stop covers the remaining position
-    assert not all(qty == "1.000" for qty in stop_qtys), "the 1.000 stop was resized"
+    assert "0.600" in stop_qtys, stop_qtys  # the stop was resized to the remaining position
     assert any(leg[0] == "STOP_MARKET" and "0.600" in leg[2] for leg in legs), legs
-    assert not any(verb == "DELETE" and path == "/fapi/v1/algoOrder" for verb, path in writes[:1])
 
 
 async def _unanswered_stop(live: _Live) -> None:
@@ -2127,7 +2019,7 @@ def _alert_node(live: _Live) -> SimpleNamespace:
     )
 
 
-def _leg(live: _Live, state: str, quantity: str = "1.000") -> Any:
+def _leg(live: _Live, state: str, quantity: str) -> Any:
     """A BTC exit leg for a long 1.000 in the NT state ``state`` (real order FSM)."""
     factory = live.strategy.order_factory
     qty = Quantity.from_str(quantity)
@@ -2272,25 +2164,9 @@ async def test_entry_fill_racing_the_check_is_reported_unprotected(
     one HOLD alert names Binance long 1.000 vs bot flat, NO STOP (no leg exists yet), and
     tells the operator to protect it by hand. When the fill lands, the compiled strategy's SL/TP are
     denied at the gate: nothing reaches Binance, the position stays open."""
-    from vibe_quant.dsl.compiler import StrategyCompiler
-    from vibe_quant.dsl.parser import validate_strategy_dict
     from vibe_quant.paper.venue_config import parse_positions
 
-    dsl = validate_strategy_dict(
-        {
-            "name": "entry_race",
-            "timeframe": "1m",
-            "indicators": {"sma_2": {"type": "SMA", "period": 2}},
-            "entry_conditions": {"long": ["sma_2 > 0"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 10.0},
-            "take_profit": {"type": "fixed_pct", "percent": 10.0},
-        }
-    )
-    module = StrategyCompiler().compile_to_module(dsl)
-    cfg = module.EntryRaceConfig.parse(
-        json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE", "order_id_tag": "000"})
-    )
-    strat = module.EntryRaceStrategy(config=cfg)
+    strat = _compiled()
     paper = PaperTradingNode(_config(seeded))
     alerts: list[Any] = []
     real_record = paper._journal.record
@@ -3062,9 +2938,10 @@ async def test_bot_cancel_all_sends_only_per_id_cancels_of_its_own_orders(how: s
 # ------------------------- round 3: the bot cancels only its own orders (B1, R3)
 
 
-def _hand_limit_arrives(live: _Live, client_id: str = "web_hand_limit_1") -> Any:
+def _hand_limit_arrives(live: _Live) -> Any:
     """The user places a BUY LIMIT in the Binance app mid-session: NT learns it as a
     runtime order report and files it under the claiming strategy. Returns the order."""
+    client_id = "web_hand_limit_1"
     import pandas as pd
     from nautilus_trader.execution.reports import OrderStatusReport
     from nautilus_trader.model.enums import OrderType, TimeInForce

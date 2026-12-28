@@ -9,56 +9,19 @@ invalid value is a 422 naming the failing field, no run row is created and
 
 from __future__ import annotations
 
-from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.api.test_backtest_initial_balance import _body, _run_count
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 from vibe_quant.fees import BINANCE_USDTM_TIERS
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 
 ENDPOINTS = ("screening", "validation")
 KNOWN = sorted(BINANCE_USDTM_TIERS)
-
-
-@pytest.fixture()
-async def client(tmp_path: Path):
-    db = tmp_path / "test.db"
-    app = create_app()
-    state_mgr = StateManager(db_path=db)
-    _ = state_mgr.conn
-    job_mgr = BacktestJobManager(db_path=db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
-def _body(state: StateManager, parameters: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "strategy_id": state.create_strategy(name="fee_api", dsl_config={}),
-        "symbols": ["BTCUSDT"],
-        "timeframe": "1m",
-        "start_date": "2025-01-01",
-        "end_date": "2025-02-01",
-        "parameters": parameters,
-    }
-
-
-def _run_count(state: StateManager) -> int:
-    return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)

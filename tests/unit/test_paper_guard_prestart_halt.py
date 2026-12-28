@@ -19,18 +19,21 @@ regression: vibe-quant-msocy
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from nautilus_trader.core.rust.common import ComponentState
-from nautilus_trader.model.enums import OrderSide
 
 import tests.unit.test_audit_paper_guard as harness
+from tests.unit.test_paper_guard_margin import _Clock
 from tests.unit.test_paper_halt_restore import (
     _ISO,
     _RESTORED_MESSAGE,
+    _bars,
+    _RiskEngine,
+    _StartupStrategy,
     _trace_node,
 )
 from tests.unit.test_paper_halt_restore import (
@@ -91,17 +94,6 @@ class _Portfolio:
         return {Currency.from_str("USDT"): _Money()}
 
 
-class _Clock:
-    def utc_now(self) -> datetime:
-        return datetime(2026, 1, 5, 22, 0, tzinfo=UTC)
-
-    def timestamp_ns(self) -> int:
-        return 0
-
-    def set_timer(self, name: str, interval: timedelta, callback: Any) -> None:
-        return None
-
-
 class _Bus:
     def register(self, endpoint: str, handler: Any) -> None:
         return None
@@ -114,11 +106,6 @@ class _Bus:
 
     def is_subscribed(self, topic: str, handler: Any) -> bool:
         return False
-
-
-class _RiskEngine:
-    def execute(self, command: object) -> None:
-        return None
 
 
 @dataclass
@@ -151,10 +138,7 @@ class _Strategy:
         self.is_stopped = False
         self.state = ComponentState.RUNNING
 
-    def resume(self) -> None:
-        self.is_running = True
-        self.is_stopped = False
-        self.state = ComponentState.RUNNING
+    resume = start
 
     def cancel_all_orders(self, instrument_id: Any) -> None:
         self.cancels.append(instrument_id)
@@ -441,24 +425,6 @@ def test_unescalated_restored_halt_still_notifies_once(
 
 
 # --------------------------------------------------------------- C8 (NT harness)
-
-
-class _StartupStrategy(harness.NaiveStrategy):
-    """Submits one entry in ``on_start`` and one on every bar."""
-
-    def on_start(self) -> None:
-        super().on_start()
-        self.submit_order(
-            self.order_factory.market(
-                instrument_id=self.config.instrument_id,
-                order_side=OrderSide.BUY,
-                quantity=self.instrument.make_qty(Decimal("1")),
-            )
-        )
-
-
-def _bars(h: harness.Harness, closes: list[float]) -> list[Any]:
-    return [b for s in h.strategies for b in harness._flat_bars(s.config.bar_type, closes)]
 
 
 def test_prestart_drawdown_halt_stops_and_blocks_the_strategies(

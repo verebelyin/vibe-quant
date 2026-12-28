@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from pathlib import Path
 
+pytestmark = pytest.mark.usefixtures("redirect_research_logs")
+
 
 _FAKE_CLAUDE_PY = '''#!/usr/bin/env python3
 """Fake `claude -p` for cancel tests. Never touches the real CLI."""
@@ -47,15 +49,6 @@ import time
 
 argv = sys.argv
 prompt = argv[-1] if len(argv) > 1 else ""
-
-
-def _touch(path):
-    if path:
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("1")
-        except OSError:
-            pass
 
 
 def _write(path, text):
@@ -86,16 +79,15 @@ def _sp(suffix):
 slow = mode == "slow" or os.environ.get("VQ_FAKE_ALWAYS_SLOW") == "1"
 gated = mode == "gated"
 if slow or gated:
-    _touch(os.environ.get("VQ_FAKE_STARTED_FILE"))
-    _touch(_sp("started"))
-    _write(os.environ.get("VQ_FAKE_PID_FILE"), os.getpid())
+    _write(os.environ.get("VQ_FAKE_STARTED_FILE"), "1")
+    _write(_sp("started"), "1")
     _write(_sp("pid"), os.getpid())
     if os.environ.get("VQ_FAKE_IGNORE_SIGTERM") == "1":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     else:
         def _on_term(_signum, _frame):
-            _touch(os.environ.get("VQ_FAKE_SIGTERM_FILE"))
-            _touch(_sp("sigterm"))
+            _write(os.environ.get("VQ_FAKE_SIGTERM_FILE"), "1")
+            _write(_sp("sigterm"), "1")
             sys.exit(0)
 
         signal.signal(signal.SIGTERM, _on_term)
@@ -108,7 +100,7 @@ if slow or gated:
         time.sleep(0.2)
 
 if gated:
-    _touch(_sp("released"))
+    _write(_sp("released"), "1")
 
 # Fast path: a valid, empty claude envelope -> extractor yields a skipped batch.
 print(json.dumps({"result": json.dumps([])}))
@@ -121,14 +113,6 @@ def sm(tmp_path: Path) -> Generator[StateManager]:
     mgr = StateManager(tmp_path / "cancel.db")
     yield mgr
     mgr.close()
-
-
-@pytest.fixture(autouse=True)
-def _redirect_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(worker_mod, "DEFAULT_LOG_ROOT", tmp_path / "worker-logs")
-    from vibe_quant.research import extraction_log
-
-    monkeypatch.setattr(extraction_log, "DEFAULT_LOG_ROOT", tmp_path / "extraction-logs")
 
 
 def _fake_claude(tmp_path: Path) -> Path:

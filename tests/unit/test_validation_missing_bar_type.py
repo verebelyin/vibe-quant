@@ -19,12 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vibe_quant.data.catalog import (
-    CatalogManager,
-    create_instrument,
-    get_bar_type,
-    klines_to_bars,
-)
+from tests.unit.test_missing_bar_propagation import _minute_bars
+from vibe_quant.data.catalog import CatalogManager, create_instrument
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
@@ -36,7 +32,6 @@ if TYPE_CHECKING:
 _START = "2024-01-01"
 _END = "2024-02-01"
 _COVERED = (datetime(2024, 1, 1, tzinfo=UTC), datetime(2026, 3, 17, tzinfo=UTC))
-_DAY0 = 1_704_067_200_000  # 2024-01-01T00:00Z in ms
 
 
 def _dsl(timeframe: str = "4h") -> dict[str, object]:
@@ -92,30 +87,12 @@ def _empty_catalog_with_detail_coverage(monkeypatch: pytest.MonkeyPatch, tmp_pat
     return catalog
 
 
-def _bars(symbol: str, interval: str, n: int = 1440) -> list[Any]:
-    inst = create_instrument(symbol)
-    klines = [
-        {
-            "open_time": _DAY0 + i * 60_000,
-            "open": 100.0,
-            "high": 101.0,
-            "low": 99.0,
-            "close": 100.5,
-            "volume": 1.0,
-            "close_time": _DAY0 + i * 60_000 + 59_999,
-        }
-        for i in range(n)
-    ]
-    return klines_to_bars(
-        klines,
-        inst.id,
-        get_bar_type(symbol, interval),
-        inst.size_precision,
-        inst.price_precision,
-    )
-
-
-def _run(tmp_path: Path, timeframe: str, symbols: list[str]) -> None:
+def _run(
+    tmp_path: Path,
+    timeframe: str,
+    symbols: list[str],
+    match: str = r"BTCUSDT-PERP\.BINANCE-4-HOUR-LAST-EXTERNAL",
+) -> None:
     db = tmp_path / "s.db"
     state = StateManager(db)
     sid = state.create_strategy(name=f"missing_bar_probe_{timeframe}", dsl_config=_dsl(timeframe))
@@ -131,10 +108,7 @@ def _run(tmp_path: Path, timeframe: str, symbols: list[str]) -> None:
     state.close()
     runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs")
     try:
-        with pytest.raises(
-            ValidationRunnerError,
-            match=r"BTCUSDT-PERP\.BINANCE-4-HOUR-LAST-EXTERNAL",
-        ) as ei:
+        with pytest.raises(ValidationRunnerError, match=match) as ei:
             runner.run(run_id=run_id)
     finally:
         runner.close()
@@ -156,31 +130,14 @@ def test_validation_fails_for_second_symbol_missing_bars(
     for interval in ("4h", "1m"):
         inst = create_instrument("BTCUSDT")
         cm.write_instrument(inst)
-        cm.write_bars(_bars("BTCUSDT", interval))
+        cm.write_bars(_minute_bars(inst, interval, 1440))
 
-    db = tmp_path / "s.db"
-    state = StateManager(db)
-    sid = state.create_strategy(name="missing_bar_probe_4h", dsl_config=_dsl("4h"))
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT", "ETHUSDT"],
-        timeframe="4h",
-        start_date=_START,
-        end_date=_END,
-        parameters={},
+    _run(
+        tmp_path,
+        "4h",
+        ["BTCUSDT", "ETHUSDT"],
+        match=r"ETHUSDT-PERP\.BINANCE-4-HOUR-LAST-EXTERNAL",
     )
-    state.close()
-    runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs")
-    try:
-        with pytest.raises(
-            ValidationRunnerError,
-            match=r"ETHUSDT-PERP\.BINANCE-4-HOUR-LAST-EXTERNAL",
-        ):
-            runner.run(run_id=run_id)
-    finally:
-        runner.close()
-    assert _NeverBuiltNode.built is False
 
 
 def test_validation_fails_without_detail_bars(
@@ -191,28 +148,11 @@ def test_validation_fails_without_detail_bars(
     cm = CatalogManager(_empty_catalog_with_detail_coverage)
     inst = create_instrument("BTCUSDT")
     cm.write_instrument(inst)
-    cm.write_bars(_bars("BTCUSDT", "4h"))
+    cm.write_bars(_minute_bars(inst, "4h", 1440))
 
-    db = tmp_path / "s.db"
-    state = StateManager(db)
-    sid = state.create_strategy(name="missing_bar_probe_4h", dsl_config=_dsl("4h"))
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date=_START,
-        end_date=_END,
-        parameters={},
+    _run(
+        tmp_path,
+        "4h",
+        ["BTCUSDT"],
+        match=r"BTCUSDT-PERP\.BINANCE-1-MINUTE-LAST-EXTERNAL",
     )
-    state.close()
-    runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs")
-    try:
-        with pytest.raises(
-            ValidationRunnerError,
-            match=r"BTCUSDT-PERP\.BINANCE-1-MINUTE-LAST-EXTERNAL",
-        ):
-            runner.run(run_id=run_id)
-    finally:
-        runner.close()
-    assert _NeverBuiltNode.built is False

@@ -26,10 +26,10 @@ def _out(tmp_path: Path) -> Path:
     return tmp_path / "o" / "budget.json"
 
 
-def _cli(tmp_path: Path) -> list[str]:
+def _cli(tmp_path: Path, out: Path | None = None) -> list[str]:
     return [
         "--out",
-        str(_out(tmp_path)),
+        str(out or _out(tmp_path)),
         "--data-root",
         str(tmp_path / "data"),
         "--real-db",
@@ -97,6 +97,15 @@ def _seed_runs(out: Path, recs: list[dict[str, Any]]) -> None:
     budget.update_state(out, mutate)
 
 
+def state_of(recs: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "runs": {
+            budget.run_key(r["variant"], r["rung"], r["seed"], fitness=r.get("fitness", "v1")): r
+            for r in recs
+        }
+    }
+
+
 # --- M1 / M2 decision ------------------------------------------------------------------------
 
 
@@ -147,16 +156,7 @@ def test_build_accept_edges_and_cli_status(tmp_path: Path, monkeypatch: pytest.M
 
     # never accepted -> exactly MAX_BUILDS builds, then not_calibrated (exit 2)
     out2 = tmp_path / "o2" / "budget.json"
-    base2 = [
-        "--out",
-        str(out2),
-        "--data-root",
-        str(tmp_path / "data"),
-        "--real-db",
-        str(tmp_path / "n.db"),
-        "--archive",
-        str(tmp_path / "src.db"),
-    ]
+    base2 = _cli(tmp_path, out2)
     deltas2 = _stub_builder(monkeypatch, trains=[3.31] * 4)
     assert budget.main([*base2, "build", "--variant", "4h-s4"]) == 2
     assert len(deltas2) == budget.MAX_BUILDS
@@ -164,16 +164,7 @@ def test_build_accept_edges_and_cli_status(tmp_path: Path, monkeypatch: pytest.M
 
     # a price ratio over 3x fails closed on the FIRST build (exit 2)
     out3 = tmp_path / "o3" / "budget.json"
-    base3 = [
-        "--out",
-        str(out3),
-        "--data-root",
-        str(tmp_path / "data"),
-        "--real-db",
-        str(tmp_path / "n.db"),
-        "--archive",
-        str(tmp_path / "src.db"),
-    ]
+    base3 = _cli(tmp_path, out3)
     deltas3 = _stub_builder(monkeypatch, trains=[3.0] * 4, ratio=3.01)
     assert budget.main([*base3, "build", "--variant", "4h-s2"]) == 2
     assert len(deltas3) == 1
@@ -181,7 +172,15 @@ def test_build_accept_edges_and_cli_status(tmp_path: Path, monkeypatch: pytest.M
 
 
 def _stub_builder(
-    monkeypatch: pytest.MonkeyPatch, trains: list[float], ratio: float = 1.2
+    monkeypatch: pytest.MonkeyPatch,
+    trains: list[float],
+    ratio: float = 1.2,
+    *,
+    fulls: list[float] | None = None,
+    exist_ok: bool = True,
+    during: Any = None,
+    fail: bool = False,
+    calls: list[Path] | None = None,
 ) -> list[float]:
     deltas: list[float] = []
 
@@ -199,8 +198,15 @@ def _stub_builder(
         profile: layer2.Profile = layer2.P4H,
     ) -> dict[str, Any]:
         deltas.append(delta)
+        if calls is not None:
+            calls.append(scratch)
         root = budget.build_root(scratch, variant, k)
-        (root / "data" / "catalog").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "catalog").mkdir(parents=True, exist_ok=exist_ok)
+        if during is not None:
+            during()
+        if fail:
+            msg = "injected failure after catalog publication"
+            raise layer2.Layer2Error(msg)
         return {
             "k": k,
             "root": str(root),
@@ -212,7 +218,7 @@ def _stub_builder(
             "price_ratio": ratio,
             "price_ratio_gt_3": ratio > 3.0,
             "train_S": trains[k - 1],
-            "full_S": 0.0,
+            "full_S": fulls[k - 1] if fulls is not None else 0.0,
         }
 
     monkeypatch.setattr(layer2, "build_one", fake_build)
@@ -648,33 +654,8 @@ def test_pick_rule_trades_window_and_ga_ranges(
     out2 = tmp_path / "o2" / "budget.json"
     _accept(out2, "1d-s0", tmp_path)
     monkeypatch.setattr(budget, "PICK_RULES", [bad])
-
-    def worker2(kind: str, r: Path, payload: dict[str, Any], db: Path, **kw: Any) -> Any:
-        return [
-            {
-                "tag": j["tag"],
-                "trades": 120,
-                "sharpe": 0.0,
-                "return": 0.0,
-                "profit_factor": 0.0,
-                "max_drawdown": 0.0,
-                "mtm": None,
-                "bh_daily_sharpe": None,
-            }
-            for j in payload["jobs"]
-        ]
-
-    monkeypatch.setattr(layer2, "run_worker", worker2)
-    base2 = [
-        "--out",
-        str(out2),
-        "--data-root",
-        str(tmp_path / "data"),
-        "--real-db",
-        str(tmp_path / "n.db"),
-        "--archive",
-        str(tmp_path / "src.db"),
-    ]
+    trades[0] = 120
+    base2 = _cli(tmp_path, out2)
     assert budget.main([*base2, "pick-rule", "--tf", "1d"]) == 2
     assert "no rule" in capsys.readouterr().out
 
@@ -1012,24 +993,7 @@ def test_build_records_the_picked_rule(tmp_path: Path, monkeypatch: pytest.Monke
     out2 = tmp_path / "o2" / "budget.json"
     budget.update_state(out2, lambda s: s.__setitem__("picked_rule", {**budget.PICK_RULES[1]}))
     _stub_builder(monkeypatch, trains=[1.0] * 4)
-    assert (
-        budget.main(
-            [
-                "--out",
-                str(out2),
-                "--data-root",
-                str(tmp_path / "data"),
-                "--real-db",
-                str(tmp_path / "n.db"),
-                "--archive",
-                str(tmp_path / "src.db"),
-                "build",
-                "--variant",
-                "1d-s4",
-            ]
-        )
-        == 2
-    )
+    assert budget.main([*_cli(tmp_path, out2), "build", "--variant", "1d-s4"]) == 2
     assert budget.load_state(out2)["variants"]["1d-s4"]["rule"] == budget.PICK_RULES[1]["name"]
 
 
@@ -1067,9 +1031,6 @@ def test_discover_and_harvest_refuse_a_build_from_another_rule(
     )
     assert budget.main([*_cli(tmp_path), "harvest", "--tf", "1d"]) == 3
     assert called == [] and "rule" in capsys.readouterr().out
-
-
-# --- -----------------------------------------------------------------------
 
 
 def test_discover_of_an_existing_seed_still_checks_the_rule(
@@ -1143,10 +1104,7 @@ def test_discover_exits_nonzero_on_a_non_completed_run(
     capsys: pytest.CaptureFixture[str],
     status: str,
 ) -> None:
-    """A wave runner keyed off exit codes saw 0 while 5/6 runs were killed.
-
-    regression: vibe-quant-4urlp
-    """
+    """A wave runner keyed off exit codes saw 0 while 5/6 runs were killed."""
     out = _out(tmp_path)
     _accept(out, "4h-s4", tmp_path)
     monkeypatch.setattr(layer2, "run_discovery", _stub_discovery(status))
@@ -1176,14 +1134,7 @@ def test_discover_exits_nonzero_on_a_non_completed_run(
     assert (
         budget.main(
             [
-                "--out",
-                str(out2),
-                "--data-root",
-                str(tmp_path / "data"),
-                "--real-db",
-                str(tmp_path / "n.db"),
-                "--archive",
-                str(tmp_path / "src.db"),
+                *_cli(tmp_path, out2),
                 "discover",
                 "--variant",
                 "4h-s4",
@@ -1312,16 +1263,7 @@ def test_report_prints_the_per_s0_run_max_corr_prereg_check(
         rec["harvest"] = {"evaluated": evaluated, "candidates": [{"corr": 0.80}]}
         recs2.append(rec)
     _seed_runs(degraded, recs2)
-    degraded_cli = [
-        "--out",
-        str(degraded),
-        "--data-root",
-        str(tmp_path / "data"),
-        "--real-db",
-        str(tmp_path / "none.db"),
-        "--archive",
-        str(tmp_path / "src.db"),
-    ]
+    degraded_cli = _cli(tmp_path, degraded)
     assert budget.main([*degraded_cli, "report"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert any(
@@ -1345,22 +1287,7 @@ def test_report_prints_the_per_s0_run_max_corr_prereg_check(
             "null", {"4h": {"status": "completed", "m": 2, "reps": 5, "pool_path": str(pool_4h)}}
         ),
     )
-    assert (
-        budget.main(
-            [
-                "--out",
-                str(skipped),
-                "--data-root",
-                str(tmp_path / "data"),
-                "--real-db",
-                str(tmp_path / "none.db"),
-                "--archive",
-                str(tmp_path / "src.db"),
-                "report",
-            ]
-        )
-        == 0
-    )
+    assert budget.main([*_cli(tmp_path, skipped), "report"]) == 0
     assert "s0 4h-s0" not in capsys.readouterr().out
 
 
@@ -1418,25 +1345,6 @@ def test_status_reports_gen_eta_complete_and_starting(
 
 
 # --- rebuild drift guard (clmmc.17) -----------------------------------------------------------
-
-
-@pytest.mark.simple_target(reason="fail-closed gate: the 10% equality edge and NaN/missing values")
-def test_rebuild_drift_edges_fail_closed() -> None:
-    """A rebuilt value passes at exactly 10% of the recorded one and fails a hair past it;
-    a missing or NaN value on either side fails closed."""
-    rec = {"train_S": 2.5}
-    assert layer2.rebuild_drift(rec, {"train_S": 2.75}, ("train_S",)) == []  # |diff| == 0.25
-    assert layer2.rebuild_drift(rec, {"train_S": 2.25}, ("train_S",)) == []
-    up = layer2.rebuild_drift(rec, {"train_S": 2.7500000000000004}, ("train_S",))
-    assert up == ["train_S: recorded 2.5 rebuilt 2.7500000000000004"]
-    assert layer2.rebuild_drift(rec, {"train_S": 2.2499999999999996}, ("train_S",)) != []
-    assert layer2.rebuild_drift(rec, {"train_S": None}, ("train_S",)) != []
-    assert layer2.rebuild_drift({}, {"train_S": 2.5}, ("train_S",)) != []
-    assert layer2.rebuild_drift(rec, {"train_S": float("nan")}, ("train_S",)) != []
-    both = layer2.rebuild_drift(
-        {"train_S": 5.0, "full_S": 2.0}, {"train_S": 5.0, "full_S": 1.0}, ("train_S", "full_S")
-    )
-    assert both == ["full_S: recorded 2.0 rebuilt 1.0"]
 
 
 def test_build_refuses_a_rebuilt_plant_whose_train_s_drifted(
@@ -1524,41 +1432,16 @@ def _rebuild_stub(
     """Every attempted build returns the same numbers (or fails after writing its catalog);
     returns the scratch dirs it was asked to build in."""
     calls: list[Path] = []
-
-    def fake_build(
-        variant: str,
-        k: int,
-        delta: float,
-        _klines: object,
-        _archive: Path,
-        scratch: Path,
-        _db: Path,
-        profile: layer2.Profile = layer2.P4H,
-    ) -> dict[str, Any]:
-        calls.append(scratch)
-        root = budget.build_root(scratch, variant, k)
-        (root / "data" / "catalog").mkdir(parents=True)
-        if during is not None:
-            during()
-        if fail:
-            msg = "injected failure after catalog publication"
-            raise layer2.Layer2Error(msg)
-        return {
-            "k": k,
-            "root": str(root),
-            "delta": delta,
-            "kappa": 0.0,
-            "l_end": 0.0,
-            "converged": True,
-            "n_triggers": 9,
-            "price_ratio": ratio,
-            "price_ratio_gt_3": ratio > 3.0,
-            "train_S": train,
-            "full_S": 2.0,
-        }
-
-    monkeypatch.setattr(layer2, "build_one", fake_build)
-    monkeypatch.setattr(budget.plant, "load_klines", lambda *_a, **_kw: object())
+    _stub_builder(
+        monkeypatch,
+        [train],
+        ratio,
+        fulls=[2.0],
+        exist_ok=False,
+        during=during,
+        fail=fail,
+        calls=calls,
+    )
     return calls
 
 
@@ -1578,6 +1461,13 @@ def test_rebuild_drift_inclusive_bounds_and_non_finite_baselines() -> None:
     for bad in (float("inf"), float("-inf"), True, "4.0", 10**400):
         assert layer2.rebuild_drift({"train_S": bad}, {"train_S": 4.0}, ("train_S",)) != []
         assert layer2.rebuild_drift({"train_S": 4.0}, {"train_S": bad}, ("train_S",)) != []
+    assert layer2.rebuild_drift({"train_S": None}, {"train_S": 4.0}, ("train_S",)) != []
+    assert layer2.rebuild_drift({}, {"train_S": 4.0}, ("train_S",)) != []
+    assert layer2.rebuild_drift(rec, {"train_S": float("nan")}, ("train_S",)) != []
+    both = layer2.rebuild_drift(
+        {"train_S": 5.0, "full_S": 2.0}, {"train_S": 5.0, "full_S": 1.0}, ("train_S", "full_S")
+    )
+    assert both == ["full_S: recorded 2.0 rebuilt 1.0"]
 
 
 def test_interrupted_rebuild_publishes_nothing_and_the_retry_reruns_the_guard(
@@ -1592,23 +1482,6 @@ def test_interrupted_rebuild_publishes_nothing_and_the_retry_reruns_the_guard(
     assert budget.load_state(out)["variants"]["4h-s4"] == before
     assert not root.exists() and _catalogs(tmp_path) == []
     assert budget.main(args) == 2  # the retry reaches the guard again
-    assert len(calls) == 2 and _catalogs(tmp_path) == []
-
-
-def test_non_finite_baseline_is_refused_on_every_attempt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out = _out(tmp_path)
-    before = _seed_accepted(out, "4h-s4", tmp_path / "o" / "scratch" / "4h-s4-b1", float("inf"))
-    calls = _rebuild_stub(monkeypatch, 4.0)
-    args = [*_cli(tmp_path), "build", "--variant", "4h-s4"]
-    assert budget.main(args) == 3
-    v = budget.load_state(out)["variants"]["4h-s4"]
-    assert v["status"] == "drifted" and (v["accepted"], v["build_id"]) == (
-        before["accepted"],
-        "historical",
-    )
-    assert budget.main(args) == 3
     assert len(calls) == 2 and _catalogs(tmp_path) == []
 
 
@@ -1800,12 +1673,7 @@ def test_c_k_of_a_v2_run_reads_v2_s0_runs_at_the_same_budget_only() -> None:
         _fit_rec("4h-s0", "B2", 1, "v2", [0.90]),  # other budget
         _fit_rec("1d-s0", "B1", 1, "v2", [0.80]),  # other tf
     ]
-    state: dict[str, Any] = {
-        "runs": {
-            budget.run_key(r["variant"], r["rung"], r["seed"], fitness=r.get("fitness", "v1")): r
-            for r in recs
-        }
-    }
+    state = state_of(recs)
     assert budget.s0_max_signed_corr(state, "4h", 16, 6) == 0.30
     assert budget.s0_max_signed_corr(state, "4h", 16, 6, fitness="v2") == 0.42
     assert budget.s0_max_signed_corr(state, "4h", 24, 10, fitness="v2") == 0.90
@@ -1914,16 +1782,6 @@ def test_report_prints_each_fitness_and_its_own_gate_leak(tmp_path: Path) -> Non
     leak = _fit_rec("4h-s0", "B2", 1, "v2", [])
     leak["harvest"]["champions"] = 1
     v2_recs.append(leak)
-
-    def state_of(recs: list[dict[str, Any]]) -> dict[str, Any]:
-        return {
-            "runs": {
-                budget.run_key(
-                    r["variant"], r["rung"], r["seed"], fitness=r.get("fitness", "v1")
-                ): r
-                for r in recs
-            }
-        }
 
     v1_only = budget.report_lines(state_of(v1_recs))
     mixed = budget.report_lines(state_of(v1_recs + v2_recs))

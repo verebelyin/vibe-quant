@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import vibe_quant.jobs.manager as job_manager_module
-from vibe_quant.db import StateManager
+from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs import BacktestJobManager, JobStatus
 
 if TYPE_CHECKING:

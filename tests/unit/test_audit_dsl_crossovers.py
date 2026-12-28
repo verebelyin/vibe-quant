@@ -33,7 +33,6 @@ from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.plugins.kama import compute_kama
-from vibe_quant.nt_compat import retain_log_guard
 
 _IID = "BTCUSDT-PERP.BINANCE"
 _H = 3_600_000_000_000
@@ -105,9 +104,8 @@ def _probe_class(module: Any, class_name: str) -> type:
     return Probe
 
 
-def _run(dsls: list[dict[str, Any]], bars: list[Bar]) -> list[Any]:
+def _engine(bars: list[Bar]) -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -118,6 +116,11 @@ def _run(dsls: list[dict[str, Any]], bars: list[Bar]) -> list[Any]:
     )
     engine.add_instrument(create_instrument("BTCUSDT"))
     engine.add_data(bars)
+    return engine
+
+
+def _run(dsls: list[dict[str, Any]], bars: list[Bar]) -> list[Any]:
+    engine = _engine(bars)
     strategies = []
     for d in dsls:
         module = StrategyCompiler().compile_to_module(validate_strategy_dict(d))
@@ -245,8 +248,6 @@ class TestCrossoverEdges:
     def test_first_bar_after_warmup_never_fires(self) -> None:
         # No prev values yet (first ready bar): never a cross, even if close > ema.
         assert not _check({}, close=101.0, ema=100.0)
-        # Indicator prev present but price prev missing -> still guarded.
-        assert not _check({"ema": 100.0}, close=101.0, ema=100.2)
 
     def test_price_vs_literal_cross(self) -> None:
         # close crosses_above 100 (literal lifted to config threshold) needs prev close

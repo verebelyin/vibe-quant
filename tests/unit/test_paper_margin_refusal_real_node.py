@@ -14,12 +14,13 @@ is "no strategy starts, no order exists", while the failure is silent - that is 
 R42b's startup-connect timeout alert exists.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
 import json
 import sqlite3
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from nautilus_trader.adapters.binance.http.error import BinanceClientError
@@ -47,17 +48,12 @@ from nautilus_trader.model.identifiers import AccountId, ClientId, Venue
 from nautilus_trader.trading.strategy import Strategy
 
 from tests.unit.paper_venue_harness import inject_matching_read
-from tests.unit.test_audit_paper_node import DSL, _config
-from tests.unit.test_paper_halt_restore import node_timing  # noqa: F401  # fixture
+from tests.unit.test_audit_paper_node import _config
+from tests.unit.test_paper_halt_restore import node_timing, seeded  # noqa: F401
 from vibe_quant.data.catalog import create_instrument
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper.guard import GuardState
 from vibe_quant.paper.node import PaperTradingNode
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: Short so the refused-connect case (where NT waits the whole timeout) stays fast.
 _CONNECT_TIMEOUT_S = 0.2
@@ -174,7 +170,39 @@ async def _run_node(node: TradingNode, *, until_started: bool) -> None:
             run_task.cancel()
         await asyncio.gather(run_task, return_exceptions=True)
         # Rust logger inits once per process: keep the guard alive (nautilus-gotchas).
-        retain_log_guard(node)  # type: ignore[arg-type]
+
+
+def _patch_real_node(
+    monkeypatch: pytest.MonkeyPatch,
+    seeded: dict[str, Any],
+    *,
+    exec_factory: type[Any],
+    trader_id: str,
+) -> PaperTradingNode:
+    """Real-node rig: stubbed venue clients, fast NT config, no write gate, idle watch."""
+    import nautilus_trader.adapters.binance.factories as binance_factories
+
+    monkeypatch.setattr(binance_factories, "BinanceLiveExecClientFactory", exec_factory)
+    monkeypatch.setattr(binance_factories, "BinanceLiveDataClientFactory", _StubDataFactory)
+    monkeypatch.setattr("nautilus_trader.live.config.TradingNodeConfig", _FastNodeConfig)
+    # The stub exec client is not a Binance one (it never sends): no write gate to install.
+    monkeypatch.setattr(PaperTradingNode, "_install_write_gate", lambda self, node: None)
+
+    async def _idle_watch() -> None:
+        # The report-only liquidation watch fetches Binance over HTTP (R47); out of scope.
+        await asyncio.Event().wait()
+
+    node = PaperTradingNode(_config(seeded, trader_id=trader_id))
+    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    return node
+
+
+async def _bounded_shutdown(node: PaperTradingNode, run_loop: asyncio.Task[Any]) -> None:
+    node._shutdown_event.set()
+    if not run_loop.done():
+        run_loop.cancel()
+        await asyncio.gather(run_loop, return_exceptions=True)
+    await asyncio.wait_for(node._shutdown(), timeout=5.0)
 
 
 @pytest.fixture(autouse=True)
@@ -191,9 +219,6 @@ async def test_healthy_connect_does_start_trader() -> None:
     await _run_node(node, until_started=True)
     assert _StubExecFactory.created[0].connect_attempts == 1
     assert _RecordingStrategy.started == 1, "the control run must reach trader.start()"
-
-
-# ------------------------------------------------- Through PaperTradingNode
 
 
 #: Its own trader id: checkpoints and the event log are keyed by it.
@@ -259,28 +284,9 @@ class _FastNodeConfig(TradingNodeConfig):
     exec_engine: ExecEngineConfig | None = LiveExecEngineConfig(reconciliation=False)
 
 
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run (liquidation off, leverage 5)."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
-
-
 async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    seeded: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     """The refused margin change through the REAL ``PaperTradingNode`` lifecycle.
 
@@ -290,20 +296,9 @@ async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
     starts, (b) no order exists in the NT cache and no order row / ORDER event is
     written, (c) shutdown completes within a bounded time with nothing left running.
     """
-    import nautilus_trader.adapters.binance.factories as binance_factories
-
-    monkeypatch.setattr(binance_factories, "BinanceLiveExecClientFactory", _StubExecFactory)
-    monkeypatch.setattr(binance_factories, "BinanceLiveDataClientFactory", _StubDataFactory)
-    monkeypatch.setattr("nautilus_trader.live.config.TradingNodeConfig", _FastNodeConfig)
-    # The stub exec client is not a Binance one (it never sends): no write gate to install.
-    monkeypatch.setattr(PaperTradingNode, "_install_write_gate", lambda self, node: None)
-
-    async def _idle_watch() -> None:
-        # The report-only liquidation watch fetches Binance over HTTP (R47); out of scope.
-        await asyncio.Event().wait()
-
-    node = PaperTradingNode(_config(seeded, trader_id=_LIVE_TRADER_ID))
-    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    node = _patch_real_node(
+        monkeypatch, seeded, exec_factory=_StubExecFactory, trader_id=_LIVE_TRADER_ID
+    )
     strategy_starts: list[str] = []
 
     await node._initialize()
@@ -332,12 +327,7 @@ async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
         node._shutdown_event.set()
         await asyncio.wait_for(run_loop, timeout=10.0)  # (c): bounded
     finally:
-        node._shutdown_event.set()
-        if not run_loop.done():
-            run_loop.cancel()
-            await asyncio.gather(run_loop, return_exceptions=True)
-        await asyncio.wait_for(node._shutdown(), timeout=5.0)  # (c): bounded
-        retain_log_guard(trading_node)  # type: ignore[arg-type]
+        await _bounded_shutdown(node, run_loop)  # (c): bounded
 
     # (a) no strategy ever started
     assert strategy_starts == [], "a refused connect must not start any strategy"
@@ -372,8 +362,6 @@ async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
     assert node._journal.writer is None
     assert trading_node.is_running() is False
 
-
-# ------------------------------------- Same-step entries on a LIVE TradingNode
 
 _REACHED: list[str] = []
 
@@ -429,7 +417,8 @@ class _VerifiedExecFactory(LiveExecClientFactory):
 
 
 async def test_same_step_entries_are_margin_checked_on_a_live_node(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    seeded: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     """On a LIVE TradingNode a gate-admitted entry stays INITIALIZED (the live risk
     engine only enqueues it), in neither orders_open nor orders_inflight. Two entries
@@ -439,22 +428,13 @@ async def test_same_step_entries_are_margin_checked_on_a_live_node(
     client. 68m53: entries reopen only after the venue pass, so they are submitted then."""
     from decimal import Decimal
 
-    import nautilus_trader.adapters.binance.factories as binance_factories
     from nautilus_trader.model.enums import OrderSide, OrderStatus
     from nautilus_trader.model.identifiers import InstrumentId
 
     _REACHED.clear()
-    monkeypatch.setattr(binance_factories, "BinanceLiveExecClientFactory", _VerifiedExecFactory)
-    monkeypatch.setattr(binance_factories, "BinanceLiveDataClientFactory", _StubDataFactory)
-    monkeypatch.setattr("nautilus_trader.live.config.TradingNodeConfig", _FastNodeConfig)
-    # The stub exec client is not a Binance one (it never sends): no write gate to install.
-    monkeypatch.setattr(PaperTradingNode, "_install_write_gate", lambda self, node: None)
-
-    async def _idle_watch() -> None:
-        await asyncio.Event().wait()
-
-    node = PaperTradingNode(_config(seeded, trader_id="PAPER-009"))
-    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    node = _patch_real_node(
+        monkeypatch, seeded, exec_factory=_VerifiedExecFactory, trader_id="PAPER-009"
+    )
     submitted: list[str] = []
 
     def _submit(strategy: Any, symbol: str, qty: str, price: str) -> None:
@@ -506,15 +486,10 @@ async def test_same_step_entries_are_margin_checked_on_a_live_node(
         node._shutdown_event.set()
         await asyncio.wait_for(run_loop, timeout=10.0)
     finally:
-        node._shutdown_event.set()
-        if not run_loop.done():
-            run_loop.cancel()
-            await asyncio.gather(run_loop, return_exceptions=True)
-        await asyncio.wait_for(node._shutdown(), timeout=5.0)
-        retain_log_guard(trading_node)  # type: ignore[arg-type]
+        await _bounded_shutdown(node, run_loop)
 
     assert submitted == ["BTCUSDT", "ETHUSDT"]
     assert _REACHED == ["BTCUSDT-PERP.BINANCE"], "the over-limit ETH entry reached execution"
     assert statuses["ETHUSDT-PERP.BINANCE"] == OrderStatus.DENIED
     assert statuses["BTCUSDT-PERP.BINANCE"] != OrderStatus.DENIED
-    assert guard.gate_denials == 1
+    assert guard._gate_denials == 1

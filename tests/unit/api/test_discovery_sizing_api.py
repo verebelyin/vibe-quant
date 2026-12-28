@@ -10,18 +10,15 @@ S27d (an explicit ``null`` risk is a 422).
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator  # noqa: TCH003
-from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+from tests.unit.test_discovery_run_spec import spec_from_argv
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 
 _OK_BODY: dict[str, Any] = {
     "symbols": ["BTCUSDT"],
@@ -29,31 +26,6 @@ _OK_BODY: dict[str, Any] = {
     "start_date": "2024-01-01",
     "end_date": "2025-01-01",
 }
-
-
-@pytest.fixture()
-async def client(
-    tmp_path: Path,
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_path / "test.db")
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 async def _launch(
@@ -204,10 +176,6 @@ async def test_null_risk_is_422(
     ) in r.text
 
 
-# ---------------------------------------------------------------------------
-# The run-level margin limit on the discovery API
-# ---------------------------------------------------------------------------
-
 MARGIN_MESSAGE = "max_margin_pct must be a number in (0, 1], got"
 
 
@@ -281,7 +249,6 @@ async def test_atr_sizing_reaches_the_subprocess_spec_and_is_stored(
 ) -> None:
     """The API takes ATR sizing; the subprocess argv parses back into the
     same SizingSettings (the CLI then builds every backtest from it) and it is stored."""
-    from vibe_quant.discovery.run_spec import DiscoveryRunSpec
     from vibe_quant.sizing_settings import SizingSettings
 
     ac, state, job_mgr = client
@@ -289,7 +256,7 @@ async def test_atr_sizing_reaches_the_subprocess_spec_and_is_stored(
     r, argv = await _launch(ac, job_mgr, body)
     assert r.status_code == 201, r.text
     assert argv is not None
-    spec = DiscoveryRunSpec.from_argv(argv[argv.index("--run-id") + 2 :])
+    spec = spec_from_argv(argv[argv.index("--run-id") + 2 :])
     expected = SizingSettings(risk_per_trade=0.005, sizing_mode="atr", sizing_atr_period=5)
     assert spec.sizing_settings() == expected
     stored = _stored_params(state, r.json()["run_id"])
@@ -334,6 +301,6 @@ def test_atr_sizing_with_a_bankroll_grid_is_forwarded() -> None:
         body, start_date="2024-01-01", end_date="2024-06-01"
     ).to_argv()
     assert argv[argv.index("--sizing-mode") + 1] == "atr"
-    spec = DiscoveryRunSpec.from_argv(argv)
+    spec = spec_from_argv(argv)
     sizing = spec.sizing_settings()
     assert [cell.sizing(sizing).sizing_mode for cell in spec.bankroll_cells(sizing)] == ["atr"]

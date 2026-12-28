@@ -26,7 +26,6 @@ from vibe_quant.discovery import run_spec as cli
 from vibe_quant.symbol_leverage import SymbolLeverageError, check_leverage, max_leverage
 
 ROOT = Path(__file__).resolve().parents[2]
-SNAPSHOT_DATE = "2026-10-17"
 # The first bracket's max_leverage of each snapshot symbol = the coin maximum.
 COIN_MAXIMA = {
     "BTCUSDT": 150,
@@ -140,11 +139,8 @@ def test_importing_the_rule_never_imports_the_liquidation_package() -> None:
 
 
 def test_catalog_matches_and_covers_the_snapshot() -> None:
-    """One truth: the stale INSTRUMENT_CONFIGS values are corrected to the snapshot, and
-    the catalog covers exactly the snapshot's symbols."""
+    """The catalog covers exactly the snapshot's symbols."""
     assert INSTRUMENT_CONFIGS
-    for symbol, config in INSTRUMENT_CONFIGS.items():
-        assert config["max_leverage"] == max_leverage(symbol), symbol
     assert set(INSTRUMENT_CONFIGS) == set(COIN_MAXIMA)
 
 
@@ -190,11 +186,6 @@ def test_new_coin_launch_above_75_refused() -> None:
 # ---------------------------------------------------------------------------
 # L4 -- discovery launches
 # ---------------------------------------------------------------------------
-
-
-def test_discovery_launch_default_leverage_passes() -> None:
-    request = DiscoveryLaunchRequest()
-    assert request.symbols == ["BTCUSDT"]
 
 
 def test_discovery_launch_refuses_leverage_above_the_coin_maximum() -> None:

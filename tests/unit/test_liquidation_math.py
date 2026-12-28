@@ -546,3 +546,10 @@ class TestInputTypes:
     def test_cross_bad_types_raise_value_error(self, args):
         with pytest.raises(ValueError):
             cross_liq_price(*args, _BTC)
+
+
+def test_a_denominator_that_rounds_to_zero_raises_a_tier_error():
+    table = TierTable("BTCUSDT", (Bracket(0.0, 100000.0, 0.75, 0.0, None),), None)
+    assert isolated_liq_price(1, 1.0, 1.0, 0.0, table) == 4.0
+    with pytest.raises(TierTableError, match="denominator is zero"):
+        isolated_liq_price(1, 5e-324, 1.0, 0.0, table)

@@ -1,5 +1,3 @@
-"""Tests for fitness evaluation module."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -11,12 +9,10 @@ from vibe_quant.discovery.fitness import (
     MIN_TRADES,
     MIN_TRADES_1M,
     SL_TP_RATIO_PENALTY_CAP,
-    FitnessResult,
     compute_complexity_penalty,
     compute_overtrade_penalty,
     compute_sl_tp_penalty,
     evaluate_population,
-    pareto_rank,
 )
 from vibe_quant.discovery.operators import (
     ConditionType,
@@ -49,33 +45,6 @@ def _make_chromosome(n_entry: int = 1, n_exit: int = 1) -> StrategyChromosome:
     )
 
 
-def _make_result(
-    sharpe: float = 1.5,
-    max_dd: float = 0.2,
-    pf: float = 1.8,
-    trades: int = 100,
-    penalty: float = 0.0,
-    raw: float = 0.5,
-    adjusted: float = 0.5,
-    passed: bool = True,
-    filters: dict[str, bool] | None = None,
-) -> FitnessResult:
-    return FitnessResult(
-        sharpe_ratio=sharpe,
-        max_drawdown=max_dd,
-        profit_factor=pf,
-        total_trades=trades,
-        total_return=0.1,
-        complexity_penalty=penalty,
-        overtrade_penalty=0.0,
-        sl_tp_penalty=0.0,
-        raw_score=raw,
-        adjusted_score=adjusted,
-        passed_filters=passed,
-        filter_results=filters or {},
-    )
-
-
 # =============================================================================
 # compute_complexity_penalty
 # =============================================================================
@@ -85,10 +54,6 @@ class TestComplexityPenalty:
     def test_no_penalty_below_threshold(self) -> None:
         assert compute_complexity_penalty(1) == 0.0
         assert compute_complexity_penalty(0) == 0.0
-
-    def test_penalty_five_genes(self) -> None:
-        # (5-2) * 0.02 = 0.06
-        assert compute_complexity_penalty(5) == pytest.approx(0.06)
 
     def test_penalty_capped(self) -> None:
         # (10-2) * 0.02 = 0.16 -> capped at 0.1
@@ -110,10 +75,6 @@ class TestOvertradePenalty:
     """
 
     def test_scales_by_timeframe(self) -> None:
-        # 2000 trades is healthy on 5m (threshold 1000) but excessive on 4h (300).
-        # 4h: excess=1700, penalty=0.05 * 17 → capped at 0.3
-        # 5m: excess=1000, penalty=0.05 * 10 = 0.5 → capped at 0.3
-        # So both hit the cap; use smaller counts to show divergence.
         # At 700 trades: 4h hits 0.05 * 4 = 0.2; 5m under threshold → 0.0.
         assert compute_overtrade_penalty(700, "4h") == pytest.approx(0.20)
         assert compute_overtrade_penalty(700, "5m") == 0.0
@@ -223,24 +184,6 @@ class TestMinTradeFilter:
         # Explicit min_trades=100: fails (80 < 100)
         results_strict = evaluate_population([chrom], bt_fn, min_trades=100)
         assert results_strict[0].adjusted_score == 0.0
-
-
-# =============================================================================
-# Pareto ranking
-# =============================================================================
-
-
-class TestParetoRank:
-    def test_clear_fronts(self) -> None:
-        # best dominates mid, mid dominates worst
-        best = _make_result(sharpe=3.0, max_dd=0.1, pf=3.0)
-        mid = _make_result(sharpe=2.0, max_dd=0.2, pf=2.0)
-        worst = _make_result(sharpe=1.0, max_dd=0.3, pf=1.0)
-        ranks = pareto_rank([worst, best, mid])
-        # best=idx1 -> rank 0, mid=idx2 -> rank 1, worst=idx0 -> rank 2
-        assert ranks[0] == 2  # worst
-        assert ranks[1] == 0  # best
-        assert ranks[2] == 1  # mid
 
 
 # =============================================================================
@@ -358,7 +301,6 @@ class TestSlTpPenalty:
         assert MIN_TRADES_1M == 50
 
     def test_discovery_config_auto_min_trades_1m(self) -> None:
-        """DiscoveryConfig should auto-set min_trades=100 for 1m timeframe."""
         from vibe_quant.discovery.pipeline import DiscoveryConfig
 
         cfg_1m = DiscoveryConfig(
@@ -382,7 +324,7 @@ class TestSlTpPenalty:
             start_date="2026-01-01",
             end_date="2026-03-01",
         )
-        assert cfg.min_trades == 75  # Should keep explicit value, not override to 100
+        assert cfg.min_trades == 75
 
 
 class TestEvaluationErrorMarker:

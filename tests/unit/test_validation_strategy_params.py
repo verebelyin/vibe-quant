@@ -15,12 +15,16 @@ or the run fails.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vibe_quant.data.catalog import CatalogManager
+from tests.unit.test_validation_own_release import (
+    _FakeNode,
+    _isolated,  # noqa: F401  # fixture
+    _run_config,
+    _strategy_configs,
+)
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
@@ -38,52 +42,6 @@ def _dsl(timeframe: str) -> dict[str, object]:
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit": {"type": "fixed_pct", "percent": 3.0},
     }
-
-
-_COVERED = (datetime(2024, 1, 1, tzinfo=UTC), datetime(2026, 3, 17, tzinfo=UTC))
-
-
-class _Captured(Exception):  # noqa: N818 - control-flow sentinel, not an error
-    pass
-
-
-class _FakeNode:
-    """Records the BacktestRunConfig and stops before any engine work."""
-
-    seen: list[Any] = []  # noqa: RUF012 - per-test capture, reset by fixture
-
-    def __init__(self, configs: list[Any]) -> None:
-        _FakeNode.seen.extend(configs)
-
-    def build(self) -> None:
-        raise _Captured
-
-    def get_engines(self) -> list[Any]:
-        return []
-
-    def dispose(self) -> None:
-        pass
-
-
-@pytest.fixture(autouse=True)
-def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Every symbol has 1m (not 5s) coverage; the catalog is a temp dir; the
-    BacktestNode only captures its config."""
-    import nautilus_trader.backtest.node as nt_node
-
-    import vibe_quant.data.catalog as catalog_mod
-    from vibe_quant.screening import nt_runner
-
-    def date_range(
-        self: CatalogManager, symbol: str, interval: str
-    ) -> tuple[datetime, datetime] | None:
-        return _COVERED if interval == "1m" else None
-
-    monkeypatch.setattr(CatalogManager, "get_bar_date_range", date_range)
-    monkeypatch.setattr(catalog_mod, "DEFAULT_CATALOG_PATH", tmp_path / "catalog")
-    monkeypatch.setattr(nt_node, "BacktestNode", _FakeNode)
-    monkeypatch.setattr(nt_runner, "require_bars_in_window", lambda *a, **k: None)
-    _FakeNode.seen = []
 
 
 def _create_run(db_path: Path, timeframe: str, parameters: dict[str, object] | None = None) -> int:
@@ -109,19 +67,11 @@ def _run_status(db_path: Path, run_id: int) -> str | None:
     return status
 
 
-def _captured_config(
-    tmp_path: Path, timeframe: str, parameters: dict[str, object] | None = None
-) -> dict[str, Any]:
+def _captured_config(tmp_path: Path, parameters: dict[str, object]) -> dict[str, Any]:
     """Launch a validation run and return the strategy config the engine was given."""
-    db = tmp_path / "s.db"
-    run_id = _create_run(db, timeframe, parameters)
-    runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs")
-    with pytest.raises(ValidationRunnerError, match="_Captured"):
-        runner.run(run_id=run_id)
-    runner.close()
-    assert len(_FakeNode.seen) == 1
-    (strategy,) = _FakeNode.seen[0].engine.strategies
-    return dict(strategy.config)
+    cfg = _run_config(tmp_path, "1m", ["BTCUSDT"], parameters)
+    (config,) = _strategy_configs(cfg).values()
+    return config
 
 
 def test_validation_unknown_strategy_param_fails_run(tmp_path: Path) -> None:
@@ -145,8 +95,7 @@ def test_validation_unknown_strategy_param_fails_run(tmp_path: Path) -> None:
 def test_validation_dotted_param_reaches_config(
     tmp_path: Path, parameters: dict[str, object], expected: dict[str, object]
 ) -> None:
-    """Dot notation used to be dropped (never mapped), silently keeping the default."""
-    config = _captured_config(tmp_path, "1m", parameters)
+    config = _captured_config(tmp_path, parameters)
     for key, value in expected.items():
         assert config[key] == value
 
@@ -177,7 +126,6 @@ def test_validation_run_level_keys_never_reach_config(tmp_path: Path) -> None:
     """
     config = _captured_config(
         tmp_path,
-        "1m",
         {
             "sweep": {"rsi_period": [10, 14]},
             "overfitting_filters": {"min_trades": 10},
@@ -215,7 +163,6 @@ def test_validation_run_level_config_fields_still_reach_config(tmp_path: Path) -
     """Entry/maker knobs are run-level AND compiled config fields: they must arrive."""
     config = _captured_config(
         tmp_path,
-        "1m",
         {
             "entry_order": "post_only",
             "maker_offset_ticks": 2,
@@ -244,24 +191,6 @@ def test_validation_free_form_param_fails_run(tmp_path: Path, key: str) -> None:
     assert _run_status(db, run_id) == "failed"
 
 
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"entry.order": "post_only", "maker.offset.ticks": 2},
-        {"entry.order": "post_only", "maker_offset_ticks": 2, "maker_entry_timeout_bars": 5},
-    ],
-)
-def test_validation_dotted_post_only_resolves_to_post_only_precheck(
-    tmp_path: Path, params: dict[str, object]
-) -> None:
-    """The maker precheck sees the mode the compiled config will get (market twin wiring)."""
-    runner = ValidationRunner(db_path=tmp_path / "s.db", logs_path=tmp_path / "logs")
-    try:
-        assert runner._resolve_maker_params({"parameters": params}) == "post_only"
-    finally:
-        runner.close()
-
-
 def test_validation_dotted_maker_knob_is_range_checked(tmp_path: Path) -> None:
     runner = ValidationRunner(db_path=tmp_path / "s.db", logs_path=tmp_path / "logs")
     try:
@@ -282,48 +211,3 @@ def test_validation_duplicate_maker_spellings_rejected(tmp_path: Path) -> None:
             )
     finally:
         runner.close()
-
-
-def test_validation_dotted_post_only_run_gets_market_twin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A post_only mode spelled ``entry.order`` still runs the market twin and maker notes."""
-    from tests.unit.test_validation_maker_entries import _VALID_DSL, _primary_result
-
-    db = tmp_path / "s.db"
-    state = StateManager(db)
-    sid = state.create_strategy("maker_runner", _VALID_DSL)
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-01-31",
-        parameters={
-            "entry.order": "post_only",
-            "maker_offset_ticks": 2,
-            "maker_entry_timeout_bars": 5,
-        },
-    )
-    state.close()
-    monkeypatch.setattr(ValidationRunner, "_clamp_run_window", lambda self, rc, tf: (rc, None))
-    monkeypatch.setattr(
-        ValidationRunner, "_resolve_detail_timeframe", lambda self, rc, tf, ov: None
-    )
-    runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs")
-    modes: list[object] = []
-
-    def fake(**kw: Any) -> Any:
-        modes.append(kw.get("entry_order_override", "primary"))
-        return _primary_result(**kw)
-
-    monkeypatch.setattr(runner, "_run_backtest", fake)
-    try:
-        result = runner.run(run_id=run_id)
-    finally:
-        runner.close()
-    assert modes == ["primary", "market"]
-    maker = result.notes["maker_entries"]
-    assert isinstance(maker, dict)
-    assert "market_twin" in maker

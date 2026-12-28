@@ -18,8 +18,7 @@ through the watcher alone, with no direct ``_check_kill_switch`` call.
 from __future__ import annotations
 
 import asyncio
-import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -30,22 +29,10 @@ from tests.unit.test_paper_kill_switch_fail_closed import (
     fake_tradingnode,  # noqa: F401  # fixture
     seeded,  # noqa: F401  # fixture
 )
+from tests.unit.test_paper_persistence import _wait_until
 from vibe_quant.paper.guard import HaltReason
 from vibe_quant.paper.kill_switch_monitor import KillSwitchMonitor
 from vibe_quant.paper.node import PaperTradingNode
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-
-async def _wait_until(predicate: Callable[[], bool], timeout_s: float) -> bool:
-    """Poll ``predicate`` without blocking the loop; ``False`` on timeout."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.01)
-    return predicate()
 
 
 @pytest.mark.timing

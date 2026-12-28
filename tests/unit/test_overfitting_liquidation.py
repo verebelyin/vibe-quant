@@ -9,7 +9,6 @@ instead of swallowing it as ``passed_wfa=False``; mode off keeps that swallow).
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.overfitting_harness import seed_run_db
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.errors import DataUnavailableError, LiquidationIntegrityError
 from vibe_quant.overfitting.types import FilterConfig
@@ -34,111 +34,13 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-def _seed_run(tmp_path: Path, *, parameters: dict[str, object]) -> Path:
-    """Minimal state DB with a strategy + run + its stored ``parameters``.
-
-    Also carries the recorded-balance tables the WFA/CV runners read through
-    ``launch_settings.parent_effective_balance`` (R11): run 42 has no sweep rows
-    and one recorded ``backtest_results.starting_balance`` of 1000.0, so these
-    reruns run at 1000 — exactly the default these tests were written against.
-    """
-    db = tmp_path / "state.db"
-    conn = sqlite3.connect(str(db))
-    conn.executescript(
-        """
-        CREATE TABLE strategies (
-            id INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            dsl_config TEXT NOT NULL
-        );
-        CREATE TABLE backtest_runs (
-            id INTEGER PRIMARY KEY,
-            strategy_id INTEGER,
-            symbols TEXT NOT NULL,
-            timeframe TEXT,
-            parameters JSON NOT NULL
-        );
-        CREATE TABLE sweep_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        CREATE TABLE backtest_results (
-            id INTEGER PRIMARY KEY,
-            run_id INTEGER,
-            starting_balance REAL
-        );
-        """
-    )
-    dsl = {"name": "stub", "timeframe": "4h", "indicators": {}}
-    conn.execute(
-        "INSERT INTO strategies (id, name, dsl_config) VALUES (?,?,?)",
-        (1, "stub", json.dumps(dsl)),
-    )
-    conn.execute(
-        "INSERT INTO backtest_runs (id, strategy_id, symbols, timeframe, parameters) "
-        "VALUES (?,?,?,?,?)",
-        (42, 1, json.dumps(["BTCUSDT"]), "4h", json.dumps(parameters)),
-    )
-    conn.execute(
-        "INSERT INTO backtest_results (run_id, starting_balance) VALUES (?,?)", (42, 1000.0)
-    )
-    conn.commit()
-    conn.close()
-    return db
-
-
-class _NoTicks:
-    """``ParentFillTicks`` stand-in: no tick set for any window."""
-
-    def get(self, _start: str, _end: str) -> None:
-        return None
-
-
-class _CaptureRunner:
-    """``NTScreeningRunner`` stand-in capturing the launch it was built with."""
-
-    def __init__(
-        self,
-        dsl_dict: object,
-        symbols: object,
-        start_date: object,
-        end_date: object,
-        catalog_path: object = None,
-        fill_ticks: object = None,
-        launch: object = None,
-    ) -> None:
-        self.launch = launch
-        self.kwargs = {"fill_ticks": fill_ticks, "launch": launch}
-
-    def __call__(self, _params: dict[str, object]) -> object:
-        return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
-
-
-@pytest.fixture
-def capture_runner(monkeypatch: _pytest.MonkeyPatch) -> list[dict[str, object]]:
-    import vibe_quant.screening.nt_runner as ntr
-    import vibe_quant.screening.pipeline as sp
-
-    captured: list[dict[str, object]] = []
-
-    def _build(**kwargs: object) -> _CaptureRunner:
-        runner = _CaptureRunner(**kwargs)
-        captured.append(runner.kwargs)
-        return runner
-
-    monkeypatch.setattr(ntr, "NTScreeningRunner", _build)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: _NoTicks())
-    return captured
-
-
 def test_wfa_runner_reads_liquidation_settings(
     tmp_path: Path, capture_runner: list[dict[str, object]]
 ) -> None:
     """E14: WFA builds from_params(screening run parameters) and forwards it."""
     from vibe_quant.overfitting.nt_runner import NTWFARunner
 
-    db = _seed_run(tmp_path, parameters={"liquidation_mode": "isolated", "leverage": 20})
+    db = seed_run_db(tmp_path, parameters={"liquidation_mode": "isolated", "leverage": 20})
     runner = NTWFARunner(run_id=42, db_path=db)
     runner.backtest("x", date(2024, 2, 1), date(2024, 3, 1), {})
 
@@ -152,7 +54,7 @@ def test_cv_runner_reads_liquidation_settings(
     """E14: the CV runner reads the run parameters the same way."""
     from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 
-    db = _seed_run(tmp_path, parameters={"liquidation_mode": "cross", "leverage": 50})
+    db = seed_run_db(tmp_path, parameters={"liquidation_mode": "cross", "leverage": 50})
     monkeypatch.setattr(NTPurgedKFoldRunner, "_load_bar_timestamps", lambda _self: None)
     runner = NTPurgedKFoldRunner(run_id=42, db_path=db, catalog_path=tmp_path / "catalog")
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
@@ -263,24 +165,6 @@ def test_wfa_data_unavailable_error_propagates_mode_off(tmp_path: Path) -> None:
     conn.close()
     assert rows
     assert all(row[0] is None for row in rows)
-
-
-def test_wfa_aux_data_unavailable_error_propagates(tmp_path: Path) -> None:
-    """An AuxDataUnavailableError (a DataUnavailableError subclass) propagates."""
-    from vibe_quant.dsl.aux_data import AuxDataUnavailableError
-    from vibe_quant.overfitting.pipeline import OverfittingPipeline
-
-    exc = AuxDataUnavailableError("aux series missing for BTCUSDT")
-    db, rid = _seed_pipeline_run(tmp_path, parameters={"liquidation_mode": "off"})
-    pipeline = OverfittingPipeline(db, wfa_runner=_RaisingRunner(exc))
-    try:
-        with pytest.raises(AuxDataUnavailableError, match="aux series missing") as caught:
-            pipeline.run(rid, config=_wfa_only_config())
-    finally:
-        pipeline.close()
-
-    # Identity, not just a message prefix (the subclass must not be re-wrapped).
-    assert caught.value is exc
 
 
 @pytest.mark.parametrize(("is_robust", "expected"), [(True, 2), (False, 0)])

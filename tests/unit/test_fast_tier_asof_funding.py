@@ -20,15 +20,42 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.unit.fast_tier_harness import (
+    asof_column as _asof_column,
+)
+from tests.unit.fast_tier_harness import (
+    bar_type as _bar_type,
+)
+from tests.unit.fast_tier_harness import (
+    bits as _bits,
+)
+from tests.unit.fast_tier_harness import (
+    capture_nt_positions,
+    wired_strategy,
+)
+from tests.unit.fast_tier_harness import (
+    feed_reference as _feed_reference,
+)
+from tests.unit.fast_tier_harness import (
+    fills as _fills,
+)
+from tests.unit.fast_tier_harness import (
+    frame as _frame,
+)
+from tests.unit.fast_tier_harness import (
+    genome as _genome,
+)
+from tests.unit.fast_tier_harness import (
+    instrument_id as _instrument_id,
+)
+from tests.unit.fast_tier_harness import (
+    ts_init as _ts_init,
+)
 from vibe_quant.dsl import aux_data
-from vibe_quant.dsl.compiler import StrategyCompiler
-from vibe_quant.dsl.indicators import pta_lookback
-from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.dsl.pta_buffer import PtaBuffer
-from vibe_quant.dsl.pta_replay import asof_context_columns, bar_close_ns
+from vibe_quant.dsl.pta_replay import bar_close_ns
 from vibe_quant.fast_tier import fallbacks
 from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
-from vibe_quant.fast_tier.signals import Signals, compute_signals, load_bars
+from vibe_quant.fast_tier.signals import compute_signals, load_bars
 from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
 
 if TYPE_CHECKING:
@@ -42,14 +69,6 @@ ARCHIVE = REPO / "data" / "archive" / "raw_data.db"
 MIN = 60_000_000_000
 
 
-def _instrument_id(symbol: str) -> str:
-    return f"{symbol}-PERP.BINANCE"
-
-
-def _bar_type(symbol: str) -> str:
-    return f"{_instrument_id(symbol)}-1-MINUTE-LAST-EXTERNAL"
-
-
 def _skip_without_data(symbol: str) -> None:
     """Skip (never fail) when this symbol's 1m catalog bars or the archive are absent."""
     if not (CATALOG / "data" / "bar" / _bar_type(symbol)).is_dir():
@@ -58,130 +77,19 @@ def _skip_without_data(symbol: str) -> None:
         pytest.skip("needs the funding/klines archive")
 
 
-@pytest.fixture
-def _aux_data() -> Any:
-    """Point aux lookups at the repo catalog/archive and restore the globals after."""
-    aux_data.configure(ARCHIVE, CATALOG)
-    try:
-        yield
-    finally:
-        aux_data.configure(None, None)
-
-
-# ---------------------------------------------------------------------------
-# Harness: the generated strategy, its generated feed, and the as-of column.
-# ---------------------------------------------------------------------------
-
-
 def _strategy(symbol: str, indicator: str, params: dict[str, object], cap: int) -> Any:
     """A generated 1m strategy whose ``_pta_*`` state mirrors what its ``__init__`` builds."""
-    indicators: dict[str, dict[str, Any]] = {"ind": {"type": indicator, **params}}
-    dsl = validate_strategy_dict(
-        {
-            "name": "funding_asof",
-            "timeframe": "1m",
-            "indicators": indicators,
-            "entry_conditions": {"long": ["ind > 0"]},
-            "exit_conditions": {"long": ["ind < 0"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 0.8},
-            "take_profit": {"type": "fixed_pct", "percent": 1.0},
-        }
+    return wired_strategy(
+        {"ind": {"type": indicator, **params}},
+        instrument_id=_instrument_id(symbol),
+        entry="ind > 0",
+        exit_="ind < 0",
+        cap=cap,
     )
-    module = StrategyCompiler().compile_to_module(dsl)
-    cls = next(v for k, v in vars(module).items() if k.endswith("Strategy") and k != "Strategy")
-    config_cls = getattr(module, cls.__name__.removesuffix("Strategy") + "Config")
-    harness = type("Wired", (cls,), {"config": config_cls(instrument_id=_instrument_id(symbol))})
-    inst: Any = harness.__new__(harness)
-    effective = {k: v for k, v in indicators["ind"].items() if k != "type"}
-    inst._pta_values = {}
-    inst._prev_values = {}
-    inst._last_close = 0.0
-    inst._pta_params = {"ind": effective}
-    inst._pta_lookback = {"ind": pta_lookback(indicator, effective)}
-    inst._pta_buffer_cap = {"1m": cap}
-    inst._pta_bufs = {"1m": PtaBuffer(cap, with_close_ns=True)}
-    inst._pta_step_ns = {"1m": MIN}
-    return inst
 
 
 def _bars(symbol: str, start: str, end: str) -> list[Bar]:
     return load_bars(str(CATALOG), _bar_type(symbol), start, end)
-
-
-def _frame(bars: list[Bar]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            c: [float(getattr(b, c)) for b in bars]
-            for c in ("open", "high", "low", "close", "volume")
-        }
-    )
-
-
-def _ts_init(bars: list[Bar]) -> np.ndarray:
-    return np.fromiter((int(b.ts_init) for b in bars), dtype=np.int64, count=len(bars))
-
-
-def _bits(values: Any) -> np.ndarray:
-    return np.asarray(values, dtype=np.float64).view(np.int64)
-
-
-def _asof_column(
-    symbol: str,
-    indicator: str,
-    params: dict[str, object],
-    frame: pd.DataFrame,
-    close: np.ndarray | None = None,
-) -> tuple[np.ndarray, int]:
-    """The as-of column of ``ind`` over ``frame`` (and the frame's own close times)."""
-    if close is None:
-        raise AssertionError("close times are required")
-    [(key, column, first)] = asof_context_columns(
-        {"ind": params},
-        {"ind": (indicator, "1m")},
-        "1m",
-        frame,
-        close,
-        _instrument_id(symbol),
-    )
-    assert key == "ind"
-    assert frame.attrs == {}, "the shared frame must not be mutated"
-    return column, first
-
-
-def _feed_reference(strategy: Any, bars: list[Bar]) -> tuple[Signals, np.ndarray]:
-    """One pass of ``compute_signals``' loop with the values the generated feed writes.
-
-    Returns the signals and ``_pta_values["ind"]`` after each bar's REAL generated
-    ``_feed_pta_buffer`` (NT's own values, NaN included).
-    """
-    n = len(bars)
-    ready = np.zeros(n, dtype=bool)
-    le = np.zeros(n, dtype=bool)
-    se = np.zeros(n, dtype=bool)
-    lx = np.zeros(n, dtype=bool)
-    sx = np.zeros(n, dtype=bool)
-    fed = np.empty(n, dtype=np.float64)
-    checks = [
-        getattr(strategy, name, None)
-        for name in (
-            "_check_long_entry",
-            "_check_short_entry",
-            "_check_long_exit",
-            "_check_short_exit",
-        )
-    ]
-    for i, bar in enumerate(bars):
-        strategy._feed_pta_buffer("1m", bar)
-        fed[i] = strategy._pta_values["ind"]
-        strategy._last_close = float(bar.close)
-        if not strategy._indicators_ready():
-            continue
-        ready[i] = True
-        for out, check in zip((le, se, lx, sx), checks, strict=True):
-            if check is not None:
-                out[i] = check(bar)
-        strategy._update_prev_values(bar)
-    return Signals(ready, le, se, lx, sx), fed
 
 
 CASES = [
@@ -191,11 +99,6 @@ CASES = [
     ("HYPEUSDT", "FUNDING_Z", {"period": 30}),
 ]
 CASE_IDS = ["ZEC_FUNDING_8h", "ZEC_FUNDING_Z_8h", "HYPE_FUNDING_4h", "HYPE_FUNDING_Z_4h"]
-
-
-# ---------------------------------------------------------------------------
-# Per-bar equality and the bar-frame half of no look-ahead, from ONE generated-feed pass.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("symbol", "indicator", "params"), CASES, ids=CASE_IDS)
@@ -503,11 +406,6 @@ def test_past_values_uses_only_settlements_at_or_before_the_close(syn_archive: P
     assert not np.isnan(before_z[12]) and np.isnan(moved_z[12]), "stale derived cache"
 
 
-# ---------------------------------------------------------------------------
-# A NaN funding answer is a value (never held) on both paths.
-# ---------------------------------------------------------------------------
-
-
 def test_nan_funding_value_is_written_not_held(
     _aux_data: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -551,28 +449,6 @@ def test_nan_funding_value_is_written_not_held(
     assert np.array_equal(fast.long_exit, reference.long_exit)
 
 
-# ---------------------------------------------------------------------------
-# End to end: fills, metrics and every other result key equal to NT, zero fallbacks.
-# ---------------------------------------------------------------------------
-
-
-def _genome(indicator: str, params: dict[str, float], threshold: float) -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    return StrategyChromosome(
-        entry_genes=[StrategyGene(indicator, params, ConditionType.GT, threshold)],
-        exit_genes=[StrategyGene("WILLR", {"period": 14.0}, ConditionType.GT, -20.0)],
-        stop_loss_pct=0.8,
-        take_profit_pct=1.0,
-        direction=Direction.LONG,
-    )
-
-
 E2E = [
     ("ZECUSDT", _genome("FUNDING", {"period": 6.0}, 0.0)),
     ("ZECUSDT", _genome("FUNDING_Z", {"period": 30.0}, -1.0)),
@@ -583,26 +459,9 @@ E2E_IDS = ["ZEC_FUNDING_8h", "ZEC_FUNDING_Z_8h", "HYPE_FUNDING_4h", "HYPE_FUNDIN
 
 # One day (3 settlements at 8h, 6 at 4h): every genome trades on 2026-03-06 (112 to 145 trades).
 E2E_START, E2E_END = "2026-03-06", "2026-03-07"
-METRICS = ("total_trades", "total_return", "sharpe_ratio", "profit_factor", "max_drawdown")
 
 
-def _fills(positions: list[Any]) -> list[tuple[Any, ...]]:
-    out = []
-    for pos in sorted(positions, key=lambda p: int(p.ts_opened)):
-        for f in pos.events:
-            out.append(
-                (
-                    int(f.ts_event),
-                    f.order_side.name,
-                    f.order_type.name,
-                    str(f.last_qty),
-                    str(f.last_px),
-                    str(f.commission),
-                )
-            )
-    return out
-
-
+@pytest.mark.slow(reason="one real NT engine run per genome, ~2 s alone")
 @pytest.mark.usefixtures("_aux_data")
 @pytest.mark.parametrize(("symbol", "genome"), E2E, ids=E2E_IDS)
 def test_genome_matches_nt_with_no_fallback(
@@ -610,18 +469,7 @@ def test_genome_matches_nt_with_no_fallback(
 ) -> None:
     """Fills, every result value and MTM bytes equal NT's; no NT fallback recorded."""
     _skip_without_data(symbol)
-    from vibe_quant.screening import nt_runner
-    from vibe_quant.validation.extraction import all_positions
-
-    captured: dict[str, list[Any]] = {}
-    original = nt_runner.NTScreeningRunner._extract_metrics
-
-    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
-        captured["positions"] = all_positions(engine)
-        return original(self, params, bt_result, engine, *a, **k)
-
-    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
-
+    captured = capture_nt_positions(monkeypatch)
     fallbacks.clear()
     fast_fn = FastBacktestFn([symbol], "1m", E2E_START, E2E_END, collect_daily_returns=True)
     fast = fast_fn._run_single(genome, E2E_START, E2E_END)
@@ -635,7 +483,6 @@ def test_genome_matches_nt_with_no_fallback(
     assert fallbacks.summary() == {"total": 0, "by_reason": {}}
     assert nt["total_trades"] > 0
     assert nt_fills == fast_fills
-    assert {m: nt[m] for m in METRICS} == {m: fast[m] for m in METRICS}
     assert fast.keys() == nt.keys()
     for key in fast:
         if key == "mtm_daily_returns":

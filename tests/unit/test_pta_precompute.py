@@ -27,6 +27,7 @@ from tests.unit.pta_stream_harness import (
     run_stream,
     stream_buffer_caps,
 )
+from tests.unit.test_pta_replay import _PTA_CANDIDATES, _bars_for
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
 from vibe_quant.dsl.pta_replay import (
     PtaPrecomputed,
@@ -42,41 +43,9 @@ Specs = dict[str, tuple[str, dict[str, object], str]]
 POISON = 12345.0
 
 
-def _candidates() -> list[str]:
-    names: list[str] = []
-    for name in sorted(indicator_registry.list_indicators()):
-        spec = indicator_registry.get(name)
-        if (
-            spec is not None
-            and spec.compute_fn is not None
-            and spec.nt_class is None  # an NT-class spec compiles through the NT indicator path
-            and not spec.needs_context
-        ):
-            names.append(name)
-    return names
-
-
-_PTA_CANDIDATES = _candidates()
-
-
 def test_registry_has_the_sixteen_buffered_compute_specs() -> None:
     """Guard against the parametrisation silently shrinking."""
     assert len(_PTA_CANDIDATES) >= 16
-
-
-def _bars_for(cap: int) -> int:
-    """Bars that cross buffer trims for a rolling ``cap`` (trim k lands at ``cap + k*(cap//4 + 1)``).
-
-    Two trims for the common caps (400..800: the first grows past the cap, the second
-    starts from the steady state), one for 800 < cap <= 2000. A cap above 2000 (the
-    RAMS / TREND_ENSEMBLE defaults) would need 3100+ bars of whole-window recomputes per
-    case: it runs 700 bars (2.8x its lookback) of warm-up only (TREND_ENSEMBLE
-    max_lookback 60 crosses trims at a small cap).
-    """
-    if cap > 2000:
-        return 700
-    trims = 2 if cap <= 800 else 1
-    return cap + trims * (cap // 4 + 1) + 25
 
 
 def _cap(name: str, params: dict[str, object] | None = None) -> int:
@@ -482,7 +451,6 @@ def test_strategy_pta_columns_rejects_unreplayable_indicator() -> None:
         strategy_pta_columns(
             {"ind": {}}, {"ind": ("NATR", "1m")}, {"1m": 0}, "1m", frame
         )  # no compute_fn
-    assert issubclass(PtaReplayUnsupported, ValueError)
 
 
 def test_strategy_pta_columns_selects_by_timeframe_and_uses_replay_hook() -> None:

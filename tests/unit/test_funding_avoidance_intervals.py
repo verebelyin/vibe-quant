@@ -19,25 +19,18 @@ from __future__ import annotations
 import logging
 import types
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import AccountType, OmsType
-from nautilus_trader.model.identifiers import Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import Price, Quantity
 
-from tests.unit.test_audit_dsl_medium import _filter_dsl, _Recorder
+from tests.unit.test_audit_dsl_medium import _filter_dsl, _Recorder, _run
 from vibe_quant.data.archive import RawDataArchive
-from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError, is_funding_settlement
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.funding import clear_rate_cache
 
 if TYPE_CHECKING:
@@ -167,8 +160,8 @@ def test_settlement_rule_rows(tmp_path: Path) -> None:
     )
     _configure(path)
 
-    def settles(hh: int, mm: int = 0) -> bool:
-        return is_funding_settlement(SOL, _ns(f"{d}T{hh:02d}:{mm:02d}:00"))
+    def settles(hh: int) -> bool:
+        return is_funding_settlement(SOL, _ns(f"{d}T{hh:02d}:00:00"))
 
     assert settles(4) is True  # row 04:00 itself: ">=" is inclusive (a ">" would pick 8h)
     assert settles(8) is True  # the 07:59:59.996 row rounds onto 08:00 and is a 4h row
@@ -407,36 +400,12 @@ def _hype_hour_bars(count: int) -> list[Bar]:
     ]
 
 
-def _run_hype(dsl: dict[str, Any], bars: list[Bar]) -> Any:
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(1_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        bar_execution=True,
-    )
-    engine.add_instrument(create_instrument("HYPEUSDT"))
-    engine.add_data(bars)
-    module = StrategyCompiler().compile_to_module(validate_strategy_dict(dsl))
-    cn = _to_class_name(dsl["name"])
-    base = getattr(module, f"{cn}Strategy")
-    cls = type("Probe", (_Recorder, base), {})
-    strat = cls(getattr(module, f"{cn}Config")(instrument_id=HYPE))
-    engine.add_strategy(strat)
-    engine.run()
-    engine.dispose()
-    return strat
-
-
 def test_hype_1h_run_blocks_six_closes(tmp_path: Path) -> None:
     """A HYPE 1h strategy never enters at the six 4h-grid closes (old code: only 3)."""
     hype = [(t, 4) for d in ("2023-12-31", "2024-01-01", "2024-01-02") for t in _day_rows(d, 4)]
     _configure(_archive(tmp_path / "a.db", {"HYPEUSDT": hype}))
     dsl = _filter_dsl("fa_hype", avoid_around_funding={"enabled": True})
-    strat = _run_hype(dsl, _hype_hour_bars(48))
+    strat = _run(dsl, _hype_hour_bars(48), _Recorder, symbol="HYPEUSDT")
 
     assert {0, 4, 8, 12, 16, 20}.isdisjoint(strat.entry_hours)
     assert {1, 5, 9, 13, 17, 21} <= set(strat.entry_hours)

@@ -3,26 +3,20 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path  # noqa: TCH003
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.paper.persistence import StateCheckpoint, StatePersistence
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from pathlib import Path
 
+    from httpx import AsyncClient
 
-@pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
 
 
 @pytest.fixture(autouse=True)
@@ -30,29 +24,6 @@ def _redirect_default_db(tmp_db: Path, monkeypatch: pytest.MonkeyPatch):
     """Point the connection-default DB at tmp_db for this test module."""
     monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", tmp_db)
     yield
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 def _write_checkpoint(
@@ -151,16 +122,14 @@ DSL = {
 
 
 class StartCtx:
-    def __init__(
-        self, ac: AsyncClient, state: StateManager, jobs: BacktestJobManager, tmp: Path
-    ) -> None:
-        self.ac = ac
-        self.state = state
-        self.jobs = jobs
-        self.tmp = tmp
-        self.launched: list[list[str]] = []
-        self.strategy_id = state.create_strategy("test_strategy", DSL)
-        self.validation_run = state.create_backtest_run(
+    def __init__(self, rig: Any) -> None:
+        self.ac = rig.ac
+        self.state = rig.state
+        self.jobs = rig.jobs
+        self.tmp = rig.tmp
+        self.launched: list[list[str]] = rig.launched
+        self.strategy_id = self.state.create_strategy("test_strategy", DSL)
+        self.validation_run = self.state.create_backtest_run(
             strategy_id=self.strategy_id,
             run_mode="validation",
             symbols=["BTCUSDT"],
@@ -169,7 +138,7 @@ class StartCtx:
             end_date="2024-12-31",
             parameters={},
         )
-        state.update_backtest_run_status(self.validation_run, "completed")
+        self.state.update_backtest_run_status(self.validation_run, "completed")
 
     def config_for(self, run_id: int) -> dict[str, Any]:
         path = self.tmp / "paper_configs" / f"paper_{run_id}.json"
@@ -178,45 +147,8 @@ class StartCtx:
 
 
 @pytest.fixture()
-def api_env(tmp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(
-        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
-    )
-    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
-    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
-    return tmp_db
-
-
-@pytest.fixture()
-async def start_ctx(
-    api_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[StartCtx]:
-    app = create_app()
-    state = StateManager(db_path=api_env)
-    _ = state.conn
-    jobs = BacktestJobManager(db_path=api_env)
-    ws = ConnectionManager()
-    await ws.start()
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        c = StartCtx(ac, state, jobs, tmp_path)
-
-        def fake_start_job(
-            run_id: int, job_type: str, command: list[str], log_file: str | None = None
-        ) -> int:
-            c.launched.append(command)
-            return 4242
-
-        monkeypatch.setattr(jobs, "start_job", fake_start_job)
-        yield c
-    await ws.stop()
-    jobs.close()
-    state.close()
+def start_ctx(paper_api_rig: Any) -> StartCtx:
+    return StartCtx(paper_api_rig)
 
 
 @pytest.mark.parametrize("flag", ["start_fresh", "confirm_fresh_live", "trade_alerts"])

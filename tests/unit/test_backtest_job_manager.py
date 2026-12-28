@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
-from vibe_quant.db import StateManager
+from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs import (
     BacktestJobManager,
     JobInfo,
@@ -23,9 +23,35 @@ from vibe_quant.jobs import (
 )
 
 
-class TestJobInfo:
-    """Tests for JobInfo dataclass."""
+@pytest.fixture
+def manager(tmp_path: Path) -> Generator[BacktestJobManager]:
+    mgr = BacktestJobManager(tmp_path / "jobs.db")
+    yield mgr
+    mgr.close()
 
+
+@pytest.fixture
+def state_manager(tmp_path: Path) -> Generator[StateManager]:
+    mgr = StateManager(tmp_path / "jobs.db")
+    yield mgr
+    mgr.close()
+
+
+@pytest.fixture
+def run_id(state_manager: StateManager) -> int:
+    strategy_id = state_manager.create_strategy(name="test_strat", dsl_config={})
+    return state_manager.create_backtest_run(
+        strategy_id=strategy_id,
+        run_mode="screening",
+        symbols=["BTCUSDT-PERP"],
+        timeframe="5m",
+        start_date="2024-01-01",
+        end_date="2024-12-31",
+        parameters={},
+    )
+
+
+class TestJobInfo:
     def test_is_stale_when_running_no_heartbeat(self) -> None:
         """Running job with no heartbeat and old start is stale."""
         old_time = datetime.now(UTC) - timedelta(seconds=200)
@@ -42,7 +68,6 @@ class TestJobInfo:
         assert info.is_stale is True
 
     def test_is_not_stale_when_recent_heartbeat(self) -> None:
-        """Running job with recent heartbeat is not stale."""
         recent = datetime.now(UTC) - timedelta(seconds=10)
         info = JobInfo(
             run_id=1,
@@ -73,39 +98,6 @@ class TestJobInfo:
 
 
 class TestBacktestJobManager:
-    """Tests for BacktestJobManager."""
-
-    @pytest.fixture
-    def manager(self, tmp_path: Path) -> Generator[BacktestJobManager]:
-        """Create BacktestJobManager with temp database."""
-        db_path = tmp_path / "jobs.db"
-        mgr = BacktestJobManager(db_path)
-        yield mgr
-        mgr.close()
-
-    @pytest.fixture
-    def state_manager(self, tmp_path: Path) -> Generator[StateManager]:
-        """Create StateManager with same temp database."""
-        # Use same db_path as manager
-        db_path = tmp_path / "jobs.db"
-        mgr = StateManager(db_path)
-        yield mgr
-        mgr.close()
-
-    @pytest.fixture
-    def run_id(self, state_manager: StateManager) -> int:
-        """Create a backtest run for testing."""
-        strategy_id = state_manager.create_strategy(name="test_strat", dsl_config={})
-        return state_manager.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT-PERP"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={},
-        )
-
     def test_start_job_spawns_process(
         self,
         manager: BacktestJobManager,
@@ -142,7 +134,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """start_job updates backtest_runs table."""
         pid = manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -161,7 +152,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """start_job raises error if job already running."""
         manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -184,7 +174,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """kill_job terminates running process."""
         manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -212,7 +201,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """kill_job returns False if job not running."""
         # No job registered
         assert manager.kill_job(run_id) is False
 
@@ -260,7 +248,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """mark_completed sets status to completed."""
         manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -282,7 +269,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """mark_completed with error sets status to failed."""
         manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -304,7 +290,6 @@ class TestBacktestJobManager:
         state_manager: StateManager,
         run_id: int,
     ) -> None:
-        """sync_job_status detects dead process."""
         manager.start_job(
             run_id=run_id,
             job_type="screening",
@@ -329,41 +314,12 @@ class TestBacktestJobManager:
 
 
 class TestStaleJobDetection:
-    """Tests for stale job detection and cleanup."""
-
-    @pytest.fixture
-    def manager(self, tmp_path: Path) -> Generator[BacktestJobManager]:
-        """Create BacktestJobManager with temp database."""
-        db_path = tmp_path / "stale.db"
-        mgr = BacktestJobManager(db_path)
-        yield mgr
-        mgr.close()
-
-    @pytest.fixture
-    def state_manager(self, tmp_path: Path) -> Generator[StateManager]:
-        """Create StateManager with same temp database."""
-        db_path = tmp_path / "stale.db"
-        mgr = StateManager(db_path)
-        yield mgr
-        mgr.close()
-
     def test_cleanup_stale_jobs(
         self,
         manager: BacktestJobManager,
-        state_manager: StateManager,
+        run_id: int,
     ) -> None:
         """cleanup_stale_jobs kills and marks stale jobs."""
-        strategy_id = state_manager.create_strategy(name="cleanup_test", dsl_config={})
-        run_id = state_manager.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT-PERP"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={},
-        )
-
         pid = manager.start_job(
             run_id=run_id,
             job_type="screening",

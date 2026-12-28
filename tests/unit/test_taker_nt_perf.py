@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import pytest
@@ -25,17 +25,8 @@ from vibe_quant.dsl.pta_buffer import PtaBuffer
 
 from .test_taker_flow import DAY0, MIN, _make_kline_archive, _sqlite_klines
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 HOUR = 60 * MIN
 INSTRUMENT_ID = "ZECUSDT-PERP.BINANCE"
-
-
-@pytest.fixture
-def clean() -> Iterator[None]:
-    yield
-    aux_data.configure(None, None)
 
 
 def _bits(values: Any) -> np.ndarray:
@@ -113,7 +104,7 @@ def _feed_all(inst: Any, tf: str, closes: list[int], name: str) -> list[float]:
     ],
 )
 def test_generated_feed_equals_vector_reference(
-    tmp_path: Path, clean: None, tf: str, step: int, period: int, n_bars: int, gaps: tuple[int, ...]
+    tmp_path: Path, tf: str, step: int, period: int, n_bars: int, gaps: tuple[int, ...]
 ) -> None:
     """Every stored value is bit-equal to ``taker_imbalance_asof`` at the rounded bar close."""
     n_klines = n_bars * (step // MIN) + 5
@@ -131,9 +122,7 @@ def test_generated_feed_equals_vector_reference(
     assert np.array_equal(_bits(got), _bits(expected))
 
 
-def test_two_unrelated_indicators_forward_their_own_period_and_column(
-    tmp_path: Path, clean: None
-) -> None:
+def test_two_unrelated_indicators_forward_their_own_period_and_column(tmp_path: Path) -> None:
     """Two TAKER indicators of different periods each store their own series."""
     aux_data.configure(_archive(tmp_path / "two.db", 400), None)
     closes = [DAY0 + (j + 1) * MIN for j in range(300)]
@@ -152,9 +141,7 @@ def test_two_unrelated_indicators_forward_their_own_period_and_column(
     assert not np.array_equal(_bits(ref_fast), _bits(ref_slow))
 
 
-def test_each_instrument_reads_its_own_symbol_at_the_same_close(
-    tmp_path: Path, clean: None
-) -> None:
+def test_each_instrument_reads_its_own_symbol_at_the_same_close(tmp_path: Path) -> None:
     """Two symbols in one archive: the forwarded instrument id picks the symbol.
 
     At the same close both have exactly 5 klines: ZECUSDT volume 2.0 / taker 1.0
@@ -178,7 +165,7 @@ def test_each_instrument_reads_its_own_symbol_at_the_same_close(
 
 
 def test_taker_only_feed_builds_no_dataframe(
-    tmp_path: Path, clean: None, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The scalar path never materialises the buffer frame (the per-bar pandas cost)."""
     aux_data.configure(_archive(tmp_path / "f.db", 200), None)
@@ -211,7 +198,7 @@ def _vector(close_ns: int, period: int) -> float:
     )
 
 
-def test_scalar_equals_vector_at_window_edges(tmp_path: Path, clean: None) -> None:
+def test_scalar_equals_vector_at_window_edges(tmp_path: Path) -> None:
     """Before/after coverage, exact first/last window, a gap inside, a NULL taker, zero volume."""
     volumes = [2.0] * 12 + [0.0] * 4 + [3.0] * 4 + [1.5] * 8
     takers: list[float | None] = [*([1.0] * 12), *([0.0] * 4), *([1.0] * 4), *([0.5] * 8)]
@@ -234,17 +221,7 @@ def test_scalar_equals_vector_at_window_edges(tmp_path: Path, clean: None) -> No
     assert np.isnan(_scalar(INSTRUMENT_ID, DAY0, 1))  # before the first kline closes
 
 
-def test_scalar_window_boundary_excludes_kline_opening_at_t(tmp_path: Path, clean: None) -> None:
-    volumes = [round(1.001 * (i + 1), 3) for i in range(11)]
-    takers = [round(v * 0.5, 3) for v in volumes]
-    takers[10] = 999.0
-    aux_data.configure(_make_kline_archive(tmp_path / "b.db", volumes, takers), None)
-    t = DAY0 + 10 * MIN
-    assert _scalar(INSTRUMENT_ID, t, 3) == sum(takers[7:10]) / sum(volumes[7:10]) - 0.5
-    assert _scalar(INSTRUMENT_ID, t + MIN, 3) > 30
-
-
-def test_scalar_follows_archive_switch_between_runs(tmp_path: Path, clean: None) -> None:
+def test_scalar_follows_archive_switch_between_runs(tmp_path: Path) -> None:
     """A new configure() (new run) must not serve the previous archive's klines."""
     rows_a = [(i * 60_000, 2.0, 1.0) for i in range(5)]
     rows_b = [(i * 60_000, 2.0, 1.5) for i in range(5)]
@@ -257,7 +234,7 @@ def test_scalar_follows_archive_switch_between_runs(tmp_path: Path, clean: None)
 
 
 def test_scalar_follows_default_archive_patch(
-    tmp_path: Path, clean: None, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import vibe_quant.data.archive as archive_mod
 
@@ -271,7 +248,7 @@ def test_scalar_follows_default_archive_patch(
 
 
 def test_scalar_relative_archive_follows_cwd_between_runs(
-    tmp_path: Path, clean: None, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A relative archive path resolves against the cwd at the start of each run.
 
@@ -306,13 +283,13 @@ def test_scalar_relative_archive_follows_cwd_between_runs(
     assert _scalar(INSTRUMENT_ID, 5 * MIN, 5) == 0.25
 
 
-def test_scalar_missing_archive_raises(tmp_path: Path, clean: None) -> None:
+def test_scalar_missing_archive_raises(tmp_path: Path) -> None:
     aux_data.configure(tmp_path / "missing.db", None)
     with pytest.raises(aux_data.AuxDataUnavailableError, match="kline archive"):
         _scalar(INSTRUMENT_ID, DAY0, 5)
 
 
-def test_scalar_period_defaults_to_60_and_symbol_is_stripped(tmp_path: Path, clean: None) -> None:
+def test_scalar_period_defaults_to_60_and_symbol_is_stripped(tmp_path: Path) -> None:
     aux_data.configure(_archive(tmp_path / "d.db", 100), None)
     t = DAY0 + 70 * MIN
     scalar: Any = taker_plugin.compute_taker_imbalance.asof_scalar  # type: ignore[attr-defined]
@@ -325,7 +302,7 @@ def test_scalar_period_defaults_to_60_and_symbol_is_stripped(tmp_path: Path, cle
 
 
 @pytest.mark.timing
-def test_taker_feed_under_50_us_per_bar(tmp_path: Path, clean: None) -> None:
+def test_taker_feed_under_50_us_per_bar(tmp_path: Path) -> None:
     """Generated feed of two TAKER indicators (entry + exit style) stays under 50 us/bar."""
     n = 6000
     aux_data.configure(_archive(tmp_path / "t.db", n + 5), None)

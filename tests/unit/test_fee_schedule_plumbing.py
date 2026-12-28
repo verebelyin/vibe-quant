@@ -17,7 +17,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.discovery_harness import (
+    champion_chromosome,
+    champion_fitness,
+    champion_holdout,
+)
 from tests.unit.test_run_discovery import drive_run_discovery
+from tests.unit.test_screening_liquidation_pipeline import _dsl as _minimal_dsl
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import LiquidationSettings
@@ -25,30 +31,12 @@ from vibe_quant.liquidation_settings import LiquidationSettings
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from vibe_quant.dsl.schema import StrategyDSL
+    from nautilus_trader.backtest.engine import BacktestEngine
 
 BNB = FeeSchedule(tier="VIP0", bnb_discount=True)
 _POST_ONLY = "post_only"
 # Every spelling that is not exactly "market" must be refused (fail closed).
 _NON_MARKET = ["post_only", "POST_ONLY", "limit", "", "Market", "None"]
-
-_MINIMAL_YAML = """
-name: plumbing_probe
-timeframe: 5m
-indicators:
-  rsi:
-    type: RSI
-    period: 14
-entry_conditions:
-  long:
-    - rsi < 30
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
 
 
 # ---------------------------------------------------------------------------
@@ -66,8 +54,8 @@ def test_screening_runner_default_schedule_is_bnb() -> None:
     venue = runner._venue_config()
     assert venue.fee_schedule == FeeSchedule()
     assert not venue.fee_schedule.is_instrument_rate
-    assert venue.taker_fee == Decimal("0.00045")
-    assert venue.maker_fee == Decimal("0.00018")
+    assert venue.fee_schedule.taker_rate == Decimal("0.00045")
+    assert venue.fee_schedule.maker_rate == Decimal("0.00018")
 
     built = create_backtest_venue_config(venue)
     assert built.fee_model.fee_model_path == ("vibe_quant.validation.fee_model:ScheduleFeeModel")
@@ -78,12 +66,7 @@ def test_screening_runner_default_schedule_is_bnb() -> None:
 
 
 def test_discovery_refuses_post_only() -> None:
-    """The discovery CLI factory and NTBacktestFn both refuse post-only."""
-    from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.discovery.run import _make_nt_backtest_fn
-
-    with pytest.raises(ValueError, match="validation-only"):
-        NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-02-01", entry_order=_POST_ONLY)
 
     with pytest.raises(ValueError, match="validation-only"):
         _make_nt_backtest_fn(
@@ -165,17 +148,6 @@ def test_discovery_notes_record_fee_schedule() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Screening pipeline run parameters
-# ---------------------------------------------------------------------------
-
-
-def _minimal_dsl() -> StrategyDSL:
-    from vibe_quant.dsl import parse_strategy_string
-
-    return parse_strategy_string(_MINIMAL_YAML)
-
-
-# ---------------------------------------------------------------------------
 # Fail-closed guard: only the literal "market" passes
 # ---------------------------------------------------------------------------
 
@@ -236,14 +208,7 @@ def _run_live_discovery_cli(
     import vibe_quant.discovery.run as discovery_run
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
-    from vibe_quant.discovery.fitness import FitnessResult
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-    from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult, HoldoutResult
+    from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult
 
     built: list[Any] = []
     real_init = NTBacktestFn.__init__
@@ -260,20 +225,9 @@ def _run_live_discovery_cli(
     monkeypatch.setattr(NTBacktestFn, "__call__", lambda self, chrom: dict(metrics))
     monkeypatch.setattr(discovery_run, "_check_data_available", lambda syms: True)
 
-    chrom = StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0, take_profit_pct=4.0, direction=Direction.SHORT,
-    )  # fmt: skip
-    fit = FitnessResult(
-        sharpe_ratio=1.5, max_drawdown=0.05, profit_factor=1.8, total_trades=100,
-        total_return=0.10, complexity_penalty=0.0, overtrade_penalty=0.0,
-        sl_tp_penalty=0.0, raw_score=1.0, adjusted_score=1.0,
-        passed_filters=True, filter_results={},
-    )  # fmt: skip
-    holdout = HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2, total_trades=30, total_return=0.02
-    )  # fmt: skip
+    chrom = champion_chromosome()
+    fit = champion_fitness()
+    holdout = champion_holdout()
 
     def fake_run(self: DiscoveryPipeline) -> DiscoveryResult:
         # Exercise the cross-window / WFA factory exactly as the gates do.
@@ -339,107 +293,34 @@ def test_live_cli_no_bnb_discount_reaches_every_runner(
 # ---------------------------------------------------------------------------
 
 
-def test_screening_open_mark_uses_run_schedule_taker() -> None:
+def test_screening_open_mark_uses_run_schedule_taker(open_at_end_engine: BacktestEngine) -> None:
     """A BNB screening run charges the BNB taker rate on the end-of-run flatten estimate."""
-    from nautilus_trader.backtest.engine import BacktestEngine
-    from nautilus_trader.backtest.models import FillModel, LatencyModel, MakerTakerFeeModel
-    from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-    from nautilus_trader.model.data import Bar, BarType
-    from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
-    from nautilus_trader.model.identifiers import InstrumentId, Venue
-    from nautilus_trader.model.objects import Currency, Money, Price, Quantity
-    from nautilus_trader.trading.strategy import Strategy, StrategyConfig
-
-    from vibe_quant.data.catalog import create_instrument, get_bar_type
-    from vibe_quant.nt_compat import retain_log_guard
     from vibe_quant.screening.nt_runner import NTScreeningRunner
 
-    iid = InstrumentId.from_str("BTCUSDT-PERP.BINANCE")
-    bt = get_bar_type("BTCUSDT", "1m")
-    minute_ns = 60_000_000_000
+    positions = list(open_at_end_engine.cache.positions())
+    assert len(positions) == 1 and positions[0].is_open  # never flattened
+    entry_fee = 0.05 * float(positions[0].avg_px_open) * 0.0005
+    last_close = 10400.0
 
-    class Cfg(StrategyConfig, frozen=True):
-        bar_type: BarType
-
-    class BuyOnce(Strategy):
-        def __init__(self, config: Cfg) -> None:
-            super().__init__(config)
-            self._done = False
-
-        def on_start(self) -> None:
-            self.subscribe_bars(self.config.bar_type)
-
-        def on_bar(self, bar: Bar) -> None:
-            if self._done:
-                return
-            self._done = True
-            inst = self.cache.instrument(iid)
-            self.submit_order(
-                self.order_factory.market(
-                    iid,
-                    OrderSide.BUY,
-                    inst.make_qty(Decimal("0.050")),
-                    time_in_force=TimeInForce.IOC,
-                )
-            )
-
-    def make_bar(price: float, minute: int) -> Bar:
-        return Bar(
-            bar_type=bt,
-            open=Price.from_str(f"{price:.1f}"),
-            high=Price.from_str(f"{price + 5:.1f}"),
-            low=Price.from_str(f"{price - 5:.1f}"),
-            close=Price.from_str(f"{price:.1f}"),
-            volume=Quantity.from_str("100.000"),
-            ts_event=minute * minute_ns,
-            ts_init=(minute + 1) * minute_ns - 1_000_000,
+    def total_fees(schedule: FeeSchedule) -> float:
+        runner = NTScreeningRunner(
+            {},
+            ["BTCUSDT"],
+            "1970-01-01",
+            "1970-01-02",
+            launch=LaunchSettings(fee_schedule=schedule),
         )
-
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    try:
-        engine.add_venue(
-            venue=Venue("BINANCE"),
-            oms_type=OmsType.NETTING,
-            account_type=AccountType.MARGIN,
-            starting_balances=[Money(1_000, Currency.from_str("USDT"))],
-            default_leverage=Decimal("10"),
-            fill_model=FillModel(prob_fill_on_limit=1.0, prob_slippage=0.0, random_seed=42),
-            latency_model=LatencyModel(base_latency_nanos=60_000_000),
-            fee_model=MakerTakerFeeModel(),
-            bar_execution=True,
-            use_position_ids=True,
-            use_reduce_only=True,
+        runner._all_timeframes = {"1m"}
+        runner._resolved_catalog_path = None  # type: ignore[assignment]
+        metrics = runner._extract_metrics(
+            {}, open_at_end_engine.get_result(), open_at_end_engine, 0.0
         )
-        engine.add_instrument(create_instrument("BTCUSDT"))
-        engine.add_data([make_bar(p, i) for i, p in enumerate([10000, 10100, 10200, 10300, 10400])])
-        engine.add_strategy(BuyOnce(Cfg(bar_type=bt)))
-        engine.run()
+        return metrics.total_fees
 
-        positions = list(engine.cache.positions())
-        assert len(positions) == 1 and positions[0].is_open  # never flattened
-        entry_fee = 0.05 * float(positions[0].avg_px_open) * 0.0005
-        last_close = 10400.0
-
-        def total_fees(schedule: FeeSchedule) -> float:
-            runner = NTScreeningRunner(
-                {},
-                ["BTCUSDT"],
-                "1970-01-01",
-                "1970-01-02",
-                launch=LaunchSettings(fee_schedule=schedule),
-            )
-            runner._all_timeframes = {"1m"}
-            metrics = runner._extract_metrics({}, engine.get_result(), engine, 0.0)
-            return metrics.total_fees
-
-        assert total_fees(FeeSchedule()) == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
-        assert total_fees(FeeSchedule(bnb_discount=False)) == pytest.approx(
-            entry_fee + 0.05 * last_close * 0.0005
-        )
-    finally:
-        engine.reset()
-        engine.dispose()
+    assert total_fees(FeeSchedule()) == pytest.approx(entry_fee + 0.05 * last_close * 0.00045)
+    assert total_fees(FeeSchedule(bnb_discount=False)) == pytest.approx(
+        entry_fee + 0.05 * last_close * 0.0005
+    )
 
 
 # ---------------------------------------------------------------------------

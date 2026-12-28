@@ -176,7 +176,7 @@ def test_isolated_hits_where_half_equity_cross_never_does():
     )
     assert [h.ts for h in iso.hits] == [bar(2)]
     assert iso.hits[0].price == LP_LONG
-    assert cross.is_empty and cross.bust_ts is None
+    assert not cross.hits and not cross.dropped_keys and cross.bust_ts is None
 
 
 def test_tier_boundary_crossed_along_the_path():
@@ -257,7 +257,7 @@ def test_cross_eth_crash_liquidates_both_legs_and_drops_later_position():
     assert by_key["eth1"].margin_balance == pytest.approx(0.0, abs=1e-9)
     assert by_key["eth1"].maint_margin == pytest.approx(16.6, rel=1e-12)
     # forfeit rule: everything the account held at the bust is the loss
-    assert res.total_loss == pytest.approx(1000.0, abs=1e-9)
+    assert sum(h.loss for h in res.hits) == pytest.approx(1000.0, abs=1e-9)
     n3 = res.to_notes(3)
     assert n3["total_forfeited"] - n3["total_realized_pnl"] == pytest.approx(1000.0, abs=1e-9)
     assert res.to_notes(3)["bust_ts"] == bar(2)
@@ -405,7 +405,7 @@ def test_clearance_fee_min_of_rate_notional_and_remaining_margin():
 
 def test_empty_inputs_and_no_hits_are_empty_with_zero_count_notes():
     res = isolated([], {})
-    assert res.is_empty
+    assert not res.hits and not res.dropped_keys
     notes = res.to_notes(n_trades=0)
     assert notes["count"] == 0 and notes["pct_trades"] == 0.0
     assert (notes["total_forfeited"], notes["total_realized_pnl"]) == (0.0, 0.0)
@@ -414,7 +414,7 @@ def test_empty_inputs_and_no_hits_are_empty_with_zero_count_notes():
     assert notes["gap_rule"] == "carry_forward_last_close_max_60m"
     assert "cross_fill_rule" not in notes
     quiet = isolated([long_btc()], {"BTCUSDT": marks([39000, 38000, 37000])})
-    assert quiet.is_empty and quiet.to_notes(1)["count"] == 0
+    assert not quiet.hits and not quiet.dropped_keys and quiet.to_notes(1)["count"] == 0
 
 
 def test_missing_mark_series_for_a_traded_symbol_raises():
@@ -428,6 +428,18 @@ def test_missing_mark_series_for_a_traded_symbol_raises():
             [long_btc()],
             {},
             mode="cross",
+            starting_balance=40000.0,
+            leverage=10.0,
+            tables={"BTCUSDT": _BTC},
+        )
+
+
+def test_an_unknown_margin_mode_raises_instead_of_running_cross():
+    with pytest.raises(ValueError, match="mode must be"):
+        scan_liquidations(
+            [long_btc()],
+            {"BTCUSDT": marks([39000, 38000, 36000])},
+            mode="isolted",
             starting_balance=40000.0,
             leverage=10.0,
             tables={"BTCUSDT": _BTC},
@@ -527,12 +539,7 @@ def test_cross_carries_the_prior_close_across_a_missing_minute():
     2000 (carry-forward), not at the minute-2 low 1500: the bust is at minute 2."""
     btc = marks([40000.0] * 3, highs=[40000.0] * 3)
     eth_full = marks([2000.0, 1500.0], highs=[2000.0, 2000.0], closes=[2000.0, 1520.0])
-    eth = type(eth_full)(
-        *(
-            a[[0, 1]] if name != "ts" else np.array([bar(0), bar(2)], dtype=np.int64)
-            for name, a in zip(eth_full._fields, eth_full, strict=True)
-        )
-    )
+    eth = at([bar(0), bar(2)], eth_full)
     views = [
         view("btc", "BTCUSDT", [Ev(bar(0), 0.01, 40000.0)]),
         view("eth", "ETHUSDT", [Ev(bar(0), 2.0, 2000.0)]),
@@ -550,7 +557,8 @@ def test_mark_gap_beyond_60_minutes_raises_but_short_gaps_are_accepted():
         isolated([long_btc(exit_bar=62)], {"BTCUSDT": wide})
     ok_ts = np.array([bar(0), bar(1), bar(60)], dtype=np.int64)
     ok = Marks(ok_ts, low, np.full(3, 41000.0), low.copy(), low.copy())
-    assert isolated([long_btc(exit_bar=60)], {"BTCUSDT": ok}).is_empty
+    res = isolated([long_btc(exit_bar=60)], {"BTCUSDT": ok})
+    assert not res.hits and not res.dropped_keys
 
 
 def test_nonfinite_adverse_marks_raise_instead_of_returning_no_hit():
@@ -798,7 +806,7 @@ def test_cross_shortfall_is_shared_by_the_losing_legs_pro_rata():
     assert by_key["eth"].insurance_deficit == pytest.approx(42.0 * 30.0 / 52.0, rel=1e-14)
     assert by_key["btc"].insurance_deficit == pytest.approx(42.0 * 22.0 / 52.0, rel=1e-14)
     assert by_key["eth"].realized_pnl == pytest.approx(-30.0 * 10.0 / 52.0, rel=1e-14)
-    assert res.total_loss == pytest.approx(10.0, abs=1e-12)
+    assert sum(h.loss for h in res.hits) == pytest.approx(10.0, abs=1e-12)
     assert res.to_notes(2)["total_insurance_deficit"] == pytest.approx(42.0, abs=1e-12)
 
 
@@ -814,7 +822,6 @@ def test_mid_minute_funding_inside_an_existing_bar_liquidates_at_the_event(mode)
     50000; funding -3900 at minute 1 + 30 s leaves 100: LP = (100 - 40000)/(.004 - 1) =
     40060.24. Bar 1 (low 40000) contains the event and crosses the new LP: hit at the
     event ts, fill min(LP, open 40000) = 40000, pnl 0, forfeit 100 -> loss 100."""
-    assert MID_BAR1 == 1700000070000000000
     flat = [40000.0, 40000.0, 50000.0]
     mk = marks(flat, highs=flat, closes=flat, opens=flat)
     res = scan_liquidations(
@@ -906,7 +913,8 @@ def test_cross_leg_without_marks_for_more_than_60_minutes_raises():
     with pytest.raises(MissingMarkSeries, match="BTCUSDT"):
         _cross(views, {"BTCUSDT": btc, "ETHUSDT": eth}, tables, 1000.0)
     eth60 = marks([2000.0] * 61, highs=[2000.0] * 61)
-    assert _cross(views, {"BTCUSDT": btc, "ETHUSDT": eth60}, tables, 1000.0).is_empty
+    res = _cross(views, {"BTCUSDT": btc, "ETHUSDT": eth60}, tables, 1000.0)
+    assert not res.hits and not res.dropped_keys
 
 
 def test_nan_open_in_a_scanned_window_without_a_hit_raises():
@@ -954,7 +962,7 @@ def test_cross_mid_minute_event_values_an_in_bar_leg_at_its_open_not_its_future_
     assert res.bust_ts == MID_BAR1
     assert by_key["btc"].clearance_fee == pytest.approx(0.5, abs=1e-12)
     assert (by_key["btc"].price, by_key["eth"].price) == (100.0, 100.0)
-    assert res.total_loss == pytest.approx(0.5, abs=1e-12)
+    assert sum(h.loss for h in res.hits) == pytest.approx(0.5, abs=1e-12)
 
 
 def test_notes_report_forfeited_realized_and_deficit_sums_not_a_total_loss():
@@ -970,13 +978,13 @@ def test_notes_report_forfeited_realized_and_deficit_sums_not_a_total_loss():
     assert notes["total_realized_pnl"] == 10.441767068273094
     assert notes["total_insurance_deficit"] == 0.0
     (ev,) = notes["events"]
-    assert (ev["forfeited"], ev["realized_pnl"], ev["insurance_deficit"]) == (
+    assert (ev["clearance_fee"], ev["realized_pnl"], ev["insurance_deficit"]) == (
         0.4417670682730943,
         10.441767068273094,
         0.0,
     )
     assert res.hits[0].loss == pytest.approx(0.4417670682730943 - 10.441767068273094, abs=1e-12)
-    assert res.total_loss == res.hits[0].loss
+    assert len(res.hits) == 1
     # post-bust equity: wallet -10 + realized - fee = 0
     assert -10.0 + notes["total_realized_pnl"] - notes["total_forfeited"] == pytest.approx(
         0.0, abs=1e-12
@@ -988,7 +996,7 @@ def test_notes_report_forfeited_realized_and_deficit_sums_not_a_total_loss():
     assert gap["total_realized_pnl"] == pytest.approx(10.0, abs=1e-12)
     assert gap["total_insurance_deficit"] == pytest.approx(1.0, abs=1e-12)
     (gev,) = gap["events"]
-    assert gev["forfeited"] == 0.0
+    assert gev["clearance_fee"] == 0.0
     assert gev["realized_pnl"] == pytest.approx(10.0, abs=1e-12)
     assert gev["insurance_deficit"] == pytest.approx(1.0, abs=1e-12)
 

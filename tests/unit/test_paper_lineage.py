@@ -143,13 +143,12 @@ def test_has_prior_state_never_raises_for_a_non_string_account(
     assert lineage.has_prior_state(store, ACCOUNT_A, TRADER) is False
 
 
-@pytest.mark.parametrize("raw", ["{not json"])
 def test_has_prior_state_never_raises_for_an_unreadable_row(
-    store: StatePersistence, raw: str
+    store: StatePersistence,
 ) -> None:
     """An unparseable newest own row cannot prove a rotation."""
     _save(store, TRADER, {"account": ACCOUNT_B})
-    _save_raw(store, TRADER, raw)
+    _save_raw(store, TRADER, "{not json")
     assert lineage.has_prior_state(store, ACCOUNT_A, TRADER) is False
 
 

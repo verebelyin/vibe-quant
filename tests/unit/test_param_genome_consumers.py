@@ -73,8 +73,8 @@ def _long_port(tmp_path: Path, *, sl: float = 2.0, tp: float = 6.0) -> Port:
     )
 
 
-def _short_port(tmp_path: Path, *, sl: float = 40.0, tp: float = 5.0) -> Port:
-    """RSI fade, short only; three free params and one fixed one."""
+def _short_port(tmp_path: Path) -> Port:
+    """RSI fade, short only; three free params and one fixed one (SL 40 / TP 5)."""
     return _write_port(
         tmp_path,
         {
@@ -95,8 +95,8 @@ def _short_port(tmp_path: Path, *, sl: float = 40.0, tp: float = 5.0) -> Port:
                 },
                 "entry_conditions": {"long": [], "short": ["rsi > {{upper}}"]},
                 "exit_conditions": {"long": [], "short": ["rsi < {{lower}}"]},
-                "stop_loss": {"type": "fixed_pct", "percent": sl},
-                "take_profit": {"type": "fixed_pct", "percent": tp},
+                "stop_loss": {"type": "fixed_pct", "percent": 40.0},
+                "take_profit": {"type": "fixed_pct", "percent": 5.0},
             },
         },
     )

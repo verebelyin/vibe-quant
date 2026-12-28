@@ -17,9 +17,7 @@ def _gene(
     period: int = 14,
     condition: ConditionType = ConditionType.GT,
     threshold: float = 50.0,
-    sub_value: str | None = None,
 ) -> StrategyGene:
-    """Helper to create a gene with minimal boilerplate."""
     params: dict[str, float] = {"period": float(period)}
     if ind == "MACD":
         params = {"fast_period": 12.0, "slow_period": 26.0, "signal_period": 9.0}
@@ -30,7 +28,6 @@ def _gene(
         parameters=params,
         condition=condition,
         threshold=threshold,
-        sub_value=sub_value,
     )
 
 
@@ -41,7 +38,6 @@ def _chrom(
     tp: float = 5.0,
     direction: Direction = Direction.LONG,
 ) -> StrategyChromosome:
-    """Helper to create a chromosome."""
     return StrategyChromosome(
         entry_genes=entry_genes,
         exit_genes=exit_genes,
@@ -52,8 +48,6 @@ def _chrom(
 
 
 class TestGeneDistance:
-    """Tests for single gene distance."""
-
     def test_identical_out_of_pool_genes_zero_distance(self) -> None:
         # ATR left the GA pool (NATR replaced it); legacy warm-start genes
         # must still compare as identical to themselves.
@@ -94,8 +88,6 @@ class TestGeneDistance:
 
 
 class TestChromosomeDistance:
-    """Tests for full chromosome distance."""
-
     def test_identical_chromosomes_zero(self) -> None:
         # NATR replaced ATR in the GA pool (regression: vibe-quant-e70tl.14)
         c = _chrom([_gene()], [_gene("NATR", 14, ConditionType.LT, 1.0)])
@@ -141,13 +133,13 @@ class TestChromosomeDistance:
             [_gene("ATR")],
         )
         d = chromosome_distance(a, b)
-        assert d > 0.1
+        assert d == pytest.approx(0.3)
 
     def test_direction_mismatch_adds_distance(self) -> None:
         a = _chrom([_gene()], [_gene("ATR")], direction=Direction.LONG)
         b = _chrom([_gene()], [_gene("ATR")], direction=Direction.SHORT)
         d = chromosome_distance(a, b)
-        assert d > 0.0
+        assert d == pytest.approx(0.2)
 
     def test_symmetry(self) -> None:
         a = _chrom([_gene("RSI")], [_gene("ATR")])

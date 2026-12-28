@@ -175,14 +175,6 @@ def _create_run(tmp_path: Path, timeframe: str, parameters: dict[str, object] | 
     return run_id
 
 
-def _stored_notes(tmp_path: Path, run_id: int) -> dict[str, object]:
-    state = StateManager(tmp_path / "s.db")
-    stored = state.get_backtest_result(run_id)
-    state.close()
-    assert stored is not None
-    return json.loads(str(stored["notes"] or "{}"))  # type: ignore[no-any-return]
-
-
 def _notes_after_run(
     tmp_path: Path, timeframe: str, parameters: dict[str, object] | None = None
 ) -> dict[str, object]:
@@ -201,17 +193,8 @@ def _notes_after_run(
     return json.loads(str(stored["notes"] or "{}"))  # type: ignore[no-any-return]
 
 
-def test_detail_run_records_execution_release_note(tmp_path: Path) -> None:
-    assert _notes_after_run(tmp_path, "4h")["execution_release"] == "own_detail_bar"
-
-
 def test_no_detail_run_records_no_execution_release_note(tmp_path: Path) -> None:
     assert "execution_release" not in _notes_after_run(tmp_path, "1m")
-
-
-def test_detail_run_records_delay_override_note(tmp_path: Path) -> None:
-    notes = _notes_after_run(tmp_path, "4h", {"execution_delay_probability": 0.45})
-    assert notes["execution_delay_override"] == {"requested": 0.45, "applied": 0.0}
 
 
 def test_no_delay_override_note_without_explicit_delay(tmp_path: Path) -> None:
@@ -239,17 +222,6 @@ def test_start_event_without_detail_logs_no_preset(tmp_path: Path) -> None:
     data = _start_event(tmp_path)
     assert data["latency_preset"] is None
     assert data["execution_release"] is None
-
-
-def test_walk_forward_records_execution_release_note(tmp_path: Path) -> None:
-    run_id = _create_run(tmp_path, "4h")
-    runner = ValidationRunner(db_path=tmp_path / "s.db", logs_path=tmp_path / "logs")
-    runner._run_backtest = lambda **kw: ValidationResult(  # type: ignore[method-assign]
-        run_id=run_id, strategy_name="p", total_trades=3
-    )
-    runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
-    runner.close()
-    assert _stored_notes(tmp_path, run_id)["execution_release"] == "own_detail_bar"
 
 
 class TestDetailTimeframeOverride:

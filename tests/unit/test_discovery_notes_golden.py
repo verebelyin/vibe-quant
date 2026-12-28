@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_discovery_cli import _write_port
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import run
 
@@ -99,15 +100,6 @@ def port_argv(folder: Path) -> list[str]:
     ]  # fmt: skip
 
 
-def write_port(tmp_path: Path) -> Path:
-    import yaml
-
-    folder = tmp_path / "port"
-    folder.mkdir()
-    (folder / "port.yaml").write_text(yaml.safe_dump(PORT_DOC, sort_keys=False), encoding="utf-8")
-    return folder
-
-
 def _golden(name: str) -> str:
     return (GOLDENS / f"discovery_notes_{name}.json").read_text(encoding="utf-8").rstrip("\n")
 
@@ -152,7 +144,9 @@ def test_top_k_notes_are_the_pre_flip_notes(tmp_path: Path, case: str) -> None:
 @pytest.mark.skipif(not BTC_4H.is_dir(), reason="needs the BTCUSDT 4h catalog")
 @pytest.mark.parametrize("flag", [[], ["--gate-pool", "all"]], ids=["omitted", "explicit"])
 def test_default_bytes_nt_port(tmp_path: Path, flag: list[str]) -> None:
-    notes = notes_bytes(tmp_path, [*port_argv(write_port(tmp_path)), *flag], run.NTBacktests())
+    notes = notes_bytes(
+        tmp_path, [*port_argv(_write_port(tmp_path, PORT_DOC)), *flag], run.NTBacktests()
+    )
 
     assert notes == _golden("nt_port")
 
@@ -160,6 +154,6 @@ def test_default_bytes_nt_port(tmp_path: Path, flag: list[str]) -> None:
 @pytest.mark.slow(reason="a real NT port discovery on BTCUSDT 4h")
 @pytest.mark.skipif(not BTC_4H.is_dir(), reason="needs the BTCUSDT 4h catalog")
 def test_top_k_notes_nt_port(tmp_path: Path) -> None:
-    argv = [*port_argv(write_port(tmp_path)), "--gate-pool", "top_k"]
+    argv = [*port_argv(_write_port(tmp_path, PORT_DOC)), "--gate-pool", "top_k"]
 
     _assert_top_k_is_the_old_notes(notes_bytes(tmp_path, argv, run.NTBacktests()), "nt_port")

@@ -20,11 +20,14 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.test_audit_paper_node import DSL
+from tests.unit.test_audit_paper_node import _config as _audit_config
 from tests.unit.test_audit_paper_node import _FakeTradingNode as FakeTradingNode
+from tests.unit.test_audit_paper_node import (
+    fake_tradingnode as _audit_fake_tradingnode,  # noqa: F401  (fixture)
+)
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper.config import (
-    BinanceTestnetConfig,
     ConfigurationError,
     PaperTradingConfig,
     SizingModuleConfig,
@@ -42,13 +45,8 @@ RUN_ID = 870
 
 
 @pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[FakeTradingNode]:
-    """The audit suite's fake NT TradingNode, re-declared so the name is a fixture."""
-    import nautilus_trader.live.node as live_node
-
-    FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", FakeTradingNode)
-    return FakeTradingNode
+def fake_tradingnode(request: pytest.FixtureRequest) -> type[FakeTradingNode]:
+    return request.getfixturevalue("_audit_fake_tradingnode")
 
 
 @pytest.fixture()
@@ -80,16 +78,7 @@ def _run(seed: dict[str, Any], parameters: dict[str, Any]) -> int:
 
 
 def _config(seed: dict[str, Any], run_id: int, **kw: Any) -> PaperTradingConfig:
-    base: dict[str, Any] = {
-        "trader_id": "PAPER-007",
-        "binance": BinanceTestnetConfig("key", "secret", testnet=True),
-        "strategy_id": seed["sid"],
-        "validation_run_id": run_id,
-        "db_path": seed["db"],
-        "logs_path": seed["tmp"] / "logs",
-    }
-    base.update(kw)
-    return PaperTradingConfig(**base)
+    return _audit_config({**seed, "rid": run_id}, **kw)
 
 
 def _rule(
@@ -116,7 +105,7 @@ async def test_default_run_starts(seed: dict[str, Any], fake_tradingnode: object
     node = PaperTradingNode(_config(seed, rid))
     try:
         await node._initialize()
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.leverage == 10
         assert resolved.strategy_params == {}
@@ -177,7 +166,7 @@ async def test_node_leverage_override_equal_to_cap_starts(
     node = PaperTradingNode(_config(seed, rid, leverage=2))
     try:
         await node._initialize()
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.leverage == 2
         assert len(FakeTradingNode.instances) == 1

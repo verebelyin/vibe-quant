@@ -15,27 +15,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.objects import Price, Quantity
 
+from tests.unit.dsl.test_nt_indicators import _bar
 from vibe_quant.dsl import derived
 from vibe_quant.dsl.compute_builtins import compute_bbands
 from vibe_quant.dsl.nt_indicators import CloseBollingerBands
-
-_BT = BarType.from_str("BTCUSDT-PERP.BINANCE-1-HOUR-LAST-EXTERNAL")
-
-
-def _bar(h: float, low: float, c: float, i: int) -> Bar:
-    return Bar(
-        bar_type=_BT,
-        open=Price(c, 2),
-        high=Price(h, 2),
-        low=Price(low, 2),
-        close=Price(c, 2),
-        volume=Quantity.from_str("1"),
-        ts_event=i,
-        ts_init=i,
-    )
 
 
 def _feed_close_bollinger(
@@ -56,12 +40,6 @@ def _feed_close_bollinger(
             }
         )
     return nt, pd.DataFrame(rows)
-
-
-def _flat_bars(n: int = 300) -> pd.DataFrame:
-    rng = np.random.default_rng(7)
-    close = np.round(100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, n))), 2)
-    return pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1.0})
 
 
 def _ohlc_bars(n: int = 200) -> pd.DataFrame:

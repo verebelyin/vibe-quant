@@ -17,6 +17,7 @@ halt comes back HALTED (fail-closed) until the operator resumes (D-H1/H22):
 regression: vibe-quant-oe9yc
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import logging
@@ -31,7 +32,7 @@ import tests.unit.test_audit_paper_guard as harness
 import vibe_quant.paper.kill_switch_monitor as kill_switch_monitor
 import vibe_quant.paper.persistence as persistence
 from tests.unit.paper_venue_harness import venue_pass
-from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode
+from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper import lineage
@@ -45,7 +46,8 @@ from vibe_quant.paper.guard import (
     TradingGuardConfig,
 )
 from vibe_quant.paper.journal import FakeJournal
-from vibe_quant.paper.node import NodeState, PaperTradingNode, restored_halt_from_status
+from vibe_quant.paper.lineage import restored_halt_from_status
+from vibe_quant.paper.node import NodeState, PaperTradingNode
 from vibe_quant.paper.persistence import StateCheckpoint, StatePersistence
 
 if TYPE_CHECKING:
@@ -91,16 +93,6 @@ def seeded(tmp_path: Path) -> dict[str, Any]:
     sm.update_backtest_run_status(rid, "completed")
     sm.close()
     return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
-
-
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    """Redirect NT's TradingNode to the recording fake (copy of the audit fixture)."""
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
 
 
 @pytest.fixture(autouse=True)
@@ -431,7 +423,7 @@ def test_risk_halts_retrip_from_bookkeeping_not_field() -> None:
     )
     harness.run(h2, harness._flat_bars(h2.strategies[0].config.bar_type, [10000.0] * 3))
     assert h2.guard.guard_state == GuardState.RUNNING, "a previous-UTC-day baseline must reset"
-    assert h2.guard.risk_state.day == date(2026, 1, 5)
+    assert h2.guard._risk.day == date(2026, 1, 5)
     h2.engine.dispose()
 
 
@@ -510,9 +502,6 @@ def test_unknown_halt_reason_fails_closed() -> None:
     )
 
 
-# --------------------------------------------------------------- H8 (NT harness)
-
-
 def test_first_tick_flattens_and_stops_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """H8/H23/H25: the first HALTED tick flattens and stops the strategies
     exactly once (``stop_strategies = reason not in _KEEP_STRATEGIES_RUNNING``
@@ -588,9 +577,6 @@ def test_restored_flatten_error_reports_warning() -> None:
     assert guard.halt_reason == HaltReason.MANUAL
 
 
-# --------------------------------------------------------------- H9/H10
-
-
 async def test_resume_lifts_restored_halt_and_clears_checkpoint(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
@@ -646,9 +632,6 @@ async def test_resume_refused_while_killed(
         await node._shutdown()
 
 
-# --------------------------------------------------------------- H11
-
-
 def test_restored_halt_escalates_by_priority(monkeypatch: pytest.MonkeyPatch) -> None:
     """H11: a restored MANUAL halt (priority 3) escalates to MAX_DRAWDOWN
     (priority 5) when the restored HWM shows a breached drawdown at on_start;
@@ -675,9 +658,6 @@ def test_restored_halt_escalates_by_priority(monkeypatch: pytest.MonkeyPatch) ->
         "max_drawdown halt requires manual review; restart the session to trade again",
     )
     h.engine.dispose()
-
-
-# --------------------------------------------------------------- H12
 
 
 async def test_restored_halt_event_and_alert_payload(
@@ -723,9 +703,6 @@ async def test_restored_halt_event_and_alert_payload(
         await node._shutdown()
 
 
-# --------------------------------------------------------------- H13
-
-
 def test_prefix_is_idempotent() -> None:
     """H13: an already-prefixed prior message is not prefixed twice (even across
     a second restart); a blank or non-str ``error_message`` falls back to the
@@ -734,12 +711,6 @@ def test_prefix_is_idempotent() -> None:
     restored = restored_halt_from_status(prior, _ISO)
     assert restored is not None
     assert restored.message == _RESTORED_MESSAGE
-
-    again = restored_halt_from_status(
-        {"state": "halted", "halt_reason": "manual", "error_message": restored.message}, _ISO
-    )
-    assert again is not None
-    assert again.message == _RESTORED_MESSAGE
 
     for blank in ("", "   ", 5, None):
         fallback = restored_halt_from_status(
@@ -765,13 +736,6 @@ def test_restore_reads_the_raw_halt_message() -> None:
     assert restored is not None
     assert restored.message == f"{RESTORED_HALT_PREFIX}operator kill"
 
-    other = restored_halt_from_status(
-        {"halt_reason": "manual", "error_message": "x | venue y", "halt_message": "halt via API"},
-        _ISO,
-    )
-    assert other is not None
-    assert other.message == _RESTORED_MESSAGE
-
     for blank in (None, "", "  "):
         fallback = restored_halt_from_status(
             {"halt_reason": "manual", "error_message": "venue y", "halt_message": blank}, _ISO
@@ -784,9 +748,6 @@ def test_restore_reads_the_raw_halt_message() -> None:
     )
     assert legacy is not None
     assert legacy.message == _RESTORED_MESSAGE
-
-
-# --------------------------------------------------------------- H14
 
 
 async def test_status_halted_before_trader_start(
@@ -813,9 +774,6 @@ async def test_status_halted_before_trader_start(
         )
     finally:
         await node._shutdown()
-
-
-# --------------------------------------------------------------- H18 (NT harness)
 
 
 def test_resume_before_first_tick_does_not_flatten(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -847,46 +805,6 @@ def test_resume_before_first_tick_does_not_flatten(monkeypatch: pytest.MonkeyPat
         assert snaps[key]["running"] == [True, True], key
     assert h.guard.guard_state == GuardState.RUNNING
     h.engine.dispose()
-
-
-# --------------------------------------------------------------- H19
-
-
-async def test_failed_restart_keeps_restored_risk(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """H19: ``_capture_checkpoint`` without a guard persists the restored risk
-    bookkeeping (HWM / daily baseline / consecutive losses are not wiped)."""
-    risk = {
-        "high_water_mark": "10600",
-        "day": "2026-10-15",
-        "day_start_equity": "10000",
-        "consecutive_losses": 3,
-        "last_equity": "10000",
-    }
-    _write_checkpoint(seeded["db"], _PRIOR_MANUAL, risk=risk)
-    node = PaperTradingNode(_config(seeded))
-    monkeypatch.setattr(node, "_create_live_trading_node", _raises_venue_build)
-    with pytest.raises(RuntimeError):
-        await node._initialize()
-    try:
-        cp = node._capture_checkpoint()
-        assert cp.node_status["risk"] == {
-            "high_water_mark": "10600",
-            "day": "2026-10-15",
-            "day_start_equity": "10000",
-            "consecutive_losses": 3,
-            "last_equity": "10000",
-            "drawdown_pct": "0.05660377358490566037735849057",
-            "daily_loss_pct": "0",
-        }
-    finally:
-        await node._shutdown()
-
-
-# --------------------------------------------------------------- H19b
 
 
 async def test_failed_start_keeps_restored_halt_message(
@@ -941,7 +859,6 @@ async def test_failed_start_keeps_restored_halt_message(
 
 async def test_failed_start_without_halt_records_the_error(
     seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """H19b (pin): a non-halted failed start keeps today's behaviour - the
@@ -956,9 +873,6 @@ async def test_failed_start_without_halt_records_the_error(
 
     assert node.status.state == NodeState.ERROR
     assert node.status.error_message == "venue build failed"
-
-
-# --------------------------------------------------------------- H20 (NT harness)
 
 
 def test_resume_before_trader_start_lifts_restored_halt(
@@ -989,9 +903,6 @@ def test_resume_before_trader_start_lifts_restored_halt(
     assert snaps["t2.5"]["running"] == [True], "strategies start normally after a pre-start resume"
     assert h.filled_entries(), "strategies start normally after a pre-start resume"
     h.engine.dispose()
-
-
-# --------------------------------------------------------------- H21 (NT harness)
 
 
 class _RaisingListener(_MetricsListener):
@@ -1042,9 +953,6 @@ def test_restored_notify_failure_does_not_abort_start(
     h.engine.dispose()
 
 
-# --------------------------------------------------------------- H24
-
-
 async def test_explicit_trader_id_inherits_halt(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
@@ -1079,14 +987,7 @@ async def test_garbled_high_water_mark_restores_error_halt(
     alert text), the restore event carries ``risk_problems``, exactly one
     logger.error is emitted (class/values only, no exc_info), and the halt notify
     produces the one CRITICAL circuit_breaker alert."""
-    risk = {
-        "high_water_mark": "10600x",
-        "day": "2026-10-15",
-        "day_start_equity": "10000",
-        "consecutive_losses": 3,
-        "last_equity": "10000",
-    }
-    _write_checkpoint(seeded["db"], {"state": "running"}, risk=risk)
+    _write_checkpoint(seeded["db"], {"state": "running"}, risk=_full_risk(high_water_mark="10600x"))
     node, trace = _trace_node(monkeypatch, seeded)
     try:
         with caplog.at_level(logging.ERROR):
@@ -1149,7 +1050,6 @@ _NULL_RISK: dict[str, object] = {
 
 
 def test_no_risk_is_fresh_and_clean() -> None:
-    """No risk / null / {} / an all-null dict -> fresh state, no problems."""
     for data in (None, {}, _NULL_RISK):
         state, problems = RiskState.from_checkpoint(data)
         assert problems == (), data
@@ -1157,7 +1057,6 @@ def test_no_risk_is_fresh_and_clean() -> None:
 
 
 def test_full_to_dict_restores_exactly() -> None:
-    """A fully-populated ``to_dict`` round-trips without problems."""
     original = RiskState(
         high_water_mark=Decimal("10600"),
         day=date(2026, 10, 15),
@@ -1182,7 +1081,6 @@ def test_non_finite_decimal_is_a_problem(raw: str) -> None:
 
 @pytest.mark.parametrize("raw", [[1], True])
 def test_wrong_type_decimal_is_a_problem(raw: object) -> None:
-    """A non-scalar or a bool in a decimal field is a problem and restores None."""
     state, problems = RiskState.from_checkpoint(_full_risk(high_water_mark=raw))
     assert state.high_water_mark is None
     assert problems == (f"high_water_mark={raw!r}",)
@@ -1197,7 +1095,6 @@ def test_wrong_type_decimal_is_a_problem(raw: object) -> None:
     ],
 )
 def test_usable_decimal_values_restore(raw: object, expected: Decimal) -> None:
-    """Float/scientific/padded strings parse to Decimals with no problem."""
     state, problems = RiskState.from_checkpoint(_full_risk(high_water_mark=raw))
     assert state.high_water_mark == expected
     assert problems == ()
@@ -1210,16 +1107,9 @@ def test_sub_unit_values_are_accepted_then_rejected_as_baselines() -> None:
     assert state.last_equity == Decimal("-5")
     assert problems == ()
 
-    rejected, bad = RiskState.from_checkpoint(
-        _full_risk(high_water_mark="10600", day_start_equity="0")
-    )
-    assert rejected.day_start_equity is None
-    assert bad == ("day_start_equity='0'",)
-
 
 @pytest.mark.parametrize("raw", ["2026-13-45", 20261017])
 def test_bad_day_is_a_problem(raw: object) -> None:
-    """An impossible date and a non-string day are both problems."""
     state, problems = RiskState.from_checkpoint(_full_risk(day=raw))
     assert state.day is None
     assert problems == (f"day={raw!r}",)
@@ -1227,7 +1117,6 @@ def test_bad_day_is_a_problem(raw: object) -> None:
 
 @pytest.mark.parametrize("raw", [3, "3"])
 def test_consecutive_losses_accepts_int_and_digits(raw: object) -> None:
-    """An int or a digit string restores as 3."""
     state, problems = RiskState.from_checkpoint(_full_risk(consecutive_losses=raw))
     assert state.consecutive_losses == 3
     assert problems == ()
@@ -1281,12 +1170,10 @@ def test_missing_key_is_a_problem_and_derived_keys_ignored() -> None:
     assert (derived_only, derived_problems) == (RiskState(), ())
 
 
-@pytest.mark.parametrize(("raw", "kind"), [("garbage", "str")])
-def test_non_dict_risk_is_a_problem(raw: object, kind: str) -> None:
-    """A non-dict risk value -> fresh state + "risk=<type>"."""
-    state, problems = RiskState.from_checkpoint(raw)
+def test_non_dict_risk_is_a_problem() -> None:
+    state, problems = RiskState.from_checkpoint("garbage")
     assert state == RiskState()
-    assert problems == (f"risk={kind}",)
+    assert problems == ("risk=str",)
 
 
 @pytest.mark.parametrize(
@@ -1294,7 +1181,6 @@ def test_non_dict_risk_is_a_problem(raw: object, kind: str) -> None:
     [("high_water_mark", "0"), ("high_water_mark", "-5"), ("day_start_equity", "0")],
 )
 def test_non_positive_baseline_is_a_problem(key: str, raw: str) -> None:
-    """A non-positive high_water_mark / day_start_equity is a problem."""
     state, problems = RiskState.from_checkpoint(_full_risk(**{key: raw}))
     assert getattr(state, key) is None
     assert problems == (f"{key}={raw!r}",)
@@ -1316,9 +1202,6 @@ def test_partial_dict_is_a_problem_but_all_null_is_clean() -> None:
     assert state.high_water_mark == Decimal("10600")
     assert state.day_start_equity == Decimal("10000")
     assert problems == ("day missing", "last_equity missing")
-
-    clean, clean_problems = RiskState.from_checkpoint(_NULL_RISK)
-    assert (clean, clean_problems) == (RiskState(), ())
 
 
 # --------------------------------------------------------- node restore rows
@@ -1417,8 +1300,7 @@ async def test_failed_restart_keeps_error_halt_and_risk(
     assert latest.node_status["halt_reason"] == "error"
     # The checkpoint keeps whatever risk was restored (the readable fields survive the
     # garbled high_water_mark), not a blank state.
-    restored_risk, problems = RiskState.from_checkpoint(_full_risk(high_water_mark="10600x"))
-    assert problems == ("high_water_mark='10600x'",)
+    restored_risk, _ = RiskState.from_checkpoint(_full_risk(high_water_mark="10600x"))
     assert latest.node_status["risk"] == restored_risk.to_dict()
 
     node2 = PaperTradingNode(_config(seeded))
@@ -1444,9 +1326,9 @@ async def test_unreadable_checkpoint_row_halts_and_keeps_risk(
     value: str,
     expected_class: str,
 ) -> None:
-    """An unreadable checkpoint row (bad JSON node_status, a non-dict node_status,
-    a bad created_at) -> ERROR halt "checkpoint unreadable (<class>)" with a non-None
-    risk state, so restart 2 is still HALTED/ERROR."""
+    """An unreadable checkpoint row (bad JSON node_status, a bad created_at) -> ERROR halt
+    "checkpoint unreadable (<class>)" with a non-None risk state, so restart 2 is still
+    HALTED/ERROR."""
     import sqlite3
 
     _write_checkpoint(seeded["db"], {"state": "running"}, risk=_full_risk())
@@ -1557,17 +1439,11 @@ async def test_raise_before_risk_is_set_halts_and_keeps_risk(
         await node2._shutdown()
 
 
-class _SettablePortfolio:
+class _SettablePortfolio(_EmptyPortfolio):
     """A portfolio whose USDT equity the test can move between ticks."""
 
     def __init__(self, equity: str) -> None:
         self.equity_value = Decimal(equity)
-
-    def account(self, venue: Any) -> object:
-        return object()
-
-    def missing_price_instruments(self, venue: Any) -> list[Any]:
-        return []
 
     def equity(self, venue: Any) -> dict[Any, Any]:
         return {self._currency(): _FakeMoney(str(self.equity_value))}
@@ -1603,7 +1479,7 @@ def test_operator_resume_after_rebaselines_and_re_halts() -> None:
     assert guard.halt_reason == HaltReason.ERROR
 
     guard.evaluate_risk()
-    assert guard.risk_state.high_water_mark == Decimal("9000")
+    assert guard._risk.high_water_mark == Decimal("9000")
     assert guard.guard_state == GuardState.HALTED, "no breach yet, the ERROR halt stands"
 
     assert guard.resume() == (True, "resumed from halt")

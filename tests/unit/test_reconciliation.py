@@ -48,14 +48,13 @@ def _trade(
     exit_price: float = 110.0,
     quantity: float = 1.0,
     net_pnl: float = 10.0,
-    exit_offset_min: int = 30,
 ) -> Trade:
     return Trade(
         position_id=pid,
         symbol=symbol,
         side=side,
         entry_time=entry,
-        exit_time=entry + timedelta(minutes=exit_offset_min),
+        exit_time=entry + timedelta(minutes=30),
         entry_price=entry_price,
         exit_price=exit_price,
         quantity=quantity,
@@ -155,7 +154,15 @@ def test_load_trades_ignores_malformed_lines(tmp_path: Path) -> None:
         fp.write("not valid json\n")
         fp.write(
             json.dumps(
-                _make_event("POSITION_OPEN", entry, position_id="p1", symbol="X", side="LONG")
+                _make_event(
+                    "POSITION_OPEN",
+                    entry,
+                    position_id="p1",
+                    symbol="X",
+                    side="LONG",
+                    entry_price=100.0,
+                    quantity=1.0,
+                )
             )
             + "\n"
         )
@@ -167,6 +174,7 @@ def test_load_trades_ignores_malformed_lines(tmp_path: Path) -> None:
                     position_id="p1",
                     exit_price=101.0,
                     net_pnl=1.0,
+                    gross_pnl=1.0,
                 )
             )
             + "\n"
@@ -175,6 +183,15 @@ def test_load_trades_ignores_malformed_lines(tmp_path: Path) -> None:
 
     trades = load_trades("r1", base_path=tmp_path)
     assert len(trades) == 1
+
+    # A readable line without a real P&L number is an error, never a fabricated value.
+    good = path.read_text()
+    path.write_text(good.replace('"gross_pnl": 1.0', '"gross_pnl": "1.25"'))
+    assert load_trades("r1", base_path=tmp_path)[0].gross_pnl == 1.25
+    for bad in ("null", "true", '""', '"NaN"', '"1e400"', "Infinity"):
+        path.write_text(good.replace('"gross_pnl": 1.0', f'"gross_pnl": {bad}'))
+        with pytest.raises(ValueError):
+            load_trades("r1", base_path=tmp_path)
 
 
 # ---------------------------------------------------------------------------

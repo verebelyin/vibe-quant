@@ -16,12 +16,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from nautilus_trader.model.data import TradeTick
 
+from tests.unit.test_costed_sizing import _write_klines
 from vibe_quant.data.catalog import (
     CatalogManager,
-    aggregate_bars,
     create_instrument,
-    get_bar_type,
-    klines_to_bars,
 )
 from vibe_quant.data.fill_ticks import FillTickSet, fill_tick_dir_signature
 from vibe_quant.screening.nt_runner import (
@@ -71,8 +69,13 @@ def _write_catalog(
     symbols: tuple[str, ...] = ("BTCUSDT",),
     n_min: int = _N_MIN,
     timeframes: tuple[str, ...] = ("1m", "4h"),
+    drops: dict[str, set[int]] | None = None,
 ) -> Path:
-    """Rising synthetic 1m bars (+0.01%/min, >= 10 price ticks) plus aggregated coarser bars."""
+    """Rising synthetic 1m bars (+0.01%/min, >= 10 price ticks) plus aggregated coarser bars.
+
+    *drops* removes whole 1m minutes per symbol from the 1m write only; coarser bars
+    aggregate the complete series, so primary bars continue across a 1m hole.
+    """
     cm = CatalogManager(root)
     for k, symbol in enumerate(symbols):
         inst = create_instrument(symbol)
@@ -90,22 +93,8 @@ def _write_catalog(
             }
             for i in range(n_min)
         ]
-        bars_1m = klines_to_bars(
-            klines, inst.id, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
-        )
-        if "1m" in timeframes:
-            cm.write_bars(bars_1m)
-        for tf, minutes in (("15m", 15), ("1h", 60), ("4h", 240)):
-            if tf in timeframes:
-                cm.write_bars(
-                    aggregate_bars(
-                        bars_1m,
-                        get_bar_type(symbol, tf),
-                        minutes,
-                        inst.size_precision,
-                        inst.price_precision,
-                    )
-                )
+        drop = (drops or {}).get(symbol, set())
+        _write_klines(cm, symbol, inst, klines, timeframes, drop)
     return root
 
 
@@ -344,24 +333,10 @@ def test_open_position_at_end_is_marked(catalog: Path, tf: str, ind_tf: str | No
 
 def _funding_archive(path: Path, rate: float = 0.0003) -> Path:
     """Constant funding for BTC/ETH at every 8h settlement 2024-01-01 .. 01-07."""
-    import sqlite3
+    from tests.unit.test_screening_funding_exit_timing import interval_archive
 
-    conn = sqlite3.connect(str(path))
-    conn.execute(
-        """CREATE TABLE raw_funding_rates (
-            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, funding_time INTEGER NOT NULL,
-            funding_rate REAL NOT NULL, mark_price REAL, source TEXT,
-            UNIQUE(symbol, funding_time))"""
-    )
-    for symbol in ("BTCUSDT", "ETHUSDT"):
-        for i in range(7 * 3):
-            conn.execute(
-                "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-                (symbol, _DAY0_MS + i * 8 * 3_600_000, rate),
-            )
-    conn.commit()
-    conn.close()
-    return path
+    rows = [(_DAY0_MS + i * 8 * 3_600_000, 8) for i in range(7 * 3)]
+    return interval_archive(path, {"BTCUSDT": rows, "ETHUSDT": rows}, rate=rate)
 
 
 @pytest.mark.parametrize("ind_tf", [None, "1m"])

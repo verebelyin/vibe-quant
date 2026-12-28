@@ -131,7 +131,6 @@ def catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
             )
     bars_1m = klines_to_bars(
         klines,  # type: ignore[arg-type]  # dict rows stand in for sqlite3.Row
-        instrument.id,
         get_bar_type(SYMBOL, "1m"),
         instrument.size_precision,
         instrument.price_precision,

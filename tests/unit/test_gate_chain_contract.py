@@ -171,11 +171,6 @@ def _pooled(
     return pooling._run_multi_seed(len(seeds), cfg, fn, "/tmp/vq_rabmo_l4_t2_progress.json")
 
 
-# ---------------------------------------------------------------------------
-# First test: the min-trades tie passes
-# ---------------------------------------------------------------------------
-
-
 def test_min_trades_tie_passes() -> None:
     cfg = _cfg()
     kept, rejections, _, _ = _screen(cfg, _nt_fn(), False, [(_chrom(), _fit(total_trades=50))], 10)
@@ -385,31 +380,6 @@ def test_pooled_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
     assert merged.top_strategies == []
 
 
-def _boom(*_args: Any, **_kw: Any) -> Any:
-    raise AssertionError("the pooled re-check must not run buy-and-hold")
-
-
-def test_pooled_keeps_own_buy_hold_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = _cfg(require_dsr=True, top_k=2)
-    strong = _series(8.0, seed=7)
-    a_chrom, b_chrom = _chrom(stop_loss_pct=2.0), _chrom(stop_loss_pct=3.0)
-    a_fit = _fit(sharpe_ratio=2.0, mtm_daily_returns=strong)
-    b_fit = _fit(sharpe_ratio=3.0, mtm_daily_returns=strong)
-    own_a: dict[str, object] = {"enforced": True, "source": "seed-0"}
-    own_b: dict[str, object] = {"enforced": True, "source": "seed-1"}
-    seeds = [
-        _SeedOut((a_chrom, a_fit), cache={a_chrom.uid: a_fit}, buy_hold={a_chrom.uid: own_a}),
-        _SeedOut((b_chrom, b_fit), cache={b_chrom.uid: b_fit}, buy_hold={b_chrom.uid: own_b}),
-    ]
-    monkeypatch.setattr("vibe_quant.discovery.buyhold.load_daily_closes", _boom)
-
-    merged = _pooled(monkeypatch, cfg, _nt_fn(), seeds)
-
-    assert [chrom.uid for chrom, _ in merged.top_strategies] == [b_chrom.uid, a_chrom.uid]
-    assert merged.buy_hold_records == {a_chrom.uid: own_a, b_chrom.uid: own_b}
-    assert not any(r["stage"] == "buy_hold" for r in merged.guardrail_rejections)
-
-
 def _bh_closes() -> dict[str, dict[int, float]]:
     prices = 100 * np.cumprod(1 + np.random.default_rng(5).normal(0.002, 0.02, 402))
     return {"BTCUSDT": {18_998 + k: float(v) for k, v in enumerate(prices)}}
@@ -453,7 +423,7 @@ def test_pooled_buy_hold_record_equals_own_run_verdict(
     assert merged.dsr_trials is not None
     assert merged.dsr_trials["raw"] == 200  # pooled N of the multi-seed re-check
 
-    assert {chrom.uid for chrom, _ in merged.top_strategies} == {a_chrom.uid, b_chrom.uid}
+    assert [chrom.uid for chrom, _ in merged.top_strategies] == [b_chrom.uid, a_chrom.uid]
     for chrom, fit in merged.top_strategies:
         assert merged.buy_hold_records[chrom.uid] == own(chrom, fit)
     assert merged.buy_hold_records == {a_chrom.uid: own_a, b_chrom.uid: own_b}

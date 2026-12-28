@@ -49,7 +49,6 @@ from tests.unit.test_plugins.test_tv_ma_plugins import (
 )
 from vibe_quant.dsl import invoke_compute_fn
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
-from vibe_quant.dsl.prefix_memo import MEMO
 from vibe_quant.dsl.pta_replay import pta_window_starts
 
 if TYPE_CHECKING:
@@ -57,13 +56,6 @@ if TYPE_CHECKING:
 
 NAN = float("nan")
 PMAX_KINDS = ("sma", "ema", "wma", "tma", "var", "wwma", "zlema", "tsf")
-
-
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +485,6 @@ def test_ichimoku_lead_exact_through_trims(
         for k in ("conversion_period", "base_period", "span_period")
     ) + int(_merged("ICHIMOKU_LEAD", params)["offset"])
     assert real_cap("ICHIMOKU_LEAD", params) == max(400, 10 * lookback)
-    assert real_cap("ICHIMOKU_LEAD", params) > 0
     check_stream_replay_reference("ICHIMOKU_LEAD", params, tf, monkeypatch, trimmed=False)
     check_stream_replay_reference("ICHIMOKU_LEAD", params, tf, monkeypatch, trimmed=True)
 

@@ -41,6 +41,7 @@ from tests.unit.test_paper_liquidation_detector import (
     _harness,
     _order,
     _spy_methods,
+    _validation_run,
     _write_checkpoint,
 )
 from tests.unit.test_paper_liquidation_detector import (
@@ -52,7 +53,6 @@ from tests.unit.test_paper_liquidation_detector import (
 from tests.unit.test_paper_risk_inherit import (
     fake_tradingnode,  # noqa: F401  (fixture)
 )
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper.config import account_id
 from vibe_quant.paper.guard import HaltReason
@@ -123,25 +123,6 @@ async def test_own_symbol_unwatched_by_newer_other_session_is_still_watched(
 # ------------------------------------------------- disjoint-symbol chain (regression: vibe-quant-0m3tf)
 
 
-def _run_with_symbols(state_seeded: dict[str, Any], symbols: list[str]) -> int:
-    """A completed validation run over ``symbols`` (the detector runner, parameterised)."""
-    sm = StateManager(state_seeded["db"])
-    try:
-        rid = sm.create_backtest_run(
-            strategy_id=state_seeded["sid"],
-            run_mode="validation",
-            symbols=symbols,
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-        )
-        sm.update_backtest_run_status(rid, "completed")
-    finally:
-        sm.close()
-    return rid
-
-
 async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
     detector_seeded: dict[str, Any],  # noqa: F811
     detector_fake_tradingnode: Any,  # noqa: F811
@@ -152,8 +133,8 @@ async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
     regression: vibe-quant-1cvw6
     """
     acct = account_id(_config(detector_seeded).binance)
-    btc_run = _run_with_symbols(detector_seeded, ["BTCUSDT"])
-    eth_run = _run_with_symbols(detector_seeded, ["ETHUSDT"])
+    btc_run = _validation_run(detector_seeded, symbols=["BTCUSDT"])
+    eth_run = _validation_run(detector_seeded, symbols=["ETHUSDT"])
     _write_checkpoint(
         detector_seeded,
         trader_id="PAPER-001",
@@ -218,7 +199,7 @@ async def test_watch_over_the_request_budget_warns_at_build(
     """altqb: ETHUSDT + N carried symbols; above 240 weight/min (10% of the 2400/min
     IP cap) the watcher build logs one WARNING with the numbers; at 240 it is quiet."""
     acct = account_id(_config(detector_seeded).binance)
-    eth_run = _run_with_symbols(detector_seeded, ["ETHUSDT"])
+    eth_run = _validation_run(detector_seeded, symbols=["ETHUSDT"])
     cursors = {f"C{i}USDT": _OWN_MS for i in range(carried)}
     _write_checkpoint(
         detector_seeded,
@@ -250,7 +231,7 @@ async def test_halted_error_session_still_watches_untraded_symbols(
     """toqng/R13: a session restored HALTED (ERROR) still polls a carried untraded
     symbol and reports its liquidation; the halt is untouched."""
     acct = account_id(_config(detector_seeded).binance)
-    eth_run = _run_with_symbols(detector_seeded, ["ETHUSDT"])
+    eth_run = _validation_run(detector_seeded, symbols=["ETHUSDT"])
     _write_checkpoint(
         detector_seeded,
         trader_id=_TRADER_ID,
@@ -293,7 +274,7 @@ async def test_untraded_symbol_liquidation_is_reported_without_touching_strategy
     regression: vibe-quant-1cvw6
     """
     acct = account_id(_config(detector_seeded).binance)
-    eth_run = _run_with_symbols(detector_seeded, ["ETHUSDT"])
+    eth_run = _validation_run(detector_seeded, symbols=["ETHUSDT"])
     _write_checkpoint(
         detector_seeded,
         trader_id=_TRADER_ID,
@@ -310,7 +291,7 @@ async def test_untraded_symbol_liquidation_is_reported_without_touching_strategy
         orders={"BTCUSDT": [_order(update_time_ms=_GAP_MS)]},
         validation_run_id=eth_run,
     )
-    guard = harness.node.guard
+    guard = harness.node._guard
     assert guard is not None
     guard_spies = _spy_methods(
         monkeypatch, guard, ("halt", "pause", "resume", "close_all", "evaluate_risk")

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
+from tests.unit.test_exit_genes_dsl import _block, _gene
 from tests.unit.test_max_bars_exit import _utc
 from tests.unit.test_max_bars_exit_parity import _Fills, _screening, _validation
 from tests.unit.test_screening_fill_mode import _DAY0_MS, _MIN_MS, _N_MIN
@@ -37,15 +38,10 @@ from vibe_quant.data.catalog import (
     get_bar_type,
     klines_to_bars,
 )
-from vibe_quant.discovery.exit_genes import ExitBlock, ExitRules, canonical_block
+from vibe_quant.discovery.exit_genes import ExitBlock, ExitRules
 from vibe_quant.discovery.fitness import _evaluate_single
 from vibe_quant.discovery.genome import chromosome_to_dsl
-from vibe_quant.discovery.operators import (
-    ConditionType,
-    Direction,
-    StrategyChromosome,
-    StrategyGene,
-)
+from vibe_quant.discovery.operators import Direction, StrategyChromosome
 from vibe_quant.dsl.schema import StrategyDSL
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.runner import ValidationRunner
@@ -60,11 +56,6 @@ _BTC_TICK = 0.1
 _ETH_TICK = 0.01
 _ENTRY_ATR = "exit_atr"  # the GA's indicator name for the long/only block's ATR
 _H4_MIN = 240
-
-
-# ---------------------------------------------------------------------------
-# Toy catalogs
-# ---------------------------------------------------------------------------
 
 
 def _path(i: int, base: float) -> float:
@@ -122,7 +113,7 @@ def _write_path_catalog(
                 }
             )
         bars_1m = klines_to_bars(
-            klines, inst.id, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
+            klines, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
         )
         cm.write_bars(bars_1m)
         cm.write_bars(
@@ -157,34 +148,6 @@ def swing(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _write_path_catalog(tmp_path_factory.mktemp("swing"), _swing_path, ("BTCUSDT",))
 
 
-# ---------------------------------------------------------------------------
-# The GA's DSL for a hand-built extended chromosome
-# ---------------------------------------------------------------------------
-
-
-def _block(
-    stop: str, stop_v: float | None, target: str, target_v: float | None, atr: int | None
-) -> ExitBlock:
-    return canonical_block(
-        ExitBlock(
-            stop_type=stop,  # type: ignore[arg-type]
-            stop_value=stop_v,
-            target_type=target,  # type: ignore[arg-type]
-            target_value=target_v,
-            atr_period=atr,
-        )
-    )
-
-
-def _gene(period: float) -> StrategyGene:
-    return StrategyGene(
-        indicator_type="RSI",
-        parameters={"period": period},
-        condition=ConditionType.LT,
-        threshold=30.0,
-    )
-
-
 def _ga_dsl(
     name: str,
     long: ExitBlock,
@@ -193,7 +156,6 @@ def _ga_dsl(
     max_bars: int | None = None,
     entry: dict[str, list[str]] | None = None,
     direction: Direction = Direction.LONG,
-    extra_indicators: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     """``chromosome_to_dsl`` of an extended genome, with the toy's entry rule and 4h timeframe.
 
@@ -214,7 +176,7 @@ def _ga_dsl(
     )
     dsl: dict[str, Any] = dict(chromosome_to_dsl(chrom))
     ga_atrs = {k: v for k, v in dsl["indicators"].items() if k.startswith("exit_atr")}
-    dsl["indicators"] = {"ema": {"type": "EMA", "period": 3}, **ga_atrs, **(extra_indicators or {})}
+    dsl["indicators"] = {"ema": {"type": "EMA", "period": 3}, **ga_atrs}
     dsl["name"] = name
     dsl["timeframe"] = "4h"
     side = {Direction.LONG: "long", Direction.SHORT: "short"}.get(direction)
@@ -222,11 +184,6 @@ def _ga_dsl(
     del dsl["exit_conditions"]
     StrategyDSL(**dsl)  # the GA's DSL must be parser-valid before an engine sees it
     return dsl
-
-
-# ---------------------------------------------------------------------------
-# Runs: positions and protective levels from the engine caches
-# ---------------------------------------------------------------------------
 
 
 class _Level(NamedTuple):
@@ -370,11 +327,6 @@ def _wilder_atr(bars: list[tuple[float, float, float]], period: int, last: int) 
     return atr
 
 
-# ---------------------------------------------------------------------------
-# R11: atr_trailing ratchets and both tiers agree
-# ---------------------------------------------------------------------------
-
-
 _TRAIL_TRIGGERS = [
     9959.8,
     10035.5,
@@ -404,7 +356,6 @@ def test_trailing_ratchets_and_matches(toy: Path, tmp_path: Path) -> None:
     for run in (scr, val):
         triggers = _levels(run, "STOP_MARKET", before_position=1)
         assert triggers == _TRAIL_TRIGGERS
-        assert triggers == sorted(triggers)
 
     assert _rows(scr) == [
         ("01-01 12:00:59.999", "01-03 11:59:59.999", 10100.0, 10789.4, "STOP_MARKET"),
@@ -419,11 +370,6 @@ def test_trailing_ratchets_and_matches(toy: Path, tmp_path: Path) -> None:
         ("01-04 12:00:59.999", "01-04 20:29:59.999", 10250.0, 10070.4, "STOP_MARKET"),
     ]
     _assert_tier_parity(scr, val, _BTC_TICK)
-
-
-# ---------------------------------------------------------------------------
-# R10: the ATR at a fill is the signal bar's, never the fill bar's
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
@@ -452,11 +398,6 @@ def test_atr_stop_uses_signal_bar_atr(toy: Path, tmp_path: Path) -> None:
         )
         assert _levels(run, "LIMIT") == [19190.0]  # TP 90 %
     _assert_tier_parity(scr, val, _BTC_TICK)
-
-
-# ---------------------------------------------------------------------------
-# R12 / R13: risk_reward and ATR targets
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
@@ -507,11 +448,6 @@ def test_atr_target(toy: Path, tmp_path: Path) -> None:
         ("01-02 12:00:59.999", "OPEN", 10700.0, None, None),
     ]
     _assert_tier_parity(scr, val, _BTC_TICK)
-
-
-# ---------------------------------------------------------------------------
-# R14 / R14b: safety stop + none target + time exit
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
@@ -578,11 +514,6 @@ def test_none_target_on_a_short_places_no_take_profit(toy: Path, tmp_path: Path)
     _assert_tier_parity(scr, val, _ETH_TICK)
 
 
-# ---------------------------------------------------------------------------
-# R15: a safety stop at default sizing never reaches BTC's minimum notional
-# ---------------------------------------------------------------------------
-
-
 def _zero_trade_chromosome(rules: ExitRules) -> StrategyChromosome:
     return StrategyChromosome(
         entry_genes=[_gene(14.0)],
@@ -623,11 +554,6 @@ def test_safety_on_btc_default_sizing_skips(toy: Path, tmp_path: Path) -> None:
     assert fitness.error is None
 
 
-# ---------------------------------------------------------------------------
-# R17: known first-minute divergence (pinned so a fix moves it on purpose)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
 def test_first_minute_crash_divergence_is_pinned(crash: Path, tmp_path: Path) -> None:
     """The 4h bar's first minute crashes through the resting stop AND the re-armed one.
@@ -660,14 +586,8 @@ def test_first_minute_crash_divergence_is_pinned(crash: Path, tmp_path: Path) ->
         )
     assert scr.fills.positions[0].px_close == 10899.5
     assert val.fills.positions[0].px_close == 10993.5
-    assert scr.fills.positions[0].px_close != val.fills.positions[0].px_close  # the divergence
     assert _rows(scr)[1] == ("01-03 04:00:59.999", "OPEN", 10902.1, None, None)
     assert _rows(val)[1] == ("01-03 04:00:59.999", "OPEN", 10902.0, None, None)
-
-
-# ---------------------------------------------------------------------------
-# R18: an ATR that never warms up trades nothing
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
@@ -697,11 +617,6 @@ def test_unready_atr_scores_zero_trades(toy: Path, tmp_path: Path) -> None:
     assert warm_metrics.total_trades > 0
 
 
-# ---------------------------------------------------------------------------
-# R18b: a stop that would sit at or below zero is not placed
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.slow(reason="screening and validation NT engine runs on the same data")
 def test_atr_stop_below_zero_places_no_stop_order(wild: Path, tmp_path: Path) -> None:
     """m x ATR >= entry: the long's stop price is <= 0, so no STOP_MARKET exists; no exception."""
@@ -719,11 +634,6 @@ def test_atr_stop_below_zero_places_no_stop_order(wild: Path, tmp_path: Path) ->
         # down to the 0.01 BTC step (0.11 at 4500); a stop-based size (2 % risk) would be 0.22
         assert (position.px_open, entry.filled) == (4500.0, 0.11)
         assert entry.filled * entry.px <= 500.0 < (entry.filled + 0.01) * entry.px
-
-
-# ---------------------------------------------------------------------------
-# R19: direction=both, each side exits by its own rule (screening only)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="screening NT engine run on the toy data")

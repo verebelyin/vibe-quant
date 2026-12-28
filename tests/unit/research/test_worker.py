@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import threading
 import time
@@ -16,8 +15,10 @@ from vibe_quant.research import worker as worker_mod
 from vibe_quant.research.schema import ExtractionBatch, ExtractionResult
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
     from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("redirect_research_logs")
 
 
 @pytest.fixture
@@ -25,16 +26,6 @@ def sm(tmp_path: Path) -> Generator[StateManager]:
     mgr = StateManager(tmp_path / "queue.db")
     yield mgr
     mgr.close()
-
-
-@pytest.fixture(autouse=True)
-def _redirect_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(worker_mod, "DEFAULT_LOG_ROOT", tmp_path / "worker-logs")
-    # Also redirect the extraction-log root so persist_extractions writes
-    # into the test tmpdir.
-    from vibe_quant.research import extraction_log
-
-    monkeypatch.setattr(extraction_log, "DEFAULT_LOG_ROOT", tmp_path / "extraction-logs")
 
 
 def _seed_item(sm: StateManager, ext_id: str = "x") -> int:
@@ -50,7 +41,7 @@ def _seed_item(sm: StateManager, ext_id: str = "x") -> int:
     )
 
 
-def _ok_extractor() -> object:
+def _ok_extractor() -> Any:
     """An extractor that returns a 'skipped' result without touching the LLM."""
     result = ExtractionResult(
         status="skipped",
@@ -68,10 +59,47 @@ def _ok_extractor() -> object:
         def extract_all(self, _item: Any) -> ExtractionBatch:
             return batch
 
-        def extract(self, _item: Any) -> ExtractionResult:
-            return result
-
     return _Ext()
+
+
+class _RecordingSink:
+    """Collects run_forever events and sets ``stop`` when ``stop_on`` matches."""
+
+    def __init__(
+        self,
+        stop: threading.Event,
+        stop_on: Callable[[str, dict[str, Any]], bool],
+    ) -> None:
+        self._stop = stop
+        self._stop_on = stop_on
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def emit(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
+        if self._stop_on(event, fields):
+            self._stop.set()
+
+    def close(self) -> None:
+        pass
+
+
+def _drain(
+    sm: StateManager,
+    extractor: object,
+    stop_on: Callable[[str, dict[str, Any]], bool],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Run the real drain loop until ``stop_on`` fires, then join it."""
+    stop = threading.Event()
+    sink = _RecordingSink(stop, stop_on)
+    with patch("vibe_quant.research.extractor.get_default_extractor", return_value=extractor):
+        th = threading.Thread(
+            target=worker_mod.run_forever,
+            kwargs={"sm": sm, "poll_interval": 0.01, "stop_event": stop, "sink": sink},
+        )
+        th.start()
+        th.join(timeout=5.0)
+    assert not th.is_alive()
+    return sink.events
 
 
 def test_enqueue_creates_job_and_marks_item_queued(sm: StateManager) -> None:
@@ -145,15 +173,12 @@ def test_claim_is_exclusive_between_concurrent_callers(sm: StateManager) -> None
     assert ids[0] != ids[1]  # no double-claim
 
 
-def test_process_one_job_happy_path(sm: StateManager) -> None:
+def test_drain_happy_path(sm: StateManager) -> None:
     iid = _seed_item(sm)
     job_id = sm.enqueue_extraction_job(iid)
 
-    with patch("vibe_quant.research.extractor.get_default_extractor", return_value=_ok_extractor()):
-        result = worker_mod.process_one_job(sm)
+    _drain(sm, _ok_extractor(), lambda event, _fields: event == "job_done")
 
-    assert result is not None
-    assert result["id"] == job_id
     after_job = sm.get_extraction_job(job_id)
     assert after_job is not None
     assert after_job["status"] == "done"
@@ -163,14 +188,13 @@ def test_process_one_job_happy_path(sm: StateManager) -> None:
     assert after_item["extraction_status"] == "skipped"
 
 
-def test_process_one_job_persists_prompt_on_extraction_row(sm: StateManager) -> None:
+def test_worker_path_persists_prompt_on_extraction_row(sm: StateManager) -> None:
     """Worker path must also persist the extraction batch's prompt so the
     UI can replay what was sent to the LLM."""
     iid = _seed_item(sm)
     sm.enqueue_extraction_job(iid)
 
-    with patch("vibe_quant.research.extractor.get_default_extractor", return_value=_ok_extractor()):
-        worker_mod.process_one_job(sm)
+    _drain(sm, _ok_extractor(), lambda event, _fields: event == "job_done")
 
     rows = sm.conn.execute(
         "SELECT prompt FROM research_extractions WHERE research_item_id = ?", (iid,)
@@ -179,7 +203,7 @@ def test_process_one_job_persists_prompt_on_extraction_row(sm: StateManager) -> 
     assert rows[0]["prompt"] == "P"
 
 
-def test_process_one_job_extractor_failure_marks_job_failed(sm: StateManager) -> None:
+def test_drain_extractor_failure_marks_job_failed(sm: StateManager) -> None:
     iid = _seed_item(sm)
     # max_attempts=1 so a single failure terminates without retry.
     job_id = sm.enqueue_extraction_job(iid, max_attempts=1)
@@ -188,11 +212,8 @@ def test_process_one_job_extractor_failure_marks_job_failed(sm: StateManager) ->
         def extract_all(self, _item: Any) -> ExtractionBatch:
             raise RuntimeError("boom")
 
-    with patch("vibe_quant.research.extractor.get_default_extractor", return_value=_BoomExt()):
-        result = worker_mod.process_one_job(sm)
+    _drain(sm, _BoomExt(), lambda event, _fields: event == "job_failed")
 
-    assert result is not None
-    assert result["status"] == "failed"
     after = sm.get_extraction_job(job_id)
     assert after is not None
     assert after["status"] == "failed"
@@ -201,10 +222,6 @@ def test_process_one_job_extractor_failure_marks_job_failed(sm: StateManager) ->
     item = sm.get_research_item(iid)
     assert item is not None
     assert item["extraction_status"] == "failed"
-
-
-def test_process_one_job_returns_none_when_queue_empty(sm: StateManager) -> None:
-    assert worker_mod.process_one_job(sm) is None
 
 
 def test_run_forever_finalizes_inflight_job_as_cancelled_on_stop(
@@ -246,10 +263,18 @@ def test_run_forever_finalizes_inflight_job_as_cancelled_on_stop(
     # Either failed or queued (re-queue under default max_attempts). The AC
     # is that the job never stays 'running' after shutdown.
     assert after["status"] in ("cancelled", "failed", "queued")
-    _ = contextlib  # kept for module-level imports compatibility
 
 
 # ---------- retry + last_error + stuck detection ----------
+
+
+def _age_heartbeat(sm: StateManager, job_id: int) -> None:
+    sm.conn.execute(
+        "UPDATE research_extraction_jobs SET heartbeat_at = datetime('now', '-1 hour') "
+        "WHERE id = ?",
+        (job_id,),
+    )
+    sm.conn.commit()
 
 
 def test_extractor_failure_under_max_attempts_requeues(sm: StateManager) -> None:
@@ -261,8 +286,7 @@ def test_extractor_failure_under_max_attempts_requeues(sm: StateManager) -> None
         def extract_all(self, _item: Any) -> ExtractionBatch:
             raise RuntimeError("transient")
 
-    with patch("vibe_quant.research.extractor.get_default_extractor", return_value=_BoomExt()):
-        worker_mod.process_one_job(sm)
+    _drain(sm, _BoomExt(), lambda event, _fields: event == "job_failed")
 
     after = sm.get_extraction_job(job_id)
     assert after is not None
@@ -288,12 +312,11 @@ def test_extractor_failure_three_times_marks_failed_and_keeps_last_error(
         def extract_all(self, _item: Any) -> ExtractionBatch:
             raise RuntimeError(next(errors))
 
-    with patch(
-        "vibe_quant.research.extractor.get_default_extractor",
-        return_value=_RotatingBoom(),
-    ):
-        for _ in range(3):
-            worker_mod.process_one_job(sm)
+    _drain(
+        sm,
+        _RotatingBoom(),
+        lambda event, fields: event == "job_failed" and fields.get("final_status") == "failed",
+    )
 
     after = sm.get_extraction_job(job_id)
     assert after is not None
@@ -314,12 +337,7 @@ def test_sweep_stuck_job_with_attempts_remaining_requeues(sm: StateManager) -> N
     sm.claim_next_extraction_job()
     # Simulate the worker dying right after claim — push heartbeat far enough
     # into the past that any positive threshold catches it.
-    sm.conn.execute(
-        "UPDATE research_extraction_jobs SET heartbeat_at = datetime('now', '-1 hour') "
-        "WHERE id = ?",
-        (job_id,),
-    )
-    sm.conn.commit()
+    _age_heartbeat(sm, job_id)
 
     swept = sm.sweep_stuck_extraction_jobs(60)
     assert len(swept) == 1
@@ -337,12 +355,7 @@ def test_sweep_stuck_job_at_max_attempts_marks_failed(sm: StateManager) -> None:
     iid = _seed_item(sm)
     job_id = sm.enqueue_extraction_job(iid, max_attempts=1)
     sm.claim_next_extraction_job()
-    sm.conn.execute(
-        "UPDATE research_extraction_jobs SET heartbeat_at = datetime('now', '-1 hour') "
-        "WHERE id = ?",
-        (job_id,),
-    )
-    sm.conn.commit()
+    _age_heartbeat(sm, job_id)
 
     swept = sm.sweep_stuck_extraction_jobs(60)
     assert len(swept) == 1
@@ -354,12 +367,7 @@ def test_sweep_excludes_current_job_id(sm: StateManager) -> None:
     iid = _seed_item(sm)
     job_id = sm.enqueue_extraction_job(iid)
     sm.claim_next_extraction_job()
-    sm.conn.execute(
-        "UPDATE research_extraction_jobs SET heartbeat_at = datetime('now', '-1 hour') "
-        "WHERE id = ?",
-        (job_id,),
-    )
-    sm.conn.commit()
+    _age_heartbeat(sm, job_id)
 
     swept = sm.sweep_stuck_extraction_jobs(60, exclude_job_id=job_id)
     assert swept == []
@@ -436,17 +444,7 @@ def test_run_forever_concurrency_2_drains_both_jobs_in_parallel(
     job_b = sm.enqueue_extraction_job(iid_b)
 
     barrier = threading.Barrier(2, timeout=3.0)
-    fake_result = ExtractionResult(
-        status="skipped",
-        confidence=0.1,
-        rationale="ok",
-        raw_response="{}",
-        dsl_yaml=None,
-        parsed_dsl_json=None,
-        parse_error=None,
-        llm_model="t",
-    )
-    fake_batch = ExtractionBatch(prompt="P", raw_response="{}", results=[fake_result])
+    fake_batch = _ok_extractor().extract_all(None)
 
     class _ParallelExt:
         def extract_all(self, _item: Any) -> ExtractionBatch:
@@ -501,11 +499,9 @@ class _SleepyHeartbeatSM:
 
     def __init__(self, delay: float) -> None:
         self._delay = delay
-        self.beats = 0
         self.entered = threading.Event()
 
     def heartbeat_extraction_job(self, job_id: int) -> bool:
-        self.beats += 1
         self.entered.set()
         time.sleep(self._delay)  # a real heartbeat call can block ~5 s (busy_timeout)
         return True

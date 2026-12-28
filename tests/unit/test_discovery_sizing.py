@@ -21,14 +21,22 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_discovery_promote import _create_discovery_run_with_results as _promote_run
+from tests.unit.api.test_discovery_sizing_api import _stored_params as _child_params
+from tests.unit.discovery_harness import (
+    champion_chromosome,
+    champion_fitness,
+    champion_holdout,
+)
+from tests.unit.discovery_harness import create_discovery_run as _create_discovery_run
+from tests.unit.discovery_harness import run_count as _run_count
 from tests.unit.test_run_discovery import drive_run_discovery
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.__main__ import main
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
-from vibe_quant.discovery.fitness import FitnessResult
-from vibe_quant.discovery.pipeline import DiscoveryResult, HoldoutResult
+from vibe_quant.discovery.pipeline import DiscoveryResult
 from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.sizing_settings import SizingSettings
 
@@ -89,33 +97,13 @@ def _reach_run(
     Returns ``(rc, run row, notes, every NTBacktestFn the CLI built)``.
     """
     import vibe_quant.discovery.run as discovery_run
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
 
     db = tmp_path / "reach.db"
     run_id = _create_discovery_run(db)
-    chrom = StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.SHORT,
-    )
-    fit = FitnessResult(
-        sharpe_ratio=1.5, max_drawdown=0.05, profit_factor=1.8, total_trades=100,
-        total_return=0.10, complexity_penalty=0.0, overtrade_penalty=0.0,
-        sl_tp_penalty=0.0, raw_score=1.0, adjusted_score=1.0, passed_filters=True,
-        filter_results={},
-    )  # fmt: skip
-    holdout = HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2, total_trades=30,
-        total_return=0.02,
-    )  # fmt: skip
+    chrom = champion_chromosome()
+    fit = champion_fitness()
+    holdout = champion_holdout()
 
     def run_fn(self: Any) -> DiscoveryResult:
         assert self._backtest_fn_factory is not None
@@ -257,8 +245,28 @@ def test_cli_atr_sizing_reaches_every_fn_and_notes(
     )
 
 
+@pytest.mark.parametrize(
+    ("extra_args", "error_message"),
+    [
+        pytest.param(
+            ["--max-margin-pct=0"],
+            "SizingConfigError: max_margin_pct must be a number in (0, 1], got 0.0",
+            id="max-margin-pct",
+        ),
+        pytest.param(
+            ["--max-position-pct=-1"],
+            "SizingConfigError: max_position_pct must be a number in (0, 125], got -1.0",
+            id="max-position-pct",
+        ),
+        pytest.param(
+            ["--max-position-pct=20", "--leverage", "10"],
+            "SizingConfigError: max_position_pct (20.0) must not exceed leverage (10.0)",
+            id="cap-above-leverage",
+        ),
+    ],
+)
 def test_cli_bad_margin_limit_fails_before_plan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_args: list[str], error_message: str
 ) -> None:
     """T6/S15: a corrupt ``--max-margin-pct`` fails the run before ``plan_from_args``.
 
@@ -283,7 +291,7 @@ def test_cli_bad_margin_limit_fails_before_plan(
             "2025-01-02",
             "--db",
             str(db_path),
-            "--max-margin-pct=0",
+            *extra_args,
         ],
     )
 
@@ -294,107 +302,7 @@ def test_cli_bad_margin_limit_fails_before_plan(
     state.close()
     assert run is not None
     assert run["status"] == "failed"
-    assert run["error_message"] == (
-        "SizingConfigError: max_margin_pct must be a number in (0, 1], got 0.0"
-    )
-
-
-# ---------------------------------------------------------------------------
-# S15 -- a corrupt CLI sizing fails before plan_from_args
-# ---------------------------------------------------------------------------
-
-
-def _create_discovery_run(db_path: Path, *, parameters: dict[str, object] | None = None) -> int:
-    state = StateManager(db_path)
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters=parameters or {},
-    )
-    state.close()
-    return run_id
-
-
-def test_cli_garbage_fails_before_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """S15: ``--max-position-pct -1`` fails the run BEFORE ``plan_from_args``.
-
-    The window range below is itself too short for ``plan_from_args``; the sizing error
-    winning proves the parse runs first, exactly as the design places it.
-    """
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "prog",
-            "--run-id",
-            str(run_id),
-            "--symbols",
-            "BTCUSDT",
-            "--timeframe",
-            "1h",
-            "--start-date",
-            "2025-01-01",
-            "--end-date",
-            "2025-01-02",
-            "--db",
-            str(db_path),
-            "--max-position-pct=-1",
-        ],
-    )
-
-    assert main() == 1
-
-    state = StateManager(db_path)
-    run = state.get_backtest_run(run_id)
-    state.close()
-    assert run is not None
-    assert run["status"] == "failed"
-    assert run["error_message"] == (
-        "SizingConfigError: max_position_pct must be a number in (0, 125], got -1.0"
-    )
-
-
-def test_cli_cap_above_leverage_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cap > leverage is refused by the CLI before ``plan_from_args`` too (N4)."""
-    db_path = tmp_path / "state.db"
-    run_id = _create_discovery_run(db_path)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "prog",
-            "--run-id",
-            str(run_id),
-            "--symbols",
-            "BTCUSDT",
-            "--timeframe",
-            "1h",
-            "--start-date",
-            "2025-01-01",
-            "--end-date",
-            "2025-01-02",
-            "--db",
-            str(db_path),
-            "--max-position-pct=20",
-            "--leverage",
-            "10",
-        ],
-    )
-
-    assert main() == 1
-
-    state = StateManager(db_path)
-    run = state.get_backtest_run(run_id)
-    state.close()
-    assert run is not None
-    assert run["status"] == "failed"
-    assert run["error_message"] == (
-        "SizingConfigError: max_position_pct (20.0) must not exceed leverage (10.0)"
-    )
+    assert run["error_message"] == error_message
 
 
 # ---------------------------------------------------------------------------
@@ -429,56 +337,7 @@ async def client(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, StateManage
 def _create_discovery_run_with_results(
     state: StateManager, *, notes_extra: dict[str, object] | None = None
 ) -> int:
-    """A completed discovery run carrying one genome entry in its notes."""
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={"population": 20, "generations": 10},
-    )
-    state.update_backtest_run_status(run_id, "completed")
-
-    genome_dsl = {
-        "name": "ga_winner_sizing",
-        "strategy_type": "momentum",
-        "entry": {
-            "conditions": [
-                {"indicator": "RSI", "params": {"period": 14}, "operator": "<", "value": 30}
-            ]
-        },
-        "exit": {
-            "conditions": [
-                {"indicator": "RSI", "params": {"period": 14}, "operator": ">", "value": 70}
-            ]
-        },
-    }
-    notes: dict[str, object] = {
-        "top_strategies": [{"dsl": genome_dsl, "score": 1.5, "trades": 42, "sharpe": 1.8}]
-    }
-    if notes_extra:
-        notes.update(notes_extra)
-
-    state.conn.execute(
-        "INSERT INTO backtest_results (run_id, notes) VALUES (?, ?)",
-        (run_id, json.dumps(notes)),
-    )
-    state.conn.commit()
-    return run_id
-
-
-def _child_params(state: StateManager, run_id: int) -> dict[str, object]:
-    run = state.get_backtest_run(run_id)
-    assert run is not None
-    params = run["parameters"]
-    assert isinstance(params, dict)
-    return params
-
-
-def _run_count(state: StateManager, table: str) -> int:
-    return int(state.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    return _promote_run(state, symbols=["BTCUSDT"], notes_extra=notes_extra)
 
 
 async def test_promote_and_replay_inherit_sizing(

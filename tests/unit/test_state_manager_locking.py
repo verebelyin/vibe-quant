@@ -217,7 +217,6 @@ def test_concurrent_readers_and_writer_do_not_corrupt_connection(
         try:
             for _ in range(200):
                 sm.list_extraction_queue()
-                sm.list_extraction_jobs()
                 sm.get_research_item(item_id)
                 sm.count_active_extraction_jobs()
         except Exception as exc:  # pragma: no cover - only on the bug
@@ -245,7 +244,7 @@ def test_concurrent_readers_and_writer_do_not_corrupt_connection(
 
     assert errors == [], errors
     assert sm.count_active_extraction_jobs() == 0
-    assert len(sm.list_extraction_jobs(status="done")) == n_jobs
+    assert len(sm.list_extraction_queue(statuses=("done",))) == n_jobs
 
 
 def test_close_waits_for_an_in_flight_connection_use(tmp_state_manager: StateManager) -> None:
@@ -610,15 +609,7 @@ def test_merge_replay_drift_payload_prefers_result_notes(
     tmp_state_manager: StateManager,
 ) -> None:
     sm = tmp_state_manager
-    run_id = sm.create_backtest_run(
-        strategy_id=None,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2025-01-01",
-        end_date="2025-06-01",
-        parameters={"keep": 1},
-    )
+    run_id = _screening_run(sm)
     sm.conn.execute(
         "INSERT INTO backtest_results (run_id, notes) VALUES (?, ?)",
         (run_id, '{"data_window": "x"}'),

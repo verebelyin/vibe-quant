@@ -32,11 +32,12 @@ from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.metrics import trade_win_rate
 from vibe_quant.screening.nt_runner import NTScreeningRunner
-from vibe_quant.validation.funding import clear_rate_cache
 
 if TYPE_CHECKING:
     from pathlib import Path
     from types import SimpleNamespace
+
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
 
 MIN = 60_000_000_000
 DAY_MIN = 1440
@@ -45,11 +46,6 @@ START_NS = START_MS * 1_000_000
 BTC = "BTCUSDT-PERP.BINANCE"
 BALANCE = 40000.0
 N_BARS = 3 * DAY_MIN  # window 2025-01-01..2025-01-04
-
-
-@pytest.fixture(autouse=True)
-def _fresh_funding_cache() -> None:
-    clear_rate_cache()
 
 
 BUY, SELL, MARKET = OrderSide.BUY, OrderSide.SELL, OrderType.MARKET  # real NT enums: the
@@ -126,7 +122,7 @@ CRASH = flat_bars({450: (40000.0, 40000.0, 30000.0, 40000.0)})  # 07:30 mark cra
 CALM = flat_bars()
 
 
-def write_marks(root: Path, bars: Bars) -> Path:
+def write_marks(root: Path, bars: Bars, symbol: str = "BTCUSDT") -> Path:
     rows = []
     for i in range(len(bars.open)):  # may run past the window (MARK data after the run end)
         open_ms = START_MS + i * 60_000
@@ -135,8 +131,8 @@ def write_marks(root: Path, bars: Bars) -> Path:
              open_ms + 59_999, 0, 60, 0.0, 0.0)
         )  # fmt: skip
     archive = RawDataArchive(root / "mark_archive.db")
-    archive.insert_mark_klines("BTCUSDT", "1m", rows, "test")
-    build_mark_bars(CatalogManager(root / "catalog"), archive, "BTCUSDT")
+    archive.insert_mark_klines(symbol, "1m", rows, "test")
+    build_mark_bars(CatalogManager(root / "catalog"), archive, symbol)
     return root / "catalog"
 
 
@@ -361,11 +357,7 @@ def test_call_reraises_missing_mark_data_but_still_masks_other_failures(
     empty.mkdir()
     runner = make_runner(tmp_path, "isolated", catalog=empty)
     engine = engine_for([pos_a()], CALM)
-    monkeypatch.setattr(
-        runner,
-        "_run_backtest",
-        lambda params, t: runner._extract_metrics(params, bt_result(), engine, t, BALANCE),
-    )
+    wire_runner(monkeypatch, runner, engine, 9)
     with pytest.raises(LiquidationIntegrityError, match=r"MarkDataMissing.*BTCUSDT"):
         runner({})
 
@@ -375,38 +367,6 @@ def test_call_reraises_missing_mark_data_but_still_masks_other_failures(
     monkeypatch.setattr(runner, "_run_backtest", boom)
     assert runner({}).sharpe_ratio == float("-inf")  # unchanged: ordinary failures score -inf
     assert runner.last_liquidation_notes is None
-
-
-# ------------------------------------------------------------------------- config
-
-
-def test_venue_leverage_follows_the_chosen_leverage_in_every_mode() -> None:
-    """V1-V5: the screening venue runs at the leverage in EVERY mode (off included); the default
-    10 stays byte-identical to today."""
-    from decimal import Decimal
-
-    off = NTScreeningRunner({}, ["BTCUSDT"], "2025-01-01", "2025-01-02")
-    assert off._venue_config().default_leverage == Decimal("10")
-    off_three = NTScreeningRunner(
-        {}, ["BTCUSDT"], "2025-01-01", "2025-01-02",
-        launch=LaunchSettings(liquidation=LiquidationSettings(leverage=3)),
-    )  # fmt: skip
-    assert off_three._liquidation_mode == "off"
-    assert off_three._venue_config().default_leverage == Decimal("3")
-    on = NTScreeningRunner(
-        {}, ["BTCUSDT"], "2025-01-01", "2025-01-02",
-        launch=LaunchSettings(
-            liquidation=LiquidationSettings(mode="isolated", leverage=20.0)
-        ),
-    )  # fmt: skip
-    assert on._venue_config().default_leverage == Decimal("20")
-    ten = NTScreeningRunner(
-        {}, ["BTCUSDT"], "2025-01-01", "2025-01-02",
-        launch=LaunchSettings(
-            liquidation=LiquidationSettings(mode="cross", leverage=10.0)
-        ),
-    )  # fmt: skip
-    assert ten._venue_config().default_leverage == Decimal("10")
 
 
 # ------------------------------------------------- fees, missing LAST bars, mixed, timeframe
@@ -455,10 +415,7 @@ def test_hit_plus_open_survivor_reconciles_return_final_equity_and_daily_series(
     marks it and charges the modeled exit fee. The reported return, the trade net sum, the
     final MTM equity of the truncated ledgers and the collected daily series must agree."""
     catalog = write_marks(tmp_path, CRASH)
-    s_pos = long_trade("S", 2 * DAY_MIN + 600, 2 * DAY_MIN + 660, 40000.0, 0.0, (20.0, 0.0))
-    s_pos.events.pop()
-    s_pos.ts_closed, s_pos.is_closed, s_pos.signed_qty = 0, False, 1.0
-    s_pos.realized_pnl, s_pos.commission_list = -20.0, [20.0]
+    s_pos = open_long("S", 2 * DAY_MIN + 600, commission=20.0)
     seen = spy_marking(monkeypatch)
     runner = make_runner(tmp_path, "isolated", catalog=catalog)
     runner._collect_daily_returns = True
@@ -487,10 +444,7 @@ def test_dropped_and_liquidated_positions_are_never_marked_survivors_are(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     catalog = write_marks(tmp_path, CRASH)
-    b1 = long_trade("B1", 600, 700, 40500.0, 500.0)
-    b1.events.pop()  # NT never closed B1 either: open at the end of the run
-    b1.ts_closed, b1.is_closed, b1.signed_qty = 0, False, 1.0
-    b1.realized_pnl, b1.commission_list = 0.0, []
+    b1 = open_long("B1", 600)
     seen = spy_marking(monkeypatch)
     runner = make_runner(tmp_path, "cross", catalog=catalog)
     m = extract(runner, [pos_a(still_open=True), b1], CRASH, balance=4000.0, n_positions=2)
@@ -520,11 +474,12 @@ def test_overlay_gets_the_runs_execution_timeframe_not_one_minute(
     assert [c["execution_bar_ns"] for c in captured] == [14_400_000_000_000]
 
 
-def open_long(pid: str, open_min: int, instrument: str = BTC) -> Pos:
+def open_long(pid: str, open_min: int, instrument: str = BTC, commission: float = 0.0) -> Pos:
     """A 1-unit long NT never closed: screening marks it at the run end."""
-    p = long_trade(pid, open_min, open_min + 1, 40000.0, 0.0, (0.0, 0.0))
+    p = long_trade(pid, open_min, open_min + 1, 40000.0, -commission, (commission, 0.0))
     p.events.pop()
     p.ts_closed, p.is_closed, p.signed_qty = 0, False, 1.0
+    p.commission_list = [commission]
     p.instrument_id = instrument
     return p
 
@@ -537,11 +492,8 @@ def test_end_of_run_exit_fee_is_a_valuation_cost_never_a_liquidation_trigger(
     default BNB taker rate) is booked afterwards: net -18, fees 18, equity 252."""
     catalog = write_marks(tmp_path, CALM)
     runner = make_runner(tmp_path, "cross", catalog=catalog)
-    nt_flat = fake_bt_result(  # NT realized nothing: 0% PnL, so the return is the modeled costs
-        1, stats_pnls={"USDT": {"PnL% (total)": 0.0}}, stats_returns={}
-    )
     engine = engine_for([open_long("S", N_BARS - 2)], CALM)
-    m = runner._extract_metrics({}, nt_flat, engine, time.time(), 270.0)
+    m = runner._extract_metrics({}, flat_bt(1), engine, time.time(), 270.0)
     exit_fee = 40000.0 * float(runner._fee_schedule.taker_rate)
     assert exit_fee == pytest.approx(18.0)
     assert m.liquidation_count == 0
@@ -551,17 +503,6 @@ def test_end_of_run_exit_fee_is_a_valuation_cost_never_a_liquidation_trigger(
     assert 270.0 * (1.0 + m.total_return) == pytest.approx(252.0)
     assert runner.last_liquidation_notes is not None
     assert runner.last_liquidation_notes["count"] == 0
-
-
-def add_eth_marks(root: Path, catalog: Path) -> None:
-    rows = [
-        (START_MS + i * 60_000, 40000.0, 40100.0, 39900.0, 40000.0, 0.0,
-         START_MS + i * 60_000 + 59_999, 0, 60, 0.0, 0.0)
-        for i in range(N_BARS)
-    ]  # fmt: skip
-    archive = RawDataArchive(root / "eth_mark_archive.db")
-    archive.insert_mark_klines("ETHUSDT", "1m", rows, "test")
-    build_mark_bars(CatalogManager(catalog), archive, "ETHUSDT")
 
 
 def two_open_longs_with_btc_last_only() -> tuple[list[Pos], SimpleNamespace]:
@@ -580,7 +521,7 @@ def test_unpriceable_open_position_is_excluded_from_fees_when_the_mode_is_off(
     """Mode off keeps its old rule for an open position with no LAST execution bar: it is left
     out of trades and return (only BTC's exit fee is charged), never valued at zero."""
     catalog = write_marks(tmp_path, CALM)
-    add_eth_marks(tmp_path, catalog)
+    write_marks(tmp_path, CALM, "ETHUSDT")
     _, engine = two_open_longs_with_btc_last_only()
     m = make_runner(tmp_path, "off", catalog=catalog)._extract_metrics(
         {}, bt_result(2), engine, time.time(), BALANCE
@@ -740,9 +681,7 @@ def test_funding_paid_up_to_the_horizon_decides_a_marginal_hit(
     ledgers = spy_ledgers(monkeypatch)
     runner = make_runner(tmp_path, "isolated", catalog=catalog)
     runner._all_timeframes = {"1m"}
-    s = long_trade("S", 2 * DAY_MIN + 360, 2 * DAY_MIN + 361, 40000.0, -20.0, (20.0, 0.0))
-    s.events.pop()
-    s.ts_closed, s.is_closed, s.signed_qty, s.commission_list = 0, False, 1.0, [20.0]
+    s = open_long("S", 2 * DAY_MIN + 360, commission=20.0)
     m = runner._extract_metrics({}, flat_bt(1), engine_for([s], dip), time.time(), BALANCE)
     assert m.liquidation_count == 1
     assert m.total_funding == pytest.approx(2 * _RATE * 40000.0)
@@ -763,9 +702,7 @@ def test_hit_after_the_horizon_keeps_the_scans_funding_and_reconciles_with_the_l
     ledgers = spy_ledgers(monkeypatch)
     runner = make_runner(tmp_path, "isolated", catalog=catalog)
     runner._all_timeframes = {"1d"}
-    s = long_trade("S", 2 * DAY_MIN + 360, 2 * DAY_MIN + 361, 40000.0, -20.0, (20.0, 0.0))
-    s.events.pop()
-    s.ts_closed, s.is_closed, s.signed_qty, s.commission_list = 0, False, 1.0, [20.0]
+    s = open_long("S", 2 * DAY_MIN + 360, commission=20.0)
     engine = last_bars_until(engine_for([s], crash), 2 * DAY_MIN + 720)
     m = runner._extract_metrics({}, flat_bt(1), engine, time.time(), BALANCE)
     assert m.liquidation_count == 1
@@ -864,16 +801,10 @@ def test_marks_diverge_raises_integrity_error(
 ) -> None:
     """I4: a survivor mark that diverges from the horizon the scan funded it to fails the run
     as a LiquidationIntegrityError (today it scores -inf)."""
-    from vibe_quant.errors import LiquidationIntegrityError
-
     catalog = write_marks(tmp_path, CALM)
     runner = make_runner(tmp_path, "isolated", catalog=catalog)
     engine = engine_for([open_long("S", 420)], CALM)
-    monkeypatch.setattr(
-        runner,
-        "_run_backtest",
-        lambda params, t: runner._extract_metrics(params, bt_result(1), engine, t, BALANCE),
-    )
+    wire_runner(monkeypatch, runner, engine, 1)
 
     import vibe_quant.validation.extraction as extraction
 
@@ -928,7 +859,7 @@ def test_i6_unpriceable_survivor_fails_closed_naming_the_data_unavailable_error(
     """I6: an open survivor with no LAST bar in the final execution bar is nt_runner's own
     DataUnavailableError; runner({}) wraps it and the message names the original class."""
     catalog = write_marks(tmp_path, CALM)
-    add_eth_marks(tmp_path, catalog)
+    write_marks(tmp_path, CALM, "ETHUSDT")
     _, engine = two_open_longs_with_btc_last_only()
     runner = make_runner(tmp_path, "cross", catalog=catalog)
     wire_runner(monkeypatch, runner, engine, 2)

@@ -41,6 +41,9 @@ from nautilus_trader.model.identifiers import InstrumentId
 
 import vibe_quant.paper.node as node_module
 from tests.unit.paper_venue_harness import (
+    past_midnight as _past_midnight,
+)
+from tests.unit.paper_venue_harness import (
     synthetic_warmup,  # noqa: F401  # fixture
     venue_pass,
 )
@@ -1412,7 +1415,6 @@ async def test_pass_after_late_checkpoint_failure_needs_resume(
     """N1c: the bounded start-up save stalls, then fails: one late-failure alert, resume
     owed. A later venue pass does not lift (the pause is not owned); an operator resume
     after a checkpoint saved runs."""
-    from tests.unit.paper_venue_harness import venue_pass
     from tests.unit.test_paper_startup_drain_bound import _Chat, _node, _slow_checkpoint
 
     monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
@@ -1519,12 +1521,9 @@ async def test_pass_publishes_leverage_before_entries_reopen(
     entry is DENIED "trading paused". Venue 1x (resolved 1x): the guard reads 1x BEFORE the
     RUNNING transition, so every later 8,000-notional entry is DENIED by the 50 % margin
     cap and none fills. Control (10x): entries fill."""
-    import json
-
     from nautilus_trader.model.identifiers import Venue
 
     from tests.unit import test_audit_paper_guard as harness
-    from vibe_quant.nt_compat import retain_log_guard
 
     leverage = 1 if case == "stale_higher" else 10
     rid = _run_id(seeded, ["BTCUSDT"], leverage, "isolated")
@@ -1614,7 +1613,6 @@ async def test_pass_publishes_leverage_before_entries_reopen(
         node._shutdown_event.set()
         stop.set()
         await asyncio.wait_for(task, 30)
-        retain_log_guard(h.engine)
         h.engine.dispose()
 
 
@@ -1901,7 +1899,7 @@ async def test_latch_is_terminal_after_unverified_alert(
         await _settle(node, script)
         for _ in range(2):  # the poll advanced two more cycles
             await asyncio.sleep(0)
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         late = node_module.classify_symbol_configs(_MATCH, resolved.symbols, 10, "ISOLATED")
         assert node._venue_apply(late, None) is False
@@ -2140,7 +2138,7 @@ async def test_latch_not_restored_on_restart(
         script = _Script(monkeypatch, node, [_cfg_row("BTCUSDT"), _cfg_row("ETHUSDT", 5)])
         await _settle(node, script)
         assert node._venue_latched is True
-        rid = node.config.validation_run_id
+        rid = node._config.validation_run_id
 
     again = PaperTradingNode(_config(seeded, validation_run_id=rid))
     _fresh_kill_snapshot(monkeypatch, again)
@@ -2555,7 +2553,7 @@ async def test_latch_stops_the_verifier(
         await _until(lambda: node._venue_task is not None and node._venue_task.done())
         for _ in range(2):  # the poll advanced two more cycles
             await asyncio.sleep(0)
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         late = node_module.classify_symbol_configs(_MATCH, resolved.symbols, 10, "ISOLATED")
         assert node._venue_apply(late, None) is False
@@ -3331,7 +3329,7 @@ def _real_delivery(
 ) -> tuple[SessionJournal, list[dict[str, object]]]:
     """Replace the node's journal with a real one whose real bot posts to ``respond``;
     returns it and the event payloads it was given (no event log)."""
-    journal = SessionJournal(node.config.trader_id, node._journal.event_log)
+    journal = SessionJournal(node._config.trader_id, node._journal.event_log)
     bot = TelegramBot(TelegramConfig(bot_token="1:offline", chat_id="1"))
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
 
@@ -3414,14 +3412,6 @@ async def test_halt_lift_before_the_venue_check_tells_its_close_was_cancelled(
         assert answer == (False, f"resume re-paused, still paused: {blocked}")
 
 
-def _past_midnight(guard: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard's next risk pass sees a new UTC day (equity readable)."""
-    from datetime import date
-
-    monkeypatch.setattr(guard, "current_equity", lambda: Decimal("1000"))
-    guard._risk.day = date(2020, 1, 1)
-
-
 @pytest.mark.parametrize("first", ["latch", "halt"])
 async def test_latch_alert_retries_independently_of_guard_state(
     first: str,
@@ -3470,6 +3460,18 @@ async def test_latch_alert_retries_independently_of_guard_state(
         assert [d for d in delivered if d != "other"] == [second, first]
 
 
+def _responder(lengths: list[int], delivered: list[str]) -> Any:
+    async def respond(request: httpx.Request) -> httpx.Response:
+        text = _sent_text(request)
+        lengths.append(_rendered_length(text))
+        if lengths[-1] > _TELEGRAM_MAX:
+            return httpx.Response(400, json={"description": "Bad Request: message is too long"})
+        delivered.append(text)
+        return httpx.Response(200)
+
+    return respond
+
+
 async def test_foreign_positions_alerts_fit_telegram(
     seeded: dict[str, Any],  # noqa: F811
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
@@ -3481,13 +3483,7 @@ async def test_foreign_positions_alerts_fit_telegram(
     lengths: list[int] = []
     delivered: list[str] = []
 
-    async def respond(request: httpx.Request) -> httpx.Response:
-        text = _sent_text(request)
-        lengths.append(_rendered_length(text))
-        if lengths[-1] > _TELEGRAM_MAX:
-            return httpx.Response(400, json={"description": "Bad Request: message is too long"})
-        delivered.append(text)
-        return httpx.Response(200)
+    respond = _responder(lengths, delivered)
 
     async with _armed(monkeypatch, seeded) as (node, _trace):
         journal, writes = _real_delivery(node, monkeypatch, respond)
@@ -3524,13 +3520,7 @@ async def test_unverified_alert_fits_telegram(
     lengths: list[int] = []
     delivered: list[str] = []
 
-    async def respond(request: httpx.Request) -> httpx.Response:
-        text = _sent_text(request)
-        lengths.append(_rendered_length(text))
-        if lengths[-1] > _TELEGRAM_MAX:
-            return httpx.Response(400, json={"description": "Bad Request: message is too long"})
-        delivered.append(text)
-        return httpx.Response(200)
+    respond = _responder(lengths, delivered)
 
     async with _armed(monkeypatch, seeded) as (node, _trace):
         journal, writes = _real_delivery(node, monkeypatch, respond)
@@ -3833,7 +3823,7 @@ async def test_inferred_reduction_needs_the_flag_while_the_venue_blocks(
             node._latch(_M, kind="mismatch")
         elif state == "drift":
             _bot_holds(node, {str(_BTC): Decimal("0.01")})
-            resolved = node.resolved_config
+            resolved = node._resolved
             assert resolved is not None
             reading = replace(
                 parse_positions([_prow("BTCUSDT", "0")], resolved.symbols),
@@ -4025,8 +4015,6 @@ async def test_stop_before_the_venue_check_says_nothing_was_cancelled(
     """P1-R8: a stop before the first agreeing venue check logs and records that nothing
     was cancelled or closed (the wire gate refused the strategies' stop orders) and the
     resting SL/TP stay on Binance; after agreement the stop event has no such line."""
-    from tests.unit.paper_venue_harness import venue_pass
-
     async with _armed(monkeypatch, seeded) as (node, trace):
         if checked:
             venue_pass(node, monkeypatch)

@@ -1,5 +1,3 @@
-"""Tests for batch validation orchestration."""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -12,12 +10,10 @@ from vibe_quant.validation import batch
 
 
 def test_parse_strategy_ids_deduplicates_and_preserves_order() -> None:
-    """Parser should keep the first occurrence of each strategy ID."""
     assert batch.parse_strategy_ids("212, 220,212") == [212, 220]
 
 
 def test_ensure_data_window_ingests_missing_coverage(monkeypatch: Any) -> None:
-    """Missing archive coverage should trigger ingest then re-check."""
     responses = [["BTCUSDT"], []]
     ingest_calls: list[dict[str, object]] = []
 
@@ -73,13 +69,11 @@ def test_ensure_data_window_ingests_missing_coverage(monkeypatch: Any) -> None:
 
 
 def test_parse_strategy_ids_rejects_empty_input() -> None:
-    """Parser should fail fast when no IDs are provided."""
     with pytest.raises(ValueError, match="At least one strategy ID is required"):
         batch.parse_strategy_ids(" , ")
 
 
 def test_run_validation_batch_creates_runs_and_closes_resources(monkeypatch: Any) -> None:
-    """Batch runner should create one validation run per strategy and close resources."""
     calls: dict[str, object] = {"created_runs": [], "runner_closed": 0, "state_closed": 0}
 
     def fake_ensure_data_window(
@@ -114,10 +108,7 @@ def test_run_validation_batch_creates_runs_and_closes_resources(monkeypatch: Any
             end_date: str,
             parameters: dict[str, object],
             latency_preset: str | None = None,
-            sizing_config_id: int | None = None,
-            risk_config_id: int | None = None,
         ) -> int:
-            del sizing_config_id, risk_config_id
             created_runs = calls["created_runs"]
             assert isinstance(created_runs, list)
             created_runs.append(

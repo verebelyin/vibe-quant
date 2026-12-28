@@ -10,33 +10,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from tests.unit.test_fitness import _make_chromosome
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.fitness import _evaluate_single, evaluate_population
-from vibe_quant.discovery.operators import (
-    ConditionType,
-    Direction,
-    StrategyChromosome,
-    StrategyGene,
-)
 
 if TYPE_CHECKING:
     import pytest
 
-
-def _make_chromosome() -> StrategyChromosome:
-    gene = StrategyGene(
-        indicator_type="RSI",
-        parameters={"period": 14.0},
-        condition=ConditionType.CROSSES_ABOVE,
-        threshold=30.0,
-    )
-    return StrategyChromosome(
-        entry_genes=[gene],
-        exit_genes=[gene],
-        stop_loss_pct=0.05,
-        take_profit_pct=0.10,
-        direction=Direction.LONG,
-    )
+    from vibe_quant.discovery.operators import StrategyChromosome
 
 
 def _sanity_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:

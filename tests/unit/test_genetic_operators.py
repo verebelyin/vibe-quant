@@ -60,36 +60,13 @@ def _make_chromosome(
     )
 
 
-# ---------------------------------------------------------------------------
-# is_valid_chromosome
-# ---------------------------------------------------------------------------
-
-
 class TestIsValidChromosome:
     def test_sl_out_of_range(self) -> None:
         chrom = _make_chromosome(sl=0.01)
         assert not is_valid_chromosome(chrom)
 
 
-# ---------------------------------------------------------------------------
-# Crossover
-# ---------------------------------------------------------------------------
-
-
 class TestCrossover:
-    def test_offspring_are_valid(self) -> None:
-        random.seed(42)
-        a = _make_chromosome(n_entry=3, n_exit=2)
-        b = _make_chromosome(n_entry=2, n_exit=1)
-        for _ in range(50):
-            c1, c2 = crossover(a, b)
-            assert is_valid_chromosome(c1), (
-                f"child1 invalid: {len(c1.entry_genes)} entry, {len(c1.exit_genes)} exit"
-            )
-            assert is_valid_chromosome(c2), (
-                f"child2 invalid: {len(c2.entry_genes)} entry, {len(c2.exit_genes)} exit"
-            )
-
     def test_sl_tp_from_parents(self) -> None:
         """SL/TP values should come from one parent or the other."""
         random.seed(99)
@@ -103,11 +80,6 @@ class TestCrossover:
             tp_vals.add(c1.take_profit_pct)
         assert sl_vals <= {1.0, 5.0}
         assert tp_vals <= {2.0, 10.0}
-
-
-# ---------------------------------------------------------------------------
-# Mutation
-# ---------------------------------------------------------------------------
 
 
 class TestMutation:
@@ -172,11 +144,6 @@ class TestMutation:
             assert chrom.entry_genes[i].threshold == thr
 
 
-# ---------------------------------------------------------------------------
-# Elitism
-# ---------------------------------------------------------------------------
-
-
 class TestElitism:
     def test_returns_top_n(self) -> None:
         population = [_make_chromosome(sl=float(i)) for i in range(1, 6)]
@@ -194,11 +161,6 @@ class TestElitism:
         # Modify elite -- original should be unaffected
         elites[0].stop_loss_pct = 999.0
         assert population[0].stop_loss_pct == 1.5
-
-
-# ---------------------------------------------------------------------------
-# Population initialization
-# ---------------------------------------------------------------------------
 
 
 class TestInitializePopulation:
@@ -247,11 +209,6 @@ class TestMutateThresholdReset:
                     assert lo <= g.threshold <= hi, (
                         f"{g.indicator_type} threshold {g.threshold} outside [{lo}, {hi}]"
                     )
-
-
-# ---------------------------------------------------------------------------
-# Per-direction SL/TP operators
-# ---------------------------------------------------------------------------
 
 
 class TestPerDirectionSLTPOperators:

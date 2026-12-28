@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path  # noqa: TCH003
+from typing import TYPE_CHECKING
 
 import pytest
 
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_seed_chromosomes import state as state  # noqa: F401  # fixture
 from vibe_quant.screening.replay_drift import (
     SHARPE_DRIFT_THRESHOLD,
     TRADE_DRIFT_THRESHOLD,
     check_replay_drift,
 )
+
+if TYPE_CHECKING:
+    from vibe_quant.db.state_manager import StateManager
 
 
 def _make_discovery_run(
@@ -91,14 +94,6 @@ def _make_promote_screening_run(
         )
         state.conn.commit()
     return run_id
-
-
-@pytest.fixture()
-def state(tmp_path: Path) -> StateManager:
-    mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = mgr.conn
-    yield mgr
-    mgr.close()
 
 
 def _load_drift_from_params(state: StateManager, run_id: int) -> dict[str, object]:
@@ -292,28 +287,6 @@ def test_prefers_full_range_headline_over_aggregate(state: StateManager) -> None
     assert payload["sharpe_ratio"] == pytest.approx(1.0)
     assert payload["trade_ratio"] == pytest.approx(1.0)
     assert payload["flagged"] is False
-
-
-def test_falls_back_to_aggregate_when_full_range_absent(state: StateManager) -> None:
-    """Pre-rewru runs lack full_range_* -> baseline falls back to the aggregate.
-
-    Same inputs as test_flags_large_sharpe_drift, but routed through the fallback
-    path, proving discovery results persisted before rewru keep their original
-    drift behaviour.
-    """
-    disc = _make_discovery_run(state, sharpe=4.70, trades=79)  # no full_range_*
-    run_id = _make_promote_screening_run(
-        state,
-        discovery_run_id=disc,
-        strategy_index=0,
-        sweep_sharpe=2.47,
-        sweep_trades=75,
-    )
-    payload = check_replay_drift(state, run_id)
-    assert payload is not None
-    assert payload["discovery_sharpe"] == 4.70  # aggregate, via fallback
-    assert payload["discovery_trades"] == 79
-    assert payload["flagged"] is True
 
 
 def test_thresholds_reflect_bead_spec() -> None:

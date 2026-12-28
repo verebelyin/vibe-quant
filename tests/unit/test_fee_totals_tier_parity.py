@@ -32,8 +32,7 @@ from __future__ import annotations
 import time
 from dataclasses import fields
 from decimal import Decimal
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from nautilus_trader.model.currencies import USDT
 from nautilus_trader.model.enums import LiquiditySide, OrderSide
@@ -44,6 +43,7 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 from tests.unit.fake_engine import fake_engine
+from tests.unit.test_win_rate_tier_parity import _bt_result, _venue_config
 from vibe_quant.data.catalog import INSTRUMENT_CONFIGS, create_instrument
 from vibe_quant.ethereal.instruments import EtherealInstrumentConfig
 from vibe_quant.ethereal.venue import ETHEREAL_MAKER_FEE, ETHEREAL_TAKER_FEE
@@ -102,32 +102,6 @@ def _position(entry_commission: float, exit_commission: float) -> Position:
     return position
 
 
-def _engine(position: Position) -> Any:
-    """An engine cache exposing the one position both extractors walk."""
-    positions: list[Any] = [position]
-    return fake_engine(positions)
-
-
-def _bt_result() -> SimpleNamespace:
-    return SimpleNamespace(
-        total_positions=1,
-        elapsed_time=0.0,
-        stats_pnls={"USDT": {"PnL% (total)": 1.0, "Win Rate": 0.5}},
-        stats_returns={"Profit Factor": 3.335, "Sharpe Ratio (252 days)": 1.0},
-    )
-
-
-def _venue_config() -> SimpleNamespace:
-    # prob_slippage > 0 disables post-fill SPEC slippage, so fees stay the only cost.
-    return SimpleNamespace(
-        default_leverage=Decimal("10"),
-        starting_balance_usdt=100_000,
-        fill_config=SimpleNamespace(impact_coefficient=0.1, prob_slippage=1.0),
-        maker_fee=Decimal("0.0002"),
-        taker_fee=Decimal("0.0005"),
-    )
-
-
 def _screening_total_fees(position: Position) -> float:
     """Run the real screening extractor: `sum(abs(c))` over ``commissions()``."""
     runner = NTScreeningRunner(
@@ -137,15 +111,18 @@ def _screening_total_fees(position: Position) -> float:
         end_date="",
         funding_archive_path=_NO_ARCHIVE,
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
     metrics = runner._extract_metrics(
-        {}, _bt_result(), _engine(position), time.time(), starting_balance=1000.0
+        {}, _bt_result(1, 0.5), fake_engine([position]), time.time(), starting_balance=1000.0
     )
     return float(metrics.total_fees)
 
 
 def _validation_total_fees(position: Position) -> float:
     """Run the real validation extractor: `abs(sum(c))` over ``commissions()``."""
-    result = extract_results(1, "s", _bt_result(), _engine(position), _venue_config())
+    result = extract_results(1, "s", _bt_result(1, 0.5), fake_engine([position]), _venue_config())
     return float(result.total_fees)
 
 

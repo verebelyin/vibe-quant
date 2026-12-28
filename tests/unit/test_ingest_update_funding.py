@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from tests.unit.ingest_harness import FakeCatalog, kline, stub_catalog_ingest
 from vibe_quant.data import ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import (
@@ -26,22 +27,6 @@ if TYPE_CHECKING:
 _DAY = 86_400_000
 
 
-def _kline(open_time: int, price: float = 100.0) -> tuple[object, ...]:
-    return (open_time, price, price + 1, price - 1, price + 0.5, 10.0, open_time + 59_999)
-
-
-class _FakeInstrument:
-    id = "BTCUSDT-PERP.BINANCE"
-    size_precision = 8
-    price_precision = 2
-
-
-class _FakeCatalog:
-    def write_instrument(self, *a: object, **k: object) -> None: ...
-    def clear_bar_data(self, *a: object, **k: object) -> None: ...
-    def write_bars(self, *a: object, **k: object) -> None: ...
-
-
 def test_update_fetches_funding_since_last_archived(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -51,7 +36,7 @@ def test_update_fetches_funding_since_last_archived(
     archive = RawDataArchive(tmp_path / "a.db")
     try:
         # klines already current -> klines branch returns early; funding must still run
-        archive.insert_klines("BTCUSDT", "1m", [_kline(now_ms - 30_000)], "seed")
+        archive.insert_klines("BTCUSDT", "1m", [kline(now_ms - 30_000)], "seed")
         archive.insert_funding_rates("BTCUSDT", [(last_funding, 0.0001, 50000.0)], "seed")
         calls: list[tuple[str, int, int]] = []
 
@@ -62,7 +47,7 @@ def test_update_fetches_funding_since_last_archived(
         monkeypatch.setattr(ingest, "download_funding_rates", fake_funding)
         monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: [])
 
-        counts = update_symbol("BTCUSDT", archive=archive, catalog=_FakeCatalog(), verbose=False)  # type: ignore[arg-type]
+        counts = update_symbol("BTCUSDT", archive=archive, catalog=FakeCatalog(), verbose=False)  # type: ignore[arg-type]
 
         assert len(calls) == 1
         assert calls[0][0] == "BTCUSDT"
@@ -94,7 +79,7 @@ def test_1d_in_aggregation_path(tmp_path: Path) -> None:
         )
     inst = create_instrument("BTCUSDT")
     bars_1m = klines_to_bars(
-        klines, inst.id, get_bar_type("BTCUSDT", "1m"), inst.size_precision, inst.price_precision
+        klines, get_bar_type("BTCUSDT", "1m"), inst.size_precision, inst.price_precision
     )
     from vibe_quant.data.catalog import aggregate_bars
 
@@ -131,20 +116,17 @@ def test_funding_network_error_does_not_abort_klines(
     new_open = now_ms - 180_000
     archive = RawDataArchive(tmp_path / "b.db")
     try:
-        archive.insert_klines("BTCUSDT", "1m", [_kline(seed)], "seed")
+        archive.insert_klines("BTCUSDT", "1m", [kline(seed)], "seed")
         archive.insert_funding_rates("BTCUSDT", [(now_ms - 10**9, 0.0001, 1.0)], "seed")
 
         def boom(*a: object, **k: object) -> list[object]:
             raise httpx.ConnectError("down")
 
         monkeypatch.setattr(ingest, "download_funding_rates", boom)
-        monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: [_kline(new_open)])
-        monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-        monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+        monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: [kline(new_open)])
+        stub_catalog_ingest(monkeypatch)
 
-        counts = update_symbol("BTCUSDT", archive=archive, catalog=_FakeCatalog(), verbose=False)  # type: ignore[arg-type]
+        counts = update_symbol("BTCUSDT", archive=archive, catalog=FakeCatalog(), verbose=False)  # type: ignore[arg-type]
         assert counts["new_klines"] == 1
         assert counts["new_funding_rates"] == 0
     finally:

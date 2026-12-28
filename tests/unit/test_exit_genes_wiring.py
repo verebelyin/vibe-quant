@@ -14,18 +14,21 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_discovery_cli import _strip_timing
 from tests.unit.test_discovery_run_spec import (
     API_END,
     API_START,
     _api_client,
     _api_spec,
     _run_count,
+    spec_from_argv,
 )
+from tests.unit.test_fitness_v2_replay import _notes
 from tests.unit.test_run_discovery import drive_run_discovery
 from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import run as discovery_run
-from vibe_quant.discovery.run_spec import DiscoveryRunSpec, build_parser
+from vibe_quant.discovery.run_spec import build_parser
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -159,7 +162,7 @@ def test_exit_gene_space_is_stored_and_forwarded_only_when_extended(space: str, 
     assert ("exit_gene_space" in spec.to_params()) is sent
     assert spec.to_argv().count("--exit-genes") == int(sent)
     assert build_parser().parse_args(["--run-id", "0", *spec.to_argv()]).exit_gene_space == space
-    assert DiscoveryRunSpec.from_argv(spec.to_argv()).to_argv() == spec.to_argv()
+    assert spec_from_argv(spec.to_argv()).to_argv() == spec.to_argv()
 
 
 @pytest.mark.simple_target(
@@ -178,11 +181,6 @@ async def test_bogus_exit_gene_space_is_a_422(tmp_path: Path) -> None:
         assert r.status_code == 422
         assert "exit_gene_space" in json.dumps(r.json()["detail"])
         assert _run_count(state) == 0
-
-
-# ---------------------------------------------------------------------------
-# The pipeline: every genome of an extended run carries exit rules
-# ---------------------------------------------------------------------------
 
 
 def _extended_pipeline_run(**overrides: Any) -> tuple[list[Any], Any]:
@@ -284,10 +282,6 @@ def test_breed_syncs_the_short_block_to_the_direction_constraint(
     assert all(c.exit_rules is not None and c.exit_rules.short is None for c in children)
 
 
-# ---------------------------------------------------------------------------
-# A whole extended run through the CLI: notes, replay, seeds
-# ---------------------------------------------------------------------------
-
 _EXT = [
     "--exit-genes", "extended", "--sizing-mode", "atr", "--liquidation-mode", "isolated",
 ]  # fmt: skip
@@ -311,23 +305,6 @@ def _cli_run(db: Path, *extra: str, population: int = 12) -> tuple[int, discover
     return run_id, drive_run_discovery(db, run_id, argv, discovery_run.MockBacktests())
 
 
-def _notes(db: Path, run_id: int) -> dict[str, Any]:
-    state = StateManager(db)
-    try:
-        result = state.get_backtest_result(run_id)
-    finally:
-        state.close()
-    assert result is not None
-    notes: dict[str, Any] = json.loads(result["notes"])
-    return notes
-
-
-def _without_timing(obj: Any) -> Any:
-    from tests.unit.test_discovery_cli import _strip_timing
-
-    return _strip_timing(obj)
-
-
 def test_seeded_extended_run_replays(tmp_path: Path) -> None:
     """R23: the same seed twice gives the same notes; they say ``extended`` and each champion
     carries its exit rules in its chromosome and its DSL."""
@@ -337,8 +314,8 @@ def test_seeded_extended_run_replays(tmp_path: Path) -> None:
         run_id, outcome = _cli_run(db, *_EXT)
         assert outcome.exit_code == 0, outcome.message
         runs.append(_notes(db, run_id))
-    assert json.dumps(_without_timing(runs[0]), sort_keys=True) == json.dumps(
-        _without_timing(runs[1]), sort_keys=True
+    assert json.dumps(_strip_timing(runs[0]), sort_keys=True) == json.dumps(
+        _strip_timing(runs[1]), sort_keys=True
     )
     notes = runs[0]
     assert notes["exit_gene_space"] == "extended"
@@ -386,11 +363,6 @@ async def test_extended_seed_into_a_fixed_launch_is_a_422(tmp_path: Path) -> Non
             json=_api_body(seed_run_id=ext_id, sizing_mode="atr", liquidation_mode="isolated"),
         )
         assert r.status_code == 201, r.text
-
-
-# ---------------------------------------------------------------------------
-# Promote and replay an extended champion on real NautilusTrader
-# ---------------------------------------------------------------------------
 
 
 def _discovery_row(state: StateManager, entries: list[dict[str, Any]], **run: Any) -> int:

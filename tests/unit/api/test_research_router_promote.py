@@ -8,50 +8,22 @@ move is real (it runs against a tmp ``PLUGINS_DIR``).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
-from fastapi.testclient import TestClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.deps import get_state_manager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.research import extraction_log, indicator_scaffold
-from vibe_quant.research.sources import _reset_for_tests, register_source
+from tests.unit.api.test_research_router import _seed_extraction, _seed_item
+from vibe_quant.research import indicator_scaffold
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
+    from fastapi.testclient import TestClient
 
-@pytest.fixture
-def sm(tmp_path: Path) -> Generator[StateManager]:
-    s = StateManager(tmp_path / "promote.db")
-    yield s
-    s.close()
+    from vibe_quant.db.state_manager import StateManager
 
-
-@pytest.fixture(autouse=True)
-def _isolate_log_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
-    root = tmp_path / "research-logs"
-    monkeypatch.setattr(extraction_log, "DEFAULT_LOG_ROOT", root)
-    yield root
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Generator[None]:
-    _reset_for_tests()
-
-    @register_source("reddit")
-    class FakeReddit:
-        name = "reddit"
-
-        def fetch(self, since, limit):  # noqa: ARG002
-            yield from ()
-
-    yield
-    _reset_for_tests()
+pytestmark = pytest.mark.usefixtures("_isolate_log_root", "_isolate_reddit_registry")
 
 
 @pytest.fixture
@@ -74,41 +46,12 @@ def _stub_external(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator
     yield plugins
 
 
-@pytest.fixture
-def client(sm: StateManager) -> Generator[TestClient]:
-    app = create_app()
-    app.dependency_overrides[get_state_manager] = lambda: sm
-    with TestClient(app) as c:
-        yield c
-
-
 def _seed_scaffold(
     sm: StateManager, *, name: str, plugin_rel_path: str, url: str
 ) -> tuple[int, int]:
     """Insert item + extraction + scaffold row matching ``proposed_<name>.py``."""
-    item_id = sm.create_research_item(
-        source="reddit",
-        external_id=f"ext-{name}",
-        url=url,
-        title="t",
-        body="b",
-        author="u/x",
-        posted_at=datetime(2026, 1, 1, tzinfo=UTC).isoformat(),
-        score=10,
-        extras={"comments": []},
-    )
-    ext_id = sm.create_extraction(
-        research_item_id=item_id,
-        status="parsed",
-        llm_model="t",
-        confidence=0.8,
-        rationale="ok",
-        raw_response="{}",
-        dsl_yaml="name: x\n",
-        parsed_dsl_json=None,
-        parse_error=None,
-        proposed_indicators_json="[]",
-    )
+    item_id = _seed_item(sm, external_id=f"ext-{name}", url=url)
+    ext_id = _seed_extraction(sm, item_id)
     sm.upsert_indicator_scaffold(
         extraction_id=ext_id,
         idx=0,
@@ -120,40 +63,33 @@ def _seed_scaffold(
     return item_id, ext_id
 
 
-def _promote(client: TestClient, name: str) -> dict:
-    resp = client.post(f"/api/research/indicators/{name}/promote")
+def _promote(research_client: TestClient, name: str) -> dict:
+    resp = research_client.post(f"/api/research/indicators/{name}/promote")
     return {"status_code": resp.status_code, "body": resp.json()}
 
 
-# ---------- invalid_name ----------
-
-
 def test_promote_invalid_name_returns_400(
-    client: TestClient,
+    research_client: TestClient,
 ) -> None:
-    out = _promote(client, "lowercase")
+    out = _promote(research_client, "lowercase")
     assert out["status_code"] == 400
     assert "lowercase" in out["body"]["detail"]
 
 
-# ---------- not_found ----------
-
-
-def test_promote_not_found_when_no_proposed_file(client: TestClient, _stub_external: Path) -> None:
-    out = _promote(client, "GHOST")
+def test_promote_not_found_when_no_proposed_file(
+    research_client: TestClient, _stub_external: Path
+) -> None:
+    out = _promote(research_client, "GHOST")
     assert out["status_code"] == 404
 
 
-# ---------- collision ----------
-
-
 def test_promote_collision_when_target_already_exists(
-    client: TestClient, _stub_external: Path
+    research_client: TestClient, _stub_external: Path
 ) -> None:
     (_stub_external / "proposed_demo.py").write_text('"""h"""\n')
     (_stub_external / "demo.py").write_text("# already promoted\n")
 
-    out = _promote(client, "DEMO")
+    out = _promote(research_client, "DEMO")
     assert out["status_code"] == 409
     # detail names the colliding file.
     assert "demo.py" in out["body"]["detail"]
@@ -166,7 +102,7 @@ def test_promote_collision_when_target_already_exists(
 
 
 def test_promote_happy_path_renames_strips_header_and_commits(
-    client: TestClient, sm: StateManager, _stub_external: Path
+    research_client: TestClient, sm: StateManager, _stub_external: Path
 ) -> None:
     src = '"""AUTO-GENERATED FROM EXTRACTION 1 ON 2026-01-01 — review."""\n\nX = 1\n'
     (_stub_external / "proposed_demo.py").write_text(src)
@@ -177,7 +113,7 @@ def test_promote_happy_path_renames_strips_header_and_commits(
         url="https://reddit.com/r/x/demo",
     )
 
-    out = _promote(client, "DEMO")
+    out = _promote(research_client, "DEMO")
     assert out["body"]["status"] == "ok"
     assert out["body"]["name"] == "DEMO"
     assert out["body"]["commit_sha"] == "f" * 40
@@ -194,7 +130,7 @@ def test_promote_happy_path_renames_strips_header_and_commits(
 
 
 def test_promote_happy_path_invokes_bd_with_extraction_provenance(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_external: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -216,7 +152,7 @@ def test_promote_happy_path_invokes_bd_with_extraction_provenance(
 
     monkeypatch.setattr(indicator_scaffold, "bd_remember_indicator", fake_bd)
 
-    out = _promote(client, "DEMO")
+    out = _promote(research_client, "DEMO")
     assert out["body"]["status"] == "ok"
     assert captured["name"] == "DEMO"
     assert captured["extraction_id"] == ext_id
@@ -224,22 +160,19 @@ def test_promote_happy_path_invokes_bd_with_extraction_provenance(
 
 
 def test_promote_happy_path_when_no_provenance_still_promotes(
-    client: TestClient, _stub_external: Path
+    research_client: TestClient, _stub_external: Path
 ) -> None:
     """No scaffold row matching the file — promote runs, bd gets None provenance."""
     (_stub_external / "proposed_orphan.py").write_text('"""h"""\nA = 1\n')
 
-    out = _promote(client, "ORPHAN")
+    out = _promote(research_client, "ORPHAN")
     assert out["body"]["status"] == "ok"
     assert (_stub_external / "orphan.py").exists()
     assert not (_stub_external / "proposed_orphan.py").exists()
 
 
-# ---------- commit_failed ----------
-
-
 def test_promote_commit_failure_rolls_back_new_file(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_external: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -253,18 +186,15 @@ def test_promote_commit_failure_rolls_back_new_file(
 
     monkeypatch.setattr(indicator_scaffold, "git_commit_promotion", fail)
 
-    out = _promote(client, "DEMO")
+    out = _promote(research_client, "DEMO")
     assert out["status_code"] == 500
     assert "nope" in (out["body"].get("detail") or "")
     # Rolled back: new file is gone.
     assert not (_stub_external / "demo.py").exists()
 
 
-# ---------- bd remember non-fatal ----------
-
-
 def test_promote_bd_failure_is_non_fatal_status_still_ok(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_external: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -276,7 +206,7 @@ def test_promote_bd_failure_is_non_fatal_status_still_ok(
         lambda **_kw: (False, "bd not on PATH"),
     )
 
-    out = _promote(client, "DEMO")
+    out = _promote(research_client, "DEMO")
     assert out["body"]["status"] == "ok"
     assert out["body"]["bd_remember_ok"] is False
     assert "PATH" in (out["body"].get("bd_remember_output") or "")

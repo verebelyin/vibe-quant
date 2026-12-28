@@ -23,6 +23,7 @@ from tests.unit.test_paper_alert_write import _FakeStateManager, _FakeTradingNod
 from tests.unit.test_paper_kill_switch_fail_closed import (
     seeded,  # noqa: F401  # fixture
 )
+from tests.unit.test_paper_startup_queued_halt import _row
 from vibe_quant.paper import node as node_module
 from vibe_quant.paper.guard import CloseAllResult
 from vibe_quant.paper.journal import FakeJournal
@@ -160,21 +161,20 @@ async def test_stop_bounded_while_claim_hung(
     assert queue.close_threads == ["vq-paper-cmd_0"]
 
 
-def test_worker_stop_is_bounded_idempotent_and_closes_last() -> None:
-    """The worker contract itself: close is the LAST job, stop(timeout) returns False
-    while a job is running, a second stop does not queue another close."""
+def test_worker_stop_never_blocks_is_idempotent_and_closes_last() -> None:
+    """The worker contract itself: close is the LAST job, ``begin_stop`` returns while a
+    job is running, a second stop does not queue another close."""
     worker = StoreWorker("vq-test-worker")
     release = threading.Event()
     order: list[str] = []
     worker.submit(lambda: (release.wait(5), order.append("job")))
 
-    started = time.monotonic()
-    assert worker.stop(lambda: order.append("close"), timeout_s=0.2) is False
-    assert 0.2 <= time.monotonic() - started < 0.6
-    assert worker.stop(lambda: order.append("second-close"), timeout_s=0.0) is False
+    closing = worker.begin_stop(lambda: order.append("close"))
+    assert not closing.done()
+    assert worker.begin_stop(lambda: order.append("second-close")) is closing
 
     release.set()
-    assert worker.stop(lambda: order.append("third-close"), timeout_s=5.0) is True
+    closing.result(5)
     assert order == ["job", "close"]
     with pytest.raises(RuntimeError):
         worker.submit(lambda: None)
@@ -206,8 +206,8 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     assert "RuntimeError" in caplog.text
     assert "ZZLEAK9" not in caplog.text
     assert node._persistence is None and node._commands is None
-    node._db_worker.stop(lambda: None, 2)
-    node._cmd_worker.stop(lambda: None, 2)
+    node._db_worker.begin_stop(lambda: None).result(2)
+    node._cmd_worker.begin_stop(lambda: None).result(2)
 
 
 async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
@@ -238,17 +238,11 @@ async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
     assert "paper stop fills not saved (RuntimeError)" in caplog.text
     assert "ZZLEAK9" not in caplog.text
     assert closed == [1], "the store was closed"
-    node._db_worker.stop(lambda: None, 2)
+    node._db_worker.begin_stop(lambda: None).result(2)
 
 
 def _status(db: Any, cid: int) -> str:
-    queue = PaperCommandQueue(db)
-    try:
-        cmd = queue.get(cid)
-        assert cmd is not None
-        return cmd.status
-    finally:
-        queue.close()
+    return _row(db, cid).status
 
 
 async def test_cancel_mid_claim_never_leaves_running(
@@ -272,11 +266,9 @@ async def test_cancel_mid_claim_never_leaves_running(
         None, lambda: node._cmd_worker.submit(lambda: None).result(5)
     )
     assert [_status(seeded["db"], c) for c in cids] == ["failed", "failed"]
-    queue2 = PaperCommandQueue(seeded["db"])
-    cmd = queue2.get(cids[0])
-    assert cmd is not None and cmd.error == "node stopping; command not executed"
-    queue2.close()
-    node._cmd_worker.stop(queue.close, 2)
+    cmd = _row(seeded["db"], cids[0])
+    assert cmd.error == "node stopping; command not executed"
+    node._cmd_worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_before_flatten_issued_keeps_not_executed(
@@ -306,13 +298,9 @@ async def test_cancel_before_flatten_issued_keeps_not_executed(
         None, lambda: node._cmd_worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], cid) == "failed"
-    queue2 = PaperCommandQueue(seeded["db"])
-    try:
-        cmd = queue2.get(cid)
-    finally:
-        queue2.close()
-    assert cmd is not None and cmd.error == "node stopping; command not executed"
-    node._cmd_worker.stop(queue.close, 2)
+    cmd = _row(seeded["db"], cid)
+    assert cmd.error == "node stopping; command not executed"
+    node._cmd_worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_during_outcome_write_keeps_rest_not_executed(
@@ -360,13 +348,9 @@ async def test_cancel_during_outcome_write_keeps_rest_not_executed(
         None, lambda: node._cmd_worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], first) == "done"
-    reader = PaperCommandQueue(seeded["db"])
-    try:
-        cmd = reader.get(second)
-    finally:
-        reader.close()
-    assert cmd is not None and cmd.error == "node stopping; command not executed"
-    node._cmd_worker.stop(queue.close, 2)
+    cmd = _row(seeded["db"], second)
+    assert cmd.error == "node stopping; command not executed"
+    node._cmd_worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_in_first_flatten_wait_keeps_second_not_executed(
@@ -404,17 +388,11 @@ async def test_cancel_in_first_flatten_wait_keeps_second_not_executed(
     await asyncio.get_running_loop().run_in_executor(
         None, lambda: node._cmd_worker.submit(lambda: None).result(5)
     )
-    reader = PaperCommandQueue(seeded["db"])
-    try:
-        first_cmd = reader.get(first)
-        second_cmd = reader.get(second)
-    finally:
-        reader.close()
-    assert first_cmd is not None
+    first_cmd = _row(seeded["db"], first)
+    second_cmd = _row(seeded["db"], second)
     assert first_cmd.error == "node stopping; close_all issued, flat not confirmed"
-    assert second_cmd is not None
     assert second_cmd.error == "node stopping; command not executed"
-    node._cmd_worker.stop(queue.close, 2)
+    node._cmd_worker.begin_stop(queue.close).result(2)
 
 
 async def test_completed_close_all_does_not_leak_flatten_flag(
@@ -459,13 +437,9 @@ async def test_completed_close_all_does_not_leak_flatten_flag(
         None, lambda: node._cmd_worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], first) == "done"
-    reader = PaperCommandQueue(seeded["db"])
-    try:
-        cmd = reader.get(second)
-    finally:
-        reader.close()
-    assert cmd is not None and cmd.error == "node stopping; command not executed"
-    node._cmd_worker.stop(queue.close, 2)
+    cmd = _row(seeded["db"], second)
+    assert cmd.error == "node stopping; command not executed"
+    node._cmd_worker.begin_stop(queue.close).result(2)
 
 
 # ------------------------------------------- J4: checkpoint loop log is class only

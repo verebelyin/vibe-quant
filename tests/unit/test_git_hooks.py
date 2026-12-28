@@ -91,15 +91,14 @@ _REPO_TEMPLATES: dict[str, Path] = {}
 def _repo_templates(tmp_path_factory: pytest.TempPathFactory) -> None:
     """A fresh `git init` per test buys nothing: every test copies the template and dirties it."""
     root = tmp_path_factory.mktemp("hooks-templates")
-    for branch in ("main", "swarm/task"):
-        _REPO_TEMPLATES[branch] = _build_repo(root / branch.replace("/", "-"), branch)
+    _REPO_TEMPLATES["main"] = _build_repo(root / "main", "main")
 
 
-def _make_repo(tmp_path: Path, branch: str = "main") -> Path:
+def _make_repo(tmp_path: Path) -> Path:
     """A throwaway repo with the three scripts copied in at their real relative paths."""
     assert _REPO_TEMPLATES, "the module template fixture did not run"
     repo = tmp_path / "repo"
-    shutil.copytree(_REPO_TEMPLATES[branch], repo)
+    shutil.copytree(_REPO_TEMPLATES["main"], repo)
     return repo
 
 
@@ -123,9 +122,6 @@ def _install(repo: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         env=_git_env(),
     )
-
-
-# --------------------------------------------------------------- commit-msg checker
 
 
 def test_message_missing_headings_is_rejected(

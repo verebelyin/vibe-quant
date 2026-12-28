@@ -27,6 +27,7 @@ from nautilus_trader.model.instruments import CryptoPerpetual
 from vibe_quant.data import downloader, ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import CatalogManager, create_instrument
+from vibe_quant.data.instrument_read import read_instruments
 
 
 class _NoopCatalog:
@@ -61,7 +62,9 @@ def sessions_env(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _last_session(db_path: Path) -> Any:
     archive = RawDataArchive(db_path)
     try:
-        return archive.get_download_sessions(1)[0]
+        return archive.conn.execute(
+            "SELECT * FROM download_sessions ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
     finally:
         archive.close()
 
@@ -162,7 +165,10 @@ class TestWriteInstrumentHardening:
             broken.setattr("time.sleep", lambda *_: None)
             broken.setattr(os, "listdir", refuse)
             broken.setattr("fsspec.implementations.local.os.scandir", refuse)
-            for call in (lambda: mgr.write_instrument(inst), mgr.get_instruments):
+            for call in (
+                lambda: mgr.write_instrument(inst),
+                lambda: read_instruments(mgr.catalog.path),
+            ):
                 with pytest.raises(OSError) as err:
                     call()
                 assert err.value.errno == code
@@ -175,7 +181,7 @@ class TestWriteInstrumentHardening:
         return CryptoPerpetual.from_dict({**base, "taker_fee": fee, "ts_init": ts})
 
     def _fees(self, root: Path) -> list[str]:
-        return [str(i.taker_fee) for i in CatalogManager(root).get_instruments()]
+        return [str(i.taker_fee) for i in read_instruments(root)]
 
     def test_old_definition_stays_readable_until_the_new_one_is_complete(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -261,7 +267,7 @@ class TestWriteInstrumentHardening:
 
         mgr.write_instrument(inst)  # corrupt -> rmtree + rewrite
 
-        got = CatalogManager(tmp_path).get_instruments()
+        got = read_instruments(tmp_path)
         assert [i.id for i in got] == [inst.id]
 
         files = list(pdir.glob("*.parquet"))
@@ -310,12 +316,10 @@ class TestD2Mutants:
 
     def test_cli_detail_exits_1_on_failed_range(
         self,
-        db_path: Path,
+        sessions_env: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: RawDataArchive(db_path))
-        monkeypatch.setattr(ingest, "CatalogManager", lambda *a, **k: _NoopCatalog())
         monkeypatch.setattr(ingest, "ingest_detail_data", lambda **k: {"failed_ranges": ["x..y"]})
         code = ingest.main(["detail", "--symbols", "BTCUSDT", "--start", "2024-01-01"])
         assert code == 1

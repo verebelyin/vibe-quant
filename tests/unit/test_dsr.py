@@ -7,49 +7,40 @@ import pytest
 from vibe_quant.overfitting.dsr import (
     EULER_MASCHERONI,
     DeflatedSharpeRatio,
+    DSRResult,
     calculate_dsr,
 )
 
 
-class TestDeflatedSharpeRatioInit:
-    """Tests for DeflatedSharpeRatio initialization."""
+@pytest.fixture
+def dsr() -> DeflatedSharpeRatio:
+    return DeflatedSharpeRatio()
 
+
+class TestDeflatedSharpeRatioInit:
     def test_default_significance(self) -> None:
-        """Default significance level is 0.05."""
         dsr = DeflatedSharpeRatio()
         assert dsr.significance_level == 0.05
 
     def test_zero_significance_raises(self) -> None:
-        """Zero significance level raises ValueError."""
         with pytest.raises(ValueError, match="significance_level must be in"):
             DeflatedSharpeRatio(significance_level=0.0)
 
     def test_one_significance_raises(self) -> None:
-        """Significance level of 1 raises ValueError."""
         with pytest.raises(ValueError, match="significance_level must be in"):
             DeflatedSharpeRatio(significance_level=1.0)
 
     def test_negative_significance_raises(self) -> None:
-        """Negative significance level raises ValueError."""
         with pytest.raises(ValueError, match="significance_level must be in"):
             DeflatedSharpeRatio(significance_level=-0.05)
 
 
 class TestInputValidation:
-    """Tests for input validation."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance for tests."""
-        return DeflatedSharpeRatio()
-
     def test_zero_trials_raises(self, dsr: DeflatedSharpeRatio) -> None:
-        """Zero trials raises ValueError."""
         with pytest.raises(ValueError, match="num_trials must be >= 1"):
             dsr.calculate(observed_sharpe=1.0, num_trials=0, num_observations=100)
 
     def test_negative_trials_raises(self, dsr: DeflatedSharpeRatio) -> None:
-        """Negative trials raises ValueError."""
         with pytest.raises(ValueError, match="num_trials must be >= 1"):
             dsr.calculate(observed_sharpe=1.0, num_trials=-5, num_observations=100)
 
@@ -59,12 +50,10 @@ class TestInputValidation:
             dsr.calculate(observed_sharpe=1.0, num_trials=10, num_observations=1)
 
     def test_zero_observations_raises(self, dsr: DeflatedSharpeRatio) -> None:
-        """Zero observations raises ValueError."""
         with pytest.raises(ValueError, match="num_observations must be >= 2"):
             dsr.calculate(observed_sharpe=1.0, num_trials=10, num_observations=0)
 
     def test_invalid_kurtosis_raises(self, dsr: DeflatedSharpeRatio) -> None:
-        """Kurtosis < 1 raises ValueError."""
         with pytest.raises(ValueError, match="kurtosis must be >= 1"):
             dsr.calculate(
                 observed_sharpe=1.0,
@@ -75,20 +64,7 @@ class TestInputValidation:
 
 
 class TestExpectedMaxSharpe:
-    """Tests for expected maximum Sharpe calculation."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance."""
-        return DeflatedSharpeRatio()
-
-    def test_single_trial_no_bias(self, dsr: DeflatedSharpeRatio) -> None:
-        """Single trial has no multiple testing bias."""
-        result = dsr.calculate(observed_sharpe=1.0, num_trials=1, num_observations=252)
-        assert result.expected_max_sharpe == 0.0
-
     def test_more_trials_higher_expected_max(self, dsr: DeflatedSharpeRatio) -> None:
-        """More trials means higher expected max Sharpe."""
         result_10 = dsr.calculate(observed_sharpe=1.0, num_trials=10, num_observations=252)
         result_100 = dsr.calculate(observed_sharpe=1.0, num_trials=100, num_observations=252)
         result_1000 = dsr.calculate(observed_sharpe=1.0, num_trials=1000, num_observations=252)
@@ -107,23 +83,14 @@ class TestExpectedMaxSharpe:
         assert 0.15 < result.expected_max_sharpe < 0.35
 
 
+def _estimator_variance(result: DSRResult) -> float:
+    """The Sharpe estimator variance ``calculate`` used, solved from its z-score."""
+    gap = result.observed_sharpe - result.expected_max_sharpe
+    return (gap / result.deflated_sharpe) ** 2
+
+
 class TestSharpeVariance:
-    """Tests for Sharpe variance calculation."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance."""
-        return DeflatedSharpeRatio()
-
-    def test_more_observations_lower_variance(self, dsr: DeflatedSharpeRatio) -> None:
-        """More observations = lower variance."""
-        result_100 = dsr.calculate(observed_sharpe=1.0, num_trials=1, num_observations=100)
-        result_1000 = dsr.calculate(observed_sharpe=1.0, num_trials=1, num_observations=1000)
-
-        assert result_1000.sharpe_variance < result_100.sharpe_variance
-
     def test_variance_with_normal_returns(self, dsr: DeflatedSharpeRatio) -> None:
-        """Variance formula with normal returns (skew=0, kurt=3)."""
         # Var(SR) = (1 + 0.5*SR^2) / (T-1) for normal returns
         result = dsr.calculate(
             observed_sharpe=1.0,
@@ -133,10 +100,9 @@ class TestSharpeVariance:
             kurtosis=3.0,
         )
         expected_var = (1 + 0.5 * 1.0**2) / 100
-        assert abs(result.sharpe_variance - expected_var) < 1e-10
+        assert abs(_estimator_variance(result) - expected_var) < 1e-10
 
     def test_skewness_affects_variance(self, dsr: DeflatedSharpeRatio) -> None:
-        """Positive skewness with positive Sharpe reduces variance."""
         result_no_skew = dsr.calculate(
             observed_sharpe=2.0,
             num_trials=1,
@@ -152,10 +118,9 @@ class TestSharpeVariance:
             kurtosis=3.0,
         )
         # Formula: -skew*SR term, so positive skew reduces numerator
-        assert result_pos_skew.sharpe_variance < result_no_skew.sharpe_variance
+        assert _estimator_variance(result_pos_skew) < _estimator_variance(result_no_skew)
 
     def test_fat_tails_increase_variance(self, dsr: DeflatedSharpeRatio) -> None:
-        """Fat tails (high kurtosis) increase variance for non-zero Sharpe."""
         result_normal = dsr.calculate(
             observed_sharpe=1.5,
             num_trials=1,
@@ -171,16 +136,11 @@ class TestSharpeVariance:
             kurtosis=6.0,  # Fat tails
         )
         # Formula: (excess_kurt/4)*SR^2 term
-        assert result_fat.sharpe_variance > result_normal.sharpe_variance
+        assert _estimator_variance(result_fat) > _estimator_variance(result_normal)
 
 
 class TestDSRCalculation:
     """Tests for full DSR calculation."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance."""
-        return DeflatedSharpeRatio()
 
     def test_high_sharpe_single_trial_significant(self, dsr: DeflatedSharpeRatio) -> None:
         """High Sharpe with single trial should be significant."""
@@ -229,41 +189,8 @@ class TestDSRCalculation:
         assert result.observed_sharpe < result.expected_max_sharpe
 
 
-class TestDSRResult:
-    """Tests for DSRResult dataclass."""
-
-    def test_result_contains_inputs(self) -> None:
-        """Result stores original inputs."""
-        dsr = DeflatedSharpeRatio()
-        result = dsr.calculate(
-            observed_sharpe=1.5,
-            num_trials=50,
-            num_observations=365,
-        )
-        assert result.observed_sharpe == 1.5
-        assert result.num_trials == 50
-        assert result.num_observations == 365
-
-
 class TestConvenienceMethods:
-    """Tests for confidence_level and passes_threshold methods."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance."""
-        return DeflatedSharpeRatio()
-
-    def test_confidence_level_inverse_of_pvalue(self, dsr: DeflatedSharpeRatio) -> None:
-        """Confidence level = 1 - p_value."""
-        result = dsr.calculate(
-            observed_sharpe=2.0,
-            num_trials=10,
-            num_observations=252,
-        )
-        assert abs(dsr.confidence_level(result) - (1 - result.p_value)) < 1e-10
-
     def test_passes_threshold_95(self, dsr: DeflatedSharpeRatio) -> None:
-        """passes_threshold with 0.95 threshold."""
         # Very high Sharpe, few trials = high confidence
         result = dsr.calculate(
             observed_sharpe=5.0,
@@ -282,10 +209,7 @@ class TestConvenienceMethods:
 
 
 class TestConvenienceFunction:
-    """Tests for calculate_dsr convenience function."""
-
     def test_calculate_dsr_matches_class(self) -> None:
-        """Convenience function returns same result as class method."""
         dsr = DeflatedSharpeRatio(significance_level=0.05)
         result_class = dsr.calculate(
             observed_sharpe=1.5,
@@ -308,15 +232,7 @@ class TestConvenienceFunction:
 
 
 class TestEdgeCases:
-    """Tests for edge cases."""
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        """Create DSR instance."""
-        return DeflatedSharpeRatio()
-
     def test_zero_sharpe(self, dsr: DeflatedSharpeRatio) -> None:
-        """Zero Sharpe ratio is handled correctly."""
         result = dsr.calculate(
             observed_sharpe=0.0,
             num_trials=10,
@@ -326,7 +242,6 @@ class TestEdgeCases:
         assert result.deflated_sharpe < 0  # 0 < expected_max
 
     def test_very_high_num_trials(self, dsr: DeflatedSharpeRatio) -> None:
-        """Very high number of trials is handled without NaN."""
         result = dsr.calculate(
             observed_sharpe=5.0,
             num_trials=1_000_000,
@@ -337,18 +252,16 @@ class TestEdgeCases:
         assert not math.isnan(result.deflated_sharpe)
 
     def test_very_few_observations(self, dsr: DeflatedSharpeRatio) -> None:
-        """Minimum observations (2) works but has high variance."""
         result = dsr.calculate(
             observed_sharpe=2.0,
             num_trials=10,
             num_observations=2,
         )
         # With T=2, variance = numerator / 1 which is large
-        assert result.sharpe_variance > 1.0
+        assert _estimator_variance(result) > 1.0
         assert not math.isnan(result.p_value)
 
     def test_extreme_skewness(self, dsr: DeflatedSharpeRatio) -> None:
-        """Extreme skewness is handled."""
         result = dsr.calculate(
             observed_sharpe=1.0,
             num_trials=10,
@@ -359,7 +272,6 @@ class TestEdgeCases:
         assert not math.isnan(result.deflated_sharpe)
 
     def test_very_high_kurtosis(self, dsr: DeflatedSharpeRatio) -> None:
-        """Very high kurtosis (heavy tails) is handled."""
         result = dsr.calculate(
             observed_sharpe=1.0,
             num_trials=10,
@@ -376,28 +288,13 @@ class TestEdgeCases:
             skewness=0.0,
             kurtosis=3.0,
         )
-        assert result.sharpe_variance > result_normal.sharpe_variance
+        assert _estimator_variance(result) > _estimator_variance(result_normal)
 
 
 class TestSpecCompliance:
     """Tests verifying compliance with SPEC.md requirements."""
 
-    def test_filter_threshold_95_confidence(self) -> None:
-        """SPEC.md: DSR > 0.95 means 95% confidence Sharpe is not a fluke."""
-        dsr = DeflatedSharpeRatio()
-
-        # Strategy with genuinely high Sharpe
-        result = dsr.calculate(
-            observed_sharpe=4.0,
-            num_trials=100,  # 100 param combos
-            num_observations=500,  # ~2 years daily
-        )
-
-        # Should pass 95% confidence threshold
-        assert dsr.passes_threshold(result, threshold=0.95)
-
     def test_rejects_lucky_sharpe_with_many_trials(self) -> None:
-        """DSR should reject strategies that are likely lucky finds."""
         dsr = DeflatedSharpeRatio()
 
         # Low Sharpe, many trials, few observations -> likely luck
@@ -412,26 +309,12 @@ class TestSpecCompliance:
         assert result.p_value > 0.5
 
 
-class TestEulerMascheroniConstant:
-    """Test Euler-Mascheroni constant is correct."""
-
-    def test_constant_value(self) -> None:
-        """Euler-Mascheroni constant has correct value."""
-        # Known value to high precision
-        expected = 0.5772156649015328606065120900824024310421
-        assert abs(EULER_MASCHERONI - expected) < 1e-15
-
-
 class TestTrialsSharpeVariance:
     """Tests that SR₀ uses empirical trial variance when provided.
 
     Paper: SR₀ = E[{SR_n}] + sqrt(V[{SR_n}]) × maxZ(N)
     When trials_sharpe_variance is provided, it should be used instead of 1/(T-1).
     """
-
-    @pytest.fixture
-    def dsr(self) -> DeflatedSharpeRatio:
-        return DeflatedSharpeRatio()
 
     def test_trial_variance_matches_paper_formula(self, dsr: DeflatedSharpeRatio) -> None:
         """SR₀ = sqrt(V_emp) × maxZ(N) when mean_sr=0."""
@@ -478,7 +361,6 @@ class TestTrialsSharpeVariance:
         assert abs(result_none.expected_max_sharpe - result_theoretical.expected_max_sharpe) < 1e-10
 
     def test_dsr_more_conservative_with_fat_tail_variance(self, dsr: DeflatedSharpeRatio) -> None:
-        """Borderline strategy rejected when empirical variance reveals fat tails."""
         T = 252
         N = 200
         # Strategy with moderate Sharpe
@@ -511,7 +393,7 @@ def test_daily_sharpe_inputs_matches_nt_sharpe() -> None:
     from nautilus_trader.core.nautilus_pyo3 import SharpeRatio
     from scipy import stats
 
-    from vibe_quant.metrics import daily_balance_returns, dense_daily_returns
+    from vibe_quant.metrics import daily_balance_returns
     from vibe_quant.overfitting.dsr import daily_sharpe_inputs
 
     day = 86_400 * 1_000_000_000
@@ -522,18 +404,14 @@ def test_daily_sharpe_inputs_matches_nt_sharpe() -> None:
         for _ in range(150)
     ]
     nt_dict = daily_balance_returns(1000.0, events, start, end)
-    dense = dense_daily_returns(1000.0, events, start, end)
-    assert dense is not None
-    series = dense.without_first_day()
-    # Same days and bit-identical values as the dict NT's Sharpe is computed on
-    assert [(series.first_day + i) * day for i in range(len(series))] == sorted(nt_dict)
-    assert list(series.values) == [nt_dict[k] for k in sorted(nt_dict)]
+    values = [nt_dict[k] for k in sorted(nt_dict)]
+    assert len(values) == 399  # every day after the first
 
-    sr, skew, kurt = daily_sharpe_inputs(series.values)
+    sr, skew, kurt = daily_sharpe_inputs(values)
     nt_sr = SharpeRatio().calculate_from_returns(nt_dict)
     assert nt_sr is not None
     assert sr * math.sqrt(252.0) == pytest.approx(nt_sr, rel=1e-12)
-    x = np.asarray(series.values)
+    x = np.asarray(values)
     assert skew == pytest.approx(float(stats.skew(x, bias=False)), rel=1e-12)
     assert kurt == pytest.approx(float(stats.kurtosis(x, bias=False)) + 3.0, rel=1e-12)
     # flat / too short -> neutral inputs

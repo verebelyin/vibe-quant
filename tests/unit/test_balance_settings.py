@@ -69,7 +69,6 @@ def test_initial_balance_input_domain(value: object, expected: object) -> None:
 
 
 def test_key_absent_is_the_default_and_params_are_untouched() -> None:
-    """A missing key means 1000; the stored parameters are never rewritten."""
     params: dict[str, object] = {"rsi_period": 14}
     assert parse_initial_balance(params) == 1000
     assert params == {"rsi_period": 14}
@@ -79,7 +78,6 @@ def test_key_absent_is_the_default_and_params_are_untouched() -> None:
 
 
 def test_recorded_balance_defaults_null_and_normalises_whole_values() -> None:
-    """A NULL recorded column reads as 1000; 10000.0 reads as the int 10000."""
     assert recorded_balance(None) == 1000
     assert recorded_balance(10000.0) == 10000
     assert recorded_balance(250) == 250

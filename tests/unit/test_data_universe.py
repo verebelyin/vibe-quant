@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 
+from tests.unit.test_data_research_tier import _client_factory
 from vibe_quant.data import downloader, ingest, universe
 
 if TYPE_CHECKING:
@@ -111,7 +112,7 @@ class FakeBinance:
             symbol = params["symbol"]
             queue = self.fail.get(symbol)
             if queue:
-                return httpx.Response(queue.pop(0) if len(queue) > 1 else queue[0])
+                return httpx.Response(queue[0])
             assert params["interval"] == "1d"
             start, end = int(params["startTime"]), int(params["endTime"])
             skip = MISSING_DAYS.get(symbol, 0)
@@ -133,13 +134,7 @@ class FakeBinance:
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeBinance:
     server = FakeBinance()
-    real_client = httpx.Client
-
-    def client_factory(*args: Any, **kwargs: Any) -> httpx.Client:
-        kwargs.pop("transport", None)
-        return real_client(transport=httpx.MockTransport(server.handler), **kwargs)
-
-    monkeypatch.setattr(httpx, "Client", client_factory)
+    monkeypatch.setattr(httpx, "Client", _client_factory(server.handler))
     monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
     monkeypatch.setattr(universe, "UNIVERSE_FILE", tmp_path / "universe_top20.txt")
     return server
@@ -184,8 +179,6 @@ def test_rank_excludes_non_coin_contracts_and_next_coins_take_their_place(
     assert _symbols(path) == EXPECTED_TOP20
     # 22 plain coins + the SHIB coin compete for 20 slots (C20-C22 drop out);
     # the five excluded contracts out-trade them all yet take no slot.
-    assert "C20USDT" not in _symbols(path)
-    assert "SHIBUSDT" not in _symbols(path)
     for sym, reason in [
         ("USDCUSDT", "stablecoin"),
         ("AAPLUSDT", "tokenised"),

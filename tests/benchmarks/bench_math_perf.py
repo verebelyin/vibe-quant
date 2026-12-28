@@ -51,22 +51,6 @@ def pareto_front_python(objectives_list):
     return [i for i in range(n) if is_pareto[i]]
 
 
-def pareto_front_numpy_loop(objectives_array):
-    """NumPy with Python loop (per-point vectorization)."""
-    n = len(objectives_array)
-    is_pareto = np.ones(n, dtype=np.bool_)
-    for i in range(n):
-        if not is_pareto[i]:
-            continue
-        diff = objectives_array[is_pareto] - objectives_array[i]
-        all_ge = np.all(diff >= 0, axis=1)
-        any_gt = np.any(diff > 0, axis=1)
-        dominators = all_ge & any_gt
-        if np.any(dominators):
-            is_pareto[i] = False
-    return np.flatnonzero(is_pareto).tolist()
-
-
 def pareto_front_numpy_full(objectives_array):
     """Fully vectorized NumPy (no Python loops)."""
     diff = objectives_array[:, np.newaxis, :] - objectives_array[np.newaxis, :, :]
@@ -292,7 +276,6 @@ def main():
     print()
 
     # 3. Expected max Sharpe
-    # Reset cache
     expected_max_sharpe_cached.cache_clear()
     trial_values = [10, 50, 100, 200, 500, 1000]
 

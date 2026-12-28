@@ -26,7 +26,8 @@ import pandas as pd
 import pytest
 
 import vibe_quant.dsl.plugin_loader  # noqa: F401  (registers plugin indicators)
-from vibe_quant.data.archive import MetricsFileMeta, MetricsRow, RawDataArchive
+from tests.fixtures.metrics_archive import insert_metrics_day
+from vibe_quant.data.archive import MetricsRow, RawDataArchive
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
 from vibe_quant.dsl.indicators import indicator_registry
@@ -65,17 +66,7 @@ def _write(path: Path, rows: list[Row], symbol: str = SYMBOL, dvol: Dvol | None 
     archive = RawDataArchive(path)
     try:
         for day, day_rows in sorted(by_day.items()):
-            meta = MetricsFileMeta(
-                filename=f"{symbol}-metrics-{day}.zip",
-                md5=f"md5-{symbol}-{day}",
-                sha256="0" * 64,
-                size=1,
-                vision_last_modified=None,
-                csv_rows=len(day_rows),
-                status="ok",
-                detail=None,
-            )
-            archive.insert_metrics_file(symbol, day, meta, day_rows)
+            insert_metrics_day(archive, symbol, day, day_rows)
         for currency, candles in (dvol or {}).items():
             archive.insert_dvol(
                 currency, 3600, [(_ms(t), c, c, c, c) for t, c in candles], "deribit"
@@ -318,11 +309,7 @@ def test_truncation_invariant(use_archive: Callable[..., Path]) -> None:
     # metrics rows are usable 600 s after their stamp, DVOL candles 3600 s after their open
     before = {"oi": closes < t_ns + 600 * 10**9, "z": closes < t_ns + 600 * 10**9}
     before["dvol"] = closes < t_ns + 3600 * 10**9
-    readers = {
-        "oi": (aux_data.oi_change_asof, aux_data.oi_change_at),
-        "z": (aux_data.ls_ratio_z_asof, aux_data.ls_ratio_z_at),
-        "dvol": (aux_data.dvol_z_asof, aux_data.dvol_z_at),
-    }
+    readers = dict(zip(("oi", "z", "dvol"), _READERS.values(), strict=True))
     periods = {"oi": (3, 12, 288), "z": (3, 12, 288), "dvol": (3, 24, 168)}
 
     def run(rows_used: list[Row], candles_used: list[Candle]) -> dict[tuple[str, int], np.ndarray]:

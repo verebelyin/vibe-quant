@@ -54,7 +54,6 @@ from vibe_quant.data.catalog import create_instrument, get_bar_type
 from vibe_quant.data.fill_ticks import build_fill_ticks
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.screening.nt_runner import screening_fill_mode
 
 # Signal fires on bar 0. The look-ahead fill is bar 0's close; the honest (deferred) fill is
@@ -91,11 +90,12 @@ def _build_bars(bar_type: BarType) -> list[Bar]:
     ]
 
 
-def _new_engine(symbols: tuple[str, ...] = ("BTCUSDT",)) -> BacktestEngine:
+def _new_engine(
+    symbols: tuple[str, ...] = ("BTCUSDT",), latency_model: LatencyModel | None = None
+) -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
     # NT 1.223+: dispose() tears down logging but the Rust logger can only be
     # set once per process — retain the guard or the next engine hard-aborts.
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -104,7 +104,7 @@ def _new_engine(symbols: tuple[str, ...] = ("BTCUSDT",)) -> BacktestEngine:
         default_leverage=Decimal("10"),
         # Screening fill model, but slippage off so fills land exactly on the touched price.
         fill_model=FillModel(prob_fill_on_limit=0.8, prob_slippage=0.0),
-        latency_model=None,
+        latency_model=latency_model,
         bar_execution=True,  # matches create_backtest_venue_config()
     )
     for sym in symbols:
@@ -158,26 +158,7 @@ class _RawMarketOrderStrategy(Strategy):
 
 def _run_raw(order_side: OrderSide, latency_model: LatencyModel | None) -> _RawMarketOrderStrategy:
     bar_type = get_bar_type("BTCUSDT", "1m")
-    engine = _new_engine()
-    if latency_model is not None:
-        # Rebuild the venue with latency (add_venue already ran in _new_engine without it).
-        engine.reset()
-        engine.dispose()
-        engine = BacktestEngine(
-            config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR"))
-        )
-        retain_log_guard(engine)
-        engine.add_venue(
-            venue=Venue("BINANCE"),
-            oms_type=OmsType.NETTING,
-            account_type=AccountType.MARGIN,
-            starting_balances=[Money(10_000, Currency.from_str("USDT"))],
-            default_leverage=Decimal("10"),
-            fill_model=FillModel(prob_fill_on_limit=0.8, prob_slippage=0.0),
-            latency_model=latency_model,
-            bar_execution=True,
-        )
-        engine.add_instrument(create_instrument("BTCUSDT"))
+    engine = _new_engine(latency_model=latency_model)
 
     engine.add_data(_build_bars(bar_type))
     config = _RawConfig(
@@ -222,23 +203,7 @@ def _entry_fill_price(*, long: bool, execution_delay_probability: float) -> floa
     (always defer one bar). The entry condition is trivially true and there are no indicators,
     so the signal fires on bar 0; the only thing that moves the fill is the delay knob.
     """
-    direction = "long" if long else "short"
-    cond = "close > 1" if long else "close < 99999999"
-    dsl_dict = {
-        "name": f"fill_probe_{direction}",
-        "timeframe": "1m",
-        "indicators": {},
-        "entry_conditions": {direction: [cond]},
-        "exit_conditions": {},
-        # Far-away SL/TP (max allowed) so neither triggers across the rising series.
-        "stop_loss": {"type": "fixed_pct", "percent": 50.0},
-        "take_profit": {"type": "fixed_pct", "percent": 50.0},
-    }
-    dsl = validate_strategy_dict(dsl_dict)
-    module = StrategyCompiler().compile_to_module(dsl)
-    camel = _to_class_name(dsl.name)
-    strategy_cls = getattr(module, f"{camel}Strategy")
-    config_cls = getattr(module, f"{camel}Config")
+    strategy_cls, config_cls = _compile(long=long, timeframe="1m")
 
     config = config_cls(
         instrument_id=_INSTRUMENT_ID,
@@ -423,7 +388,6 @@ def _run_release(
     sl_pct: float = 50.0,
     timeframe: str = "5m",
     mode: tuple[str, float] | None = None,
-    detail_bar_type: str = "1-MINUTE",
     cross: bool = True,
 ) -> BacktestEngine:
     """Run one compiled strategy per symbol with the screening-derived release knobs.
@@ -451,7 +415,7 @@ def _run_release(
         if release:
             kw["command_release"] = release
         if release == "bar":
-            kw["command_release_bar_type"] = f"{_iid(sym)}-{detail_bar_type}-LAST-EXTERNAL"
+            kw["command_release_bar_type"] = f"{_iid(sym)}-1-MINUTE-LAST-EXTERNAL"
         engine.add_strategy(cls(config=config_cls(**kw)))
     engine.run()
     return engine

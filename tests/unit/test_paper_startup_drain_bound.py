@@ -13,23 +13,21 @@ regression: vibe-quant-wi1m0
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
 import vibe_quant.paper.node as node_module
 from tests.unit.paper_venue_harness import pass_at_arm
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
+from tests.unit.test_paper_atr_restart_real_node import _until
 from tests.unit.test_paper_halt_restore import (
     fake_tradingnode,  # noqa: F401  # fixture
     seeded,  # noqa: F401  # fixture
 )
+from tests.unit.test_paper_recovery_alert_delivery import _Sent as _Chat
 from tests.unit.test_paper_startup_halt import _Guard, _remove_handlers
 from tests.unit.test_paper_startup_queued_halt import _enqueue, _fresh_kill_snapshot, _row
-from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
     STALL_LABEL,
@@ -56,27 +54,6 @@ _REAL_SWEEP = PaperCommandQueue.fail_stale_running
 _REAL_CHECKPOINT = StatePersistence.save_checkpoint
 
 _HUNG_ALERT = failed_alert_text(_TRADER, 1, STALL_LABEL, "new entries blocked")
-
-
-class _Chat:
-    """A real TelegramBot whose HTTP goes to an in-memory recorder."""
-
-    def __init__(self) -> None:
-        self.bodies: list[str] = []
-
-    def bot(self) -> TelegramBot:
-        def record(request: httpx.Request) -> httpx.Response:
-            # Each text is "<header · time>\n<alert text>".
-            self.bodies.append(json.loads(request.content)["text"].split("\n", 1)[1])
-            return httpx.Response(200, json={"ok": True})
-
-        bot = TelegramBot(TelegramConfig(bot_token="T0K", chat_id="42"))
-
-        async def client() -> httpx.AsyncClient:
-            return httpx.AsyncClient(transport=httpx.MockTransport(record))
-
-        bot._get_client = client  # type: ignore[method-assign]
-        return bot
 
 
 def _slow_drain(monkeypatch: pytest.MonkeyPatch, hold: threading.Event, seconds: float) -> None:
@@ -166,8 +143,6 @@ async def test_startup_steps_inside_the_bound_are_silent_and_still_run(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow-but-answering start-up drain (inside the stall bound) neither blocks nor
-    alerts, still applies the queued kill, and no start-up step alerts at all."""
     monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 5.0)
     _slow_drain(monkeypatch, threading.Event(), 0.1)
     (kill_id,) = _enqueue(seeded["db"], ("kill", {"message": "kill switch: test"}))
@@ -236,13 +211,6 @@ def _slow_checkpoint(
         return _REAL_CHECKPOINT(persistence, checkpoint)
 
     monkeypatch.setattr(StatePersistence, "save_checkpoint", checkpoint)
-
-
-async def _until(predicate: Any, what: str) -> None:
-    deadline = time.monotonic() + 10
-    while not predicate():
-        assert time.monotonic() < deadline, what
-        await asyncio.sleep(0.01)
 
 
 _CHECKPOINT_STALL = startup_stall_alert_text(

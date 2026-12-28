@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -11,18 +12,13 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.research import auto_screen, extraction_log
 from vibe_quant.research.pipeline import persist_extractions, run_scrape
 from vibe_quant.research.schema import ExtractionBatch, ExtractionResult, RawItem
-from vibe_quant.research.sources import _reset_for_tests, register_source
+from vibe_quant.research.sources import register_source
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Generator[None]:
-    _reset_for_tests()
-    yield
-    _reset_for_tests()
+pytestmark = pytest.mark.usefixtures("_isolate_research_registry")
 
 
 @pytest.fixture(autouse=True)
@@ -185,18 +181,7 @@ def test_persist_extractions_stores_prompt_on_db_row(sm: StateManager) -> None:
         return ExtractionBatch(
             prompt="PROMPT-UNDER-TEST",
             raw_response='{"out": 0}',
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale="r",
-                    raw_response="",
-                    dsl_yaml="name: x\n",
-                    parsed_dsl_json='{"name":"x"}',
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
+            results=[_parsed_with_dsl()],
         )
 
     run_scrape(sm=sm, source_name="fake", limit=1, extract_fn=fake_extract)
@@ -215,16 +200,7 @@ def test_extractor_failure_does_not_abort_run(sm: StateManager) -> None:
             prompt="P",
             raw_response="",
             results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=0.5,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml=None,
-                    parsed_dsl_json=None,
-                    parse_error=None,
-                    llm_model="t",
-                )
+                replace(_parsed_with_dsl(), confidence=0.5, dsl_yaml=None, parsed_dsl_json=None)
             ],
         )
 
@@ -298,16 +274,12 @@ def test_source_construction_failure_creates_no_run_row(sm: StateManager) -> Non
         name = "badcfg"
 
         def __init__(self) -> None:
-            from vibe_quant.alerts.telegram import ConfigurationError
-
-            raise ConfigurationError("Missing FOO env var")
+            raise RuntimeError("Missing FOO env var")
 
         def fetch(self, since, limit):  # noqa: ARG002
             yield from ()
 
-    from vibe_quant.alerts.telegram import ConfigurationError
-
-    with pytest.raises(ConfigurationError, match="FOO"):
+    with pytest.raises(RuntimeError, match="FOO"):
         run_scrape(sm=sm, source_name="badcfg", limit=1)
     assert sm.latest_scrape_run("badcfg") is None
 
@@ -503,31 +475,31 @@ def test_auto_screen_runner_failure_recorded_as_failed(
         assert exs[0]["screen_run_id"] is not None
 
 
-def test_auto_screen_invalid_dsl_records_failed_without_run(
-    sm: StateManager, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("unreadable_catalog", "error"),
+    [(False, "DSL invalid: "), (True, "no 1h catalog data for BTCUSDT")],
+    ids=["invalid_dsl", "unreadable_catalog"],
+)
+def test_auto_screen_invalid_input_records_failed_without_run(
+    sm: StateManager, monkeypatch: pytest.MonkeyPatch, unreadable_catalog: bool, error: str
 ) -> None:
-    """Garbage parsed_dsl_json must be recorded as failed with no run row."""
+    """Garbage parsed_dsl_json, or a catalog whose coverage cannot be read, must be
+    recorded as failed with no run row (never screened on a made-up window)."""
     _register_fake_source([_item(0)])
+
+    if unreadable_catalog:
+        from vibe_quant.data.catalog import CatalogManager
+
+        def _unreadable(*_a: object, **_k: object) -> None:
+            raise OSError("catalog unreadable")
+
+        monkeypatch.setattr(CatalogManager, "get_bar_date_range", _unreadable)
+        monkeypatch.setattr(auto_screen, "_normalize_dsl", lambda s: {"timeframe": "1h"})
 
     monkeypatch.setattr(auto_screen, "auto_screen_extraction", _REAL_AUTO_SCREEN)
 
     def fake_extract(item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG001
-        return ExtractionBatch(
-            prompt="P",
-            raw_response="{}",
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml="x",
-                    parsed_dsl_json='{"this": "is not a valid dsl"}',
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
-        )
+        return _batch('{"this": "is not a valid dsl"}')
 
     summary = run_scrape(sm=sm, source_name="fake", limit=10, extract_fn=fake_extract)
     assert summary.status == "completed"
@@ -536,7 +508,8 @@ def test_auto_screen_invalid_dsl_records_failed_without_run(
     assert len(exs) == 1
     assert exs[0]["screen_status"] == "failed"
     assert exs[0]["screen_sharpe"] is None
-    # Invalid DSL caught before we ever create a backtest_runs row
+    assert exs[0]["screen_error"].startswith(error)
+    # Caught before we ever create a backtest_runs row
     assert exs[0]["screen_run_id"] is None
 
 
@@ -564,22 +537,7 @@ def test_auto_screen_backtest_run_carries_traceability(
     monkeypatch.setattr(auto_screen, "auto_screen_extraction", _REAL_AUTO_SCREEN)
 
     def fake_extract(item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG001
-        return ExtractionBatch(
-            prompt="P",
-            raw_response="{}",
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml="x",
-                    parsed_dsl_json='{"name":"trace_test"}',
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
-        )
+        return _batch('{"name":"trace_test"}')
 
     summary = run_scrape(sm=sm, source_name="fake", limit=10, extract_fn=fake_extract)
     assert summary.status == "completed"
@@ -614,22 +572,7 @@ def test_auto_screen_records_compile_error(
     monkeypatch.setattr(auto_screen, "auto_screen_extraction", _REAL_AUTO_SCREEN)
 
     def fake_extract(item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG001
-        return ExtractionBatch(
-            prompt="P",
-            raw_response="{}",
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml="x",
-                    parsed_dsl_json="not-valid-json",
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
-        )
+        return _batch("not-valid-json")
 
     summary = run_scrape(sm=sm, source_name="fake", limit=10, extract_fn=fake_extract)
     assert summary.status == "completed"
@@ -663,22 +606,7 @@ def test_auto_screen_low_trades_still_done(
     monkeypatch.setattr(auto_screen, "auto_screen_extraction", _REAL_AUTO_SCREEN)
 
     def fake_extract(item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG001
-        return ExtractionBatch(
-            prompt="P",
-            raw_response="{}",
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml="x",
-                    parsed_dsl_json='{"name":"low"}',
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
-        )
+        return _batch('{"name":"low"}')
 
     summary = run_scrape(sm=sm, source_name="fake", limit=10, extract_fn=fake_extract)
     assert summary.status == "completed"
@@ -705,22 +633,7 @@ def test_auto_screen_timeout_marks_failed_with_timeout_error(
     monkeypatch.setattr(auto_screen, "auto_screen_extraction", _REAL_AUTO_SCREEN)
 
     def fake_extract(item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG001
-        return ExtractionBatch(
-            prompt="P",
-            raw_response="{}",
-            results=[
-                ExtractionResult(
-                    status="parsed",
-                    confidence=1.0,
-                    rationale=None,
-                    raw_response="",
-                    dsl_yaml="x",
-                    parsed_dsl_json='{"name":"slow"}',
-                    parse_error=None,
-                    llm_model="t",
-                )
-            ],
-        )
+        return _batch('{"name":"slow"}')
 
     summary = run_scrape(sm=sm, source_name="fake", limit=10, extract_fn=fake_extract)
     assert summary.status == "completed"
@@ -833,6 +746,14 @@ def _parsed_with_dsl() -> ExtractionResult:
         parsed_dsl_json='{"name":"x"}',
         parse_error=None,
         llm_model="t",
+    )
+
+
+def _batch(payload: str) -> ExtractionBatch:
+    return ExtractionBatch(
+        prompt="P",
+        raw_response="{}",
+        results=[replace(_parsed_with_dsl(), parsed_dsl_json=payload)],
     )
 
 

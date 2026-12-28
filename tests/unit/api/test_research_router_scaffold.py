@@ -11,50 +11,20 @@ from __future__ import annotations
 
 import json
 import re as _re
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
-from fastapi.testclient import TestClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.deps import get_state_manager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.research import extraction_log, indicator_scaffold
-from vibe_quant.research.sources import _reset_for_tests, register_source
+from tests.unit.api.test_research_router import _seed_item
+from vibe_quant.research import indicator_scaffold
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
+    from fastapi.testclient import TestClient
 
-@pytest.fixture
-def sm(tmp_path: Path) -> Generator[StateManager]:
-    s = StateManager(tmp_path / "scaffold.db")
-    yield s
-    s.close()
-
-
-@pytest.fixture(autouse=True)
-def _isolate_log_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
-    root = tmp_path / "research-logs"
-    monkeypatch.setattr(extraction_log, "DEFAULT_LOG_ROOT", root)
-    yield root
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Generator[None]:
-    _reset_for_tests()
-
-    @register_source("reddit")
-    class FakeReddit:
-        name = "reddit"
-
-        def fetch(self, since, limit):  # noqa: ARG002
-            yield from ()
-
-    yield
-    _reset_for_tests()
+    from vibe_quant.db.state_manager import StateManager
 
 
 def _safe_body_for(prompt: str) -> str:
@@ -64,8 +34,7 @@ def _safe_body_for(prompt: str) -> str:
     function name out so a single stub serves every test regardless of
     the proposal's name.
     """
-    m = _re.search(r"def (compute_[a-z0-9_]+)\(", prompt)
-    fn_name = m.group(1) if m else "compute_x"
+    fn_name = _re.search(r"def (compute_[a-z0-9_]+)\(", prompt)[1]
     return (
         f"def {fn_name}(df: pd.DataFrame, params: dict[str, object]) -> pd.Series:\n"
         f"    import pandas as pd\n"
@@ -111,26 +80,8 @@ def _stub_codegen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[
     yield plugins
 
 
-@pytest.fixture
-def client(sm: StateManager) -> Generator[TestClient]:
-    app = create_app()
-    app.dependency_overrides[get_state_manager] = lambda: sm
-    with TestClient(app) as c:
-        yield c
-
-
 def _seed_extraction_with_proposals(sm: StateManager, proposals: list[dict] | None) -> int:
-    item_id = sm.create_research_item(
-        source="reddit",
-        external_id="abc",
-        url="https://reddit.com/abc",
-        title="t",
-        body="b",
-        author="u/x",
-        posted_at=datetime(2026, 1, 1, tzinfo=UTC).isoformat(),
-        score=10,
-        extras={"comments": []},
-    )
+    item_id = _seed_item(sm)
     return sm.create_extraction(
         research_item_id=item_id,
         status="parsed",
@@ -145,9 +96,9 @@ def _seed_extraction_with_proposals(sm: StateManager, proposals: list[dict] | No
     )
 
 
-def _scaffold(client: TestClient, ext_id: int, idx: int, force: bool = False) -> dict:
+def _scaffold(research_client: TestClient, ext_id: int, idx: int, force: bool = False) -> dict:
     params = {"force": "true"} if force else None
-    resp = client.post(
+    resp = research_client.post(
         f"/api/research/extractions/{ext_id}/indicators/{idx}/scaffold",
         params=params,
     )
@@ -157,47 +108,47 @@ def _scaffold(client: TestClient, ext_id: int, idx: int, force: bool = False) ->
 # ---------- 404 paths ----------
 
 
-def test_scaffold_unknown_extraction_404(client: TestClient) -> None:
-    out = _scaffold(client, 9999, 0)
+def test_scaffold_unknown_extraction_404(research_client: TestClient) -> None:
+    out = _scaffold(research_client, 9999, 0)
     assert out["status_code"] == 404
 
 
-def test_scaffold_extraction_without_proposals_404(client: TestClient, sm: StateManager) -> None:
+def test_scaffold_extraction_without_proposals_404(
+    research_client: TestClient, sm: StateManager
+) -> None:
     ext_id = _seed_extraction_with_proposals(sm, proposals=None)
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 404
 
 
-def test_scaffold_idx_out_of_range_404(client: TestClient, sm: StateManager) -> None:
+def test_scaffold_idx_out_of_range_404(research_client: TestClient, sm: StateManager) -> None:
     ext_id = _seed_extraction_with_proposals(sm, proposals=[{"name": "x", "formula": "f"}])
-    out = _scaffold(client, ext_id, 5)
+    out = _scaffold(research_client, ext_id, 5)
     assert out["status_code"] == 404
 
 
-# ---------- status=invalid_input ----------
-
-
-def test_scaffold_missing_formula_invalid_input(client: TestClient, sm: StateManager) -> None:
+def test_scaffold_missing_formula_invalid_input(
+    research_client: TestClient, sm: StateManager
+) -> None:
     ext_id = _seed_extraction_with_proposals(
         sm,
         proposals=[{"name": "x"}],  # no formula
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 400
     detail = out["body"]["detail"]
     assert detail["status"] == "invalid_input"
     assert "formula" in (detail.get("error") or "").lower()
 
 
-# ---------- status=name_collision ----------
-
-
-def test_scaffold_name_collision_returns_suggested(client: TestClient, sm: StateManager) -> None:
+def test_scaffold_name_collision_returns_suggested(
+    research_client: TestClient, sm: StateManager
+) -> None:
     # RSI is a built-in spec.
     ext_id = _seed_extraction_with_proposals(
         sm, proposals=[{"name": "rsi", "formula": "100 - 100/(1+RS)"}]
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 409
     detail = out["body"]["detail"]
     assert detail["status"] == "name_collision"
@@ -207,11 +158,8 @@ def test_scaffold_name_collision_returns_suggested(client: TestClient, sm: State
     assert detail["suggested_name"] == "RSI_V2"
 
 
-# ---------- status=ok (happy path, slice 2) ----------
-
-
 def test_scaffold_happy_path_writes_plugin_and_caches_ok(
-    client: TestClient, sm: StateManager, _stub_codegen: Path
+    research_client: TestClient, sm: StateManager, _stub_codegen: Path
 ) -> None:
     ext_id = _seed_extraction_with_proposals(
         sm,
@@ -224,7 +172,7 @@ def test_scaffold_happy_path_writes_plugin_and_caches_ok(
             }
         ],
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 200
     assert out["body"]["status"] == "ok"
     assert out["body"]["name"] == "MY_NOVEL"
@@ -243,7 +191,7 @@ def test_scaffold_happy_path_writes_plugin_and_caches_ok(
 
 
 def test_scaffold_test_failure_returns_test_failed_and_cleans_up(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_codegen: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -258,7 +206,7 @@ def test_scaffold_test_failure_returns_test_failed_and_cleans_up(
         sm,
         proposals=[{"name": "my_thing", "formula": "ema(close, period)"}],
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 422
     detail = out["body"]["detail"]
     assert detail["status"] == "test_failed"
@@ -274,7 +222,7 @@ def test_scaffold_test_failure_returns_test_failed_and_cleans_up(
 
 
 def test_scaffold_commit_failure_surfaces_as_test_failed(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_codegen: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -291,7 +239,7 @@ def test_scaffold_commit_failure_surfaces_as_test_failed(
         sm,
         proposals=[{"name": "my_hooked", "formula": "ema(close, period)"}],
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 422
     detail = out["body"]["detail"]
     assert detail["status"] == "test_failed"
@@ -304,7 +252,7 @@ def test_scaffold_commit_failure_surfaces_as_test_failed(
 
 
 def test_scaffold_banned_import_returns_codegen_failed(
-    client: TestClient,
+    research_client: TestClient,
     sm: StateManager,
     _stub_codegen: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -320,7 +268,7 @@ def test_scaffold_banned_import_returns_codegen_failed(
         sm,
         proposals=[{"name": "bad_a", "formula": "ema(close, period)"}],
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["status_code"] == 422
     detail = out["body"]["detail"]
     assert detail["status"] == "codegen_failed"
@@ -338,7 +286,7 @@ def test_scaffold_banned_import_returns_codegen_failed(
 
 
 def test_scaffold_already_scaffolded_returns_cached_row(
-    client: TestClient, sm: StateManager
+    research_client: TestClient, sm: StateManager
 ) -> None:
     ext_id = _seed_extraction_with_proposals(
         sm,
@@ -353,7 +301,7 @@ def test_scaffold_already_scaffolded_returns_cached_row(
         test_path="tests/unit/test_plugins/test_proposed_novel_a.py",
         commit_sha="abc123",
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     # Idempotent re-scaffold without force stays a 200 success.
     assert out["status_code"] == 200
     assert out["body"]["status"] == "already_scaffolded"
@@ -362,7 +310,7 @@ def test_scaffold_already_scaffolded_returns_cached_row(
 
 
 def test_scaffold_force_clears_cache_and_reruns_codegen(
-    client: TestClient, sm: StateManager, _stub_codegen: Path
+    research_client: TestClient, sm: StateManager, _stub_codegen: Path
 ) -> None:
     ext_id = _seed_extraction_with_proposals(
         sm,
@@ -375,8 +323,7 @@ def test_scaffold_force_clears_cache_and_reruns_codegen(
         plugin_path="vibe_quant/dsl/plugins/proposed_novel_b.py",
         commit_sha="def456",
     )
-    # Re-stub the body so the rendered file matches the new name.
-    out = _scaffold(client, ext_id, 0, force=True)
+    out = _scaffold(research_client, ext_id, 0, force=True)
     # Force re-runs codegen + commit; cache row reflects the NEW SHA, not
     # the seeded one — slice 3 always re-stamps on force.
     assert out["body"]["status"] == "ok"
@@ -388,7 +335,7 @@ def test_scaffold_force_clears_cache_and_reruns_codegen(
 
 
 def test_scaffold_failed_cache_does_not_short_circuit(
-    client: TestClient, sm: StateManager, _stub_codegen: Path
+    research_client: TestClient, sm: StateManager, _stub_codegen: Path
 ) -> None:
     # A prior codegen_failed row should NOT count as "already scaffolded";
     # the user clicking again is a retry intent. With slice 2 wired up,
@@ -403,11 +350,8 @@ def test_scaffold_failed_cache_does_not_short_circuit(
         status="codegen_failed",
         error="banned_import:os",
     )
-    out = _scaffold(client, ext_id, 0)
+    out = _scaffold(research_client, ext_id, 0)
     assert out["body"]["status"] == "ok"
-
-
-# ---------- state manager round-trip ----------
 
 
 def test_state_manager_scaffold_round_trip(sm: StateManager) -> None:

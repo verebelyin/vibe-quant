@@ -136,11 +136,19 @@ def test_nt_backtests_unpack_launch(monkeypatch: pytest.MonkeyPatch) -> None:
             assert fn.kwargs["sizing"] == launch.sizing
 
 
-def _seeded_run(db: Path) -> tuple[StateManager, BacktestJobManager, int]:
+def _seeded_run(
+    db: Path, parameters: dict[str, object] | None = None
+) -> tuple[StateManager, BacktestJobManager, int]:
     state = StateManager(db)
     jobs = BacktestJobManager(db)
     run_id = state.create_backtest_run(
-        None, "discovery", ["BTCUSDT"], "4h", "2024-01-01", "2024-06-01", {}
+        None,
+        "discovery",
+        ["BTCUSDT"],
+        "4h",
+        "2024-01-01",
+        "2024-06-01",
+        {} if parameters is None else parameters,
     )
     jobs.conn.execute(
         """INSERT INTO background_jobs (run_id, pid, job_type, status)

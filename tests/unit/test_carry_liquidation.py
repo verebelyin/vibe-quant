@@ -383,7 +383,7 @@ def test_liquidation_data_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     from vibe_quant.liquidation.tiers import TierTables, load_tier_tables
 
     shipped = load_tier_tables()
-    no_eth = TierTables(version=shipped.version, fetched_at="", source="", note="")
+    no_eth = TierTables(version=shipped.version)
     no_eth.update({s: t for s, t in shipped.items() if s != _ETH})
     monkeypatch.setattr("vibe_quant.liquidation.tiers.load_tier_tables", lambda: no_eth)
     with pytest.raises(CarryDataError, match=r"^ETHUSDT$"):

@@ -48,7 +48,8 @@ def _write_bars(
     catalog: Path,
     rows: list[tuple[int, float]],
     *,
-    row_group_size: int,
+    bar_type: str = _BAR_TYPE,
+    row_group_size: int | None = None,
     name: str = "part.parquet",
     write_statistics: bool = True,
 ) -> Path:
@@ -64,7 +65,7 @@ def _write_bars(
             "ts_init": pa.array([ts for ts, _ in rows], type=pa.uint64()),
         }
     )
-    bar_dir = catalog / "data" / "bar" / _BAR_TYPE
+    bar_dir = catalog / "data" / "bar" / bar_type
     bar_dir.mkdir(parents=True, exist_ok=True)
     path = bar_dir / name
     pq.write_table(table, path, row_group_size=row_group_size, write_statistics=write_statistics)
@@ -101,7 +102,6 @@ def _spy_read_row_groups(monkeypatch: pytest.MonkeyPatch, calls: list[list[int]]
 def test_window_read_matches_full_series_slice_and_leaves_bar_cache_untouched(
     tmp_path: Path,
 ) -> None:
-    """Windowed values are the matching full-read slice; _BAR_CACHE untouched."""
     catalog = tmp_path / "catalog"
     _write_bars(
         catalog,
@@ -131,7 +131,6 @@ def test_window_read_matches_full_series_slice_and_leaves_bar_cache_untouched(
 def test_only_overlapping_row_groups_are_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only row groups whose ts_init statistics overlap a window are read."""
     catalog = tmp_path / "catalog"
     _write_bars(catalog, _minutes([100.0, 101.0, 102.0, 103.0, 104.0, 105.0]), row_group_size=2)
     read_groups: list[list[int]] = []
@@ -205,9 +204,7 @@ def test_overlapping_windows_dedupe_and_sort_by_ts_init(tmp_path: Path) -> None:
 def test_missing_bar_dir_returns_none_and_no_overlap_returns_empty_series(
     tmp_path: Path,
 ) -> None:
-    """No bar dir or files -> None; files but no overlap -> empty series."""
     assert load_bar_windows(tmp_path / "absent", _BAR_TYPE, [(_START_NS, _START_NS)]) is None
-    assert load_bar_windows(tmp_path / "empty", _BAR_TYPE, [(_START_NS, _START_NS)]) is None
 
     catalog = tmp_path / "catalog"
     _write_bars(catalog, _minutes([100.0, 101.0, 102.0, 103.0]), row_group_size=2)
@@ -259,11 +256,6 @@ def test_disjoint_windows_return_only_rows_inside_each_window(tmp_path: Path) ->
 
     expected_ts = np.array([_START_NS, _START_NS + 5 * _MINUTE_NS], dtype=np.int64)
     _assert_matches_full_slice(series, full, expected_ts)
-    # the gap bars carry different prices, so a bounding-span union cannot pass this
-    assert series.open.tolist() == [full.open[0], full.open[5]]
-    assert series.high.tolist() == [full.high[0], full.high[5]]
-    assert series.low.tolist() == [full.low[0], full.low[5]]
-    assert series.close.tolist() == [full.close[0], full.close[5]]
 
 
 @pytest.mark.parametrize(

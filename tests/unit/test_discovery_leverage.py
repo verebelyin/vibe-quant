@@ -25,12 +25,11 @@ import pytest  # noqa: TCH002
 from tests.unit.test_discovery_liquidation import (
     _chrom,
     _create_run,
+    _drives_every_runner,
     _fit,
-    _result,
     _run_cli,
 )
 from vibe_quant.discovery.backtest_fn import NTBacktestFn  # noqa: TCH001
-from vibe_quant.discovery.pipeline import DiscoveryResult, HoldoutResult
 
 # Drives the training fn, the post-search factory (cross-window / WFA), the
 # holdout and the full-range headline in one run.
@@ -48,32 +47,11 @@ _EVERY_RUNNER_ARGS = [
 ]
 
 
-def _holdout() -> HoldoutResult:
-    return HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2,
-        total_trades=30, total_return=0.02,
-    )  # fmt: skip
-
-
 def _nt_call(self: Any, chrom: Any) -> dict[str, float | int]:
     return {
         "sharpe_ratio": 1.0, "total_return": 0.05, "max_drawdown": 0.05,
         "profit_factor": 1.5, "total_trades": 100,
     }  # fmt: skip
-
-
-def _drives_every_runner(chrom: Any, fit: Any) -> Any:
-    def run_fn(self: Any) -> DiscoveryResult:
-        assert self._backtest_fn_factory is not None
-        self._backtest_fn_factory("2024-02-01", "2024-03-01")
-        return _result(
-            top=[(chrom, fit)],
-            holdout_results=[_holdout()],
-            train_dates=("2024-01-01", "2024-11-01"),
-            holdout_dates=("2024-11-01", "2025-01-01"),
-        )
-
-    return run_fn
 
 
 # ---------------------------------------------------------------------------

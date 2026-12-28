@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.bankroll.stress import (
-    RISK_LIMIT,
     CellPlan,
     RowOutcome,
     plan_cells,
@@ -114,7 +113,7 @@ def test_per_cell_admission_liquidation_error_is_not_runnable() -> None:
 
 
 def test_risk_held_at_limit() -> None:
-    assert RISK_LIMIT == MAX_RISK_PER_TRADE == 0.5
+    assert MAX_RISK_PER_TRADE == 0.5
 
     # A parent already at the limit: k=2 asks 1.0, runs at 0.50, flagged.
     at_limit = _by_k(plan_cells({"risk_per_trade": 0.5, "max_position_pct": 0.5}, [2.0], "cross"))
@@ -146,8 +145,8 @@ def test_risk_held_at_limit() -> None:
             for plan in plan_cells(
                 {"risk_per_trade": risk, "max_position_pct": cap}, GRID, "cross"
             ):
-                assert plan.effective_risk <= RISK_LIMIT
-                assert plan.risk_held_at_limit is (risk * plan.k > RISK_LIMIT)
+                assert plan.effective_risk <= MAX_RISK_PER_TRADE
+                assert plan.risk_held_at_limit is (risk * plan.k > MAX_RISK_PER_TRADE)
                 if plan.status == "planned":
                     SizingSettings.from_params(plan.overrides)
     # The existing risk parser keeps refusing anything above the limit.

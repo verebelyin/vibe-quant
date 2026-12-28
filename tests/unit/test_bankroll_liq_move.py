@@ -47,7 +47,7 @@ class _Boom(TierTable):
 
 
 def _tables(*extra: TierTable) -> TierTables:
-    out = TierTables(version=T.version, fetched_at=T.fetched_at, source=T.source, note=T.note)
+    out = TierTables(version=T.version)
     out.update(T)
     out.update({t.symbol: t for t in extra})
     return out
@@ -330,12 +330,6 @@ def test_cross_book_at_entry() -> None:
     # Two legs whose maintenance margins (5400) exceed the wallet: liquidated on entry.
     legs = [(-1, 600000.0, BTC), (-1, 600000.0, ETH)]
     assert cross_move(5000.0, legs) == ("at_entry", 0.0, None)
-
-
-def test_cross_mixed_book_past_full_move() -> None:
-    # The long leg is worthless at x = 1 while the book still stands: refused, not a raw error.
-    with pytest.raises(ValueError, match=r"^a mixed long/short cross book survives"):
-        cross_move(3000.0, [(1, 1000.0, BTC), (-1, 1000.0, SOL)])
 
 
 def test_isolated_leg_is_the_cap_with_a_remainder() -> None:

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.test_bankroll_math import _two_point
 from vibe_quant.bankroll.kelly import KellyStats, kelly_stats
 from vibe_quant.bankroll.liq_move import Move
 from vibe_quant.bankroll.recommend import (
@@ -66,11 +67,6 @@ def _stats(f_half: float) -> KellyStats:
         excess_kurtosis=0.0,
         fat_tail=False,
     )
-
-
-def _two_point(mean: float, var: float, n: int) -> list[float]:
-    d = math.sqrt(var * (n - 1) / n)
-    return [mean + d, mean - d] * (n // 2)
 
 
 @pytest.mark.parametrize(

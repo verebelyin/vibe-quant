@@ -119,21 +119,3 @@ def test_rerun_is_a_no_op(migrated: Path) -> None:
     finally:
         conn.close()
     assert _raw_parameters(migrated) == before
-
-
-def test_init_schema_stamps_a_plain_connection(tmp_path: Path) -> None:
-    """init_schema itself (not only StateManager) applies the migration."""
-    path = tmp_path / "plain.db"
-    _legacy_db(path)
-    conn = get_connection(path)
-    try:
-        init_schema(conn)
-        rows = {
-            int(run_id): raw
-            for run_id, raw in conn.execute("SELECT id, parameters FROM backtest_runs")
-        }
-    finally:
-        conn.close()
-    assert json.loads(rows[1])["bnb_discount"] is False
-    assert json.loads(rows[2])["bnb_discount"] is True
-    assert rows[4] == _LEGACY_NON_OBJECT

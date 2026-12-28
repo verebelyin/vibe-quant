@@ -124,18 +124,8 @@ def test_warm_start_drops_old_seed_below_floor(
 ) -> None:
     state = StateManager(db_path=tmp_path / "seed.db")
     try:
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="discovery",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2025-01-01",
-            end_date="2025-04-01",
-            parameters={},
-        )
         seeds = [_arsi_seed(0.3), _arsi_seed(0.8), _arsi_seed(0.69999), _arsi_seed(0.7)]
-        notes = {"top_strategies": [{"chromosome": chromosome_to_serializable(c)} for c in seeds]}
-        state.save_backtest_result(run_id, {"notes": json.dumps(notes)})
+        run_id = _seed_run(state, [chromosome_to_serializable(c) for c in seeds])
         with caplog.at_level(logging.WARNING, logger="vibe_quant.discovery.seed"):
             loaded = load_seed_chromosomes(state, run_id)
     finally:

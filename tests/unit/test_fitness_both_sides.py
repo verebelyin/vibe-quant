@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "resear
 
 import gatechain  # noqa: E402
 
+from tests.unit.test_discovery_complexity_cap import _both  # noqa: E402
 from tests.unit.test_power_gatechain import (  # noqa: E402
     N_DAYS,
     _flat_closes,
@@ -77,19 +78,6 @@ def _long_11() -> StrategyChromosome:
         stop_loss_pct=2.0,
         take_profit_pct=4.0,
         direction=Direction.LONG,
-    )
-
-
-def _both(n_entry: int, n_exit: int, n_short_entry: int, n_short_exit: int) -> StrategyChromosome:
-    """A both chromosome with given long/short gene counts (RSI14, thresholds valid)."""
-    return StrategyChromosome(
-        entry_genes=[_rsi(ConditionType.LT, 30.0 + i) for i in range(n_entry)],
-        exit_genes=[_rsi(ConditionType.GT, 70.0 + i) for i in range(n_exit)],
-        short_entry_genes=[_rsi(ConditionType.GT, 70.0 + i) for i in range(n_short_entry)],
-        short_exit_genes=[_rsi(ConditionType.LT, 30.0 + i) for i in range(n_short_exit)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.BOTH,
     )
 
 

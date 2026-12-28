@@ -12,7 +12,12 @@ import pandas as pd
 import pandas_ta_classic  # noqa: F401 — registers .ta accessor
 import pytest
 
-from tests.unit.pta_stream_harness import compile_indicators, random_walk_bars, run_stream
+from tests.unit.pta_stream_harness import (
+    compile_indicators,
+    ohlcv_from_bars,
+    random_walk_bars,
+    run_stream,
+)
 from vibe_quant.api.routers import data as data_router
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.indicator_compute import compute_indicators
@@ -27,10 +32,7 @@ from vibe_quant.dsl.indicators import (
 from vibe_quant.dsl.pta_replay import replay_pta_series
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
-
-BarEvent = tuple[str, float, float, float, float, float]
 
 
 def _ohlcv(n: int = 120) -> pd.DataFrame:
@@ -146,6 +148,33 @@ _COMPUTABLE_FROM_OHLCV = [
 ]
 
 
+def _assert_fallback_matches(
+    indicator_type: str, request: dict[str, object], effective: dict[str, object]
+) -> None:
+    df = _ohlcv(n=400)
+    out = compute_indicators(df, [{"type": indicator_type, **request}])
+
+    assert len(out) == 1, f"{indicator_type}: expected one series, got {len(out)}"
+    series = out[0]
+    assert series.unsupported is False
+    assert series.indicator_type == indicator_type
+    assert len(series.data) == len(df)
+    assert series.params == request  # echoed request params are unchanged
+
+    spec = indicator_registry.get(indicator_type)
+    ref = invoke_compute_fn(spec, df, effective)
+    assert not isinstance(ref, dict)
+    expected = ref.to_numpy(dtype=np.float64)
+    assert np.isfinite(expected).any(), f"{indicator_type}: reference is all-NaN"
+
+    lookback = pta_lookback(spec, effective)
+    chart = _values(series)
+    assert np.isnan(chart[: lookback - 1]).all(), f"{indicator_type}: warmup gate"
+    np.testing.assert_array_equal(
+        chart[lookback - 1 :], expected[lookback - 1 :], err_msg=indicator_type
+    )
+
+
 @pytest.mark.parametrize(("indicator_type", "params"), _COMPUTABLE_FROM_OHLCV)
 def test_registry_fallback_matches_the_strategy_compute_path(
     indicator_type: str, params: dict[str, object]
@@ -156,27 +185,7 @@ def test_registry_fallback_matches_the_strategy_compute_path(
     overlay also reproduces the runtime warmup gate, so the comparison starts
     at ``pta_lookback``; the post-trim stream is pinned in test_pta_replay.py.
     """
-    df = _ohlcv(n=400)
-    out = compute_indicators(df, [{"type": indicator_type, **params}])
-
-    assert len(out) == 1, f"{indicator_type}: expected one series, got {len(out)}"
-    series = out[0]
-    assert series.unsupported is False
-    assert series.indicator_type == indicator_type
-    assert len(series.data) == len(df)
-
-    spec = indicator_registry.get(indicator_type)
-    ref = invoke_compute_fn(spec, df, params)
-    assert not isinstance(ref, dict)
-    expected = ref.to_numpy(dtype=np.float64)
-    assert np.isfinite(expected).any(), f"{indicator_type}: reference is all-NaN"
-
-    lookback = pta_lookback(spec, params)
-    chart = _values(series)
-    assert np.isnan(chart[: lookback - 1]).all(), f"{indicator_type}: warmup gate"
-    np.testing.assert_array_equal(
-        chart[lookback - 1 :], expected[lookback - 1 :], err_msg=indicator_type
-    )
+    _assert_fallback_matches(indicator_type, params, params)
 
 
 _UNSUPPORTED_FROM_OHLCV = [
@@ -233,26 +242,9 @@ def test_registry_fallback_with_omitted_params_uses_the_spec_defaults(
     spec.default_params)`` after the runtime warmup gate. PRICE_POSITION's
     compute_fn falls back to period 14 while its spec default is 52, so the
     raw-params call diverged. ``n=400`` is below the first buffer trim."""
-    df = _ohlcv(n=400)
-    out = compute_indicators(df, [{"type": indicator_type}])
-
-    assert len(out) == 1, f"{indicator_type}: expected one series, got {len(out)}"
-    series = out[0]
-    assert series.unsupported is False
-    assert series.params == {}  # echoed request params are unchanged
-
     spec = indicator_registry.get(indicator_type)
-    ref = invoke_compute_fn(spec, df, spec.default_params)
-    assert not isinstance(ref, dict)
-    expected = ref.to_numpy(dtype=np.float64)
-    assert np.isfinite(expected).any(), f"{indicator_type}: reference is all-NaN"
-
-    lookback = pta_lookback(spec, spec.default_params)
-    chart = _values(series)
-    assert np.isnan(chart[: lookback - 1]).all(), f"{indicator_type}: warmup gate"
-    np.testing.assert_array_equal(
-        chart[lookback - 1 :], expected[lookback - 1 :], err_msg=indicator_type
-    )
+    assert spec is not None
+    _assert_fallback_matches(indicator_type, {}, spec.default_params)
 
 
 def test_registry_fallback_multi_output_series_follow_spec_output_order() -> None:
@@ -464,18 +456,6 @@ def test_purity_candidates_are_not_vacuous() -> None:
     assert {"WILLR", "MFI", "SMA", "ATR"} <= set(_PTA_CANDIDATES)
 
 
-def _ohlcv_from_bars(bars: Sequence[BarEvent]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "open": [b[1] for b in bars],
-            "high": [b[2] for b in bars],
-            "low": [b[3] for b in bars],
-            "close": [b[4] for b in bars],
-            "volume": [b[5] for b in bars],
-        }
-    )
-
-
 def _tail(out: object) -> object:
     if out is None:
         return None
@@ -487,13 +467,7 @@ def _tail(out: object) -> object:
 
 
 def _same(left: float, right: float) -> bool:
-    both_nan = (
-        isinstance(left, float)
-        and isinstance(right, float)
-        and math.isnan(left)
-        and math.isnan(right)
-    )
-    return both_nan or left == right
+    return (math.isnan(left) and math.isnan(right)) or left == right
 
 
 def _assert_tails_equal(left: object, right: object, label: str) -> None:
@@ -517,7 +491,7 @@ def test_compute_fns_do_not_mutate_inputs(name: str) -> None:
     fn = spec.compute_fn
     bars = random_walk_bars(600, seed=23)
 
-    df = _ohlcv_from_bars(bars)
+    df = ohlcv_from_bars(bars)
     columns = list(df.columns)
     values = {column: df[column].to_numpy(dtype=np.float64, copy=True) for column in columns}
     params = dict(spec.default_params)
@@ -543,9 +517,9 @@ def test_compute_fns_ignore_df_attrs(name: str) -> None:
     bars = random_walk_bars(600, seed=23)
     params = dict(spec.default_params)
 
-    plain = _tail(fn(_ohlcv_from_bars(bars), params))
+    plain = _tail(fn(ohlcv_from_bars(bars), params))
 
-    with_attrs = _ohlcv_from_bars(bars)
+    with_attrs = ohlcv_from_bars(bars)
     with_attrs.attrs["symbol"] = "X"
     with_attrs.attrs["bar_close_ns"] = np.arange(len(bars), dtype=np.int64)
     _assert_tails_equal(plain, _tail(fn(with_attrs, params)), name)

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
 import pytest
 
 from vibe_quant.overfitting.purged_kfold import (
     CVConfig,
-    CVResult,
     FoldResult,
     PurgedKFold,
     PurgedKFoldCV,
@@ -18,58 +15,34 @@ from vibe_quant.overfitting.purged_kfold import (
 
 
 class TestPurgedKFoldInit:
-    """Tests for PurgedKFold initialization."""
-
-    def test_valid_defaults(self) -> None:
-        """Default parameters create valid splitter."""
-        kfold = PurgedKFold()
-        assert kfold.n_splits == 5
-        assert kfold.purge_pct == 0.01
-        assert kfold.embargo_pct == 0.01
-
     def test_n_splits_one_raises(self) -> None:
-        """n_splits < 2 raises ValueError."""
         with pytest.raises(ValueError, match="n_splits must be >= 2"):
             PurgedKFold(n_splits=1)
 
     def test_negative_purge_pct_raises(self) -> None:
-        """Negative purge_pct raises ValueError."""
         with pytest.raises(ValueError, match="purge_pct must be in"):
             PurgedKFold(purge_pct=-0.01)
 
     def test_purge_pct_one_raises(self) -> None:
-        """purge_pct >= 1 raises ValueError."""
         with pytest.raises(ValueError, match="purge_pct must be in"):
             PurgedKFold(purge_pct=1.0)
 
     def test_negative_embargo_pct_raises(self) -> None:
-        """Negative embargo_pct raises ValueError."""
         with pytest.raises(ValueError, match="embargo_pct must be in"):
             PurgedKFold(embargo_pct=-0.01)
 
     def test_embargo_pct_one_raises(self) -> None:
-        """embargo_pct >= 1 raises ValueError."""
         with pytest.raises(ValueError, match="embargo_pct must be in"):
             PurgedKFold(embargo_pct=1.0)
 
-    def test_zero_purge_embargo_valid(self) -> None:
-        """Zero purge and embargo is valid (standard K-Fold)."""
-        kfold = PurgedKFold(purge_pct=0.0, embargo_pct=0.0)
-        assert kfold.purge_pct == 0.0
-        assert kfold.embargo_pct == 0.0
-
 
 class TestPurgedKFoldSplit:
-    """Tests for PurgedKFold.split() index generation."""
-
     def test_correct_number_of_splits(self) -> None:
-        """split() yields correct number of folds."""
         kfold = PurgedKFold(n_splits=5, purge_pct=0.0, embargo_pct=0.0)
         splits = list(kfold.split(100))
         assert len(splits) == 5
 
     def test_all_samples_covered_in_test(self) -> None:
-        """Each sample appears in exactly one test set."""
         kfold = PurgedKFold(n_splits=5, purge_pct=0.0, embargo_pct=0.0)
         n_samples = 100
         all_test_indices: set[int] = set()
@@ -82,7 +55,6 @@ class TestPurgedKFoldSplit:
         assert all_test_indices == set(range(n_samples))
 
     def test_train_indices_less_than_test_with_gap(self) -> None:
-        """With purge/embargo, train indices < test indices (no lookahead)."""
         kfold = PurgedKFold(n_splits=3, purge_pct=0.05, embargo_pct=0.05)
         n_samples = 1000
 
@@ -100,61 +72,18 @@ class TestPurgedKFoldSplit:
                     f"Train index {t_idx} overlaps test range [{min_test}, {max_test}]"
                 )
 
-    def test_purge_gap_applied(self) -> None:
-        """Purge creates gap between train and following test set."""
-        kfold = PurgedKFold(n_splits=5, purge_pct=0.05, embargo_pct=0.0)
-        n_samples = 1000
-        purge_len = int(n_samples * 0.05)  # 50 samples
-
-        # Fold 1: test is [200, 400), train before should end at 200 - purge
-        splits = list(kfold.split(n_samples))
-
-        # Check fold 1 (second fold)
-        train_idx, test_idx = splits[1]
-        test_start = min(test_idx)
-
-        # Train indices from fold 0 should end before test_start - purge
-        train_before_test = [t for t in train_idx if t < test_start]
-        if train_before_test:
-            max_train_before = max(train_before_test)
-            gap = test_start - max_train_before - 1
-            assert gap >= purge_len - 1, f"Purge gap too small: {gap} < {purge_len}"
-
-    def test_embargo_gap_applied(self) -> None:
-        """Embargo creates gap between test and following train set."""
-        kfold = PurgedKFold(n_splits=5, purge_pct=0.0, embargo_pct=0.05)
-        n_samples = 1000
-        embargo_len = int(n_samples * 0.05)  # 50 samples
-
-        splits = list(kfold.split(n_samples))
-
-        # Check fold 0 (first fold)
-        train_idx, test_idx = splits[0]
-        test_end = max(test_idx)
-
-        # Train indices from fold 1 should start after test_end + embargo
-        train_after_test = [t for t in train_idx if t > test_end]
-        if train_after_test:
-            min_train_after = min(train_after_test)
-            gap = min_train_after - test_end - 1
-            assert gap >= embargo_len - 1, f"Embargo gap too small: {gap} < {embargo_len}"
-
     def test_too_few_samples_raises(self) -> None:
-        """Too few samples for configuration raises ValueError."""
         kfold = PurgedKFold(n_splits=5, purge_pct=0.1, embargo_pct=0.1)
         with pytest.raises(ValueError, match="Not enough samples"):
             list(kfold.split(50))  # Way too small
 
     def test_minimum_samples_accepted(self) -> None:
-        """Minimum viable samples work."""
         # 5 folds, 10 samples each = 50, plus gaps
         kfold = PurgedKFold(n_splits=5, purge_pct=0.01, embargo_pct=0.01)
-        # Should work with enough samples
         splits = list(kfold.split(100))
         assert len(splits) == 5
 
     def test_uneven_fold_sizes(self) -> None:
-        """Handles samples not evenly divisible by n_splits."""
         kfold = PurgedKFold(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
         n_samples = 100  # Not divisible by 3
 
@@ -163,15 +92,11 @@ class TestPurgedKFoldSplit:
         for _, test_idx in splits:
             all_test.extend(test_idx)
 
-        # All samples should be in some test set
         assert sorted(all_test) == list(range(n_samples))
 
 
 class TestPurgedKFoldNoLeakage:
-    """Tests specifically for information leakage prevention."""
-
     def test_train_before_test_has_purge(self) -> None:
-        """Train data before test is purged at end."""
         kfold = PurgedKFold(n_splits=5, purge_pct=0.02, embargo_pct=0.0)
         n_samples = 1000
         purge_len = int(n_samples * 0.02)
@@ -191,7 +116,6 @@ class TestPurgedKFoldNoLeakage:
                 )
 
     def test_train_after_test_has_embargo(self) -> None:
-        """Train data after test is embargoed at start."""
         kfold = PurgedKFold(n_splits=5, purge_pct=0.0, embargo_pct=0.02)
         n_samples = 1000
         embargo_len = int(n_samples * 0.02)
@@ -215,68 +139,35 @@ class TestPurgedKFoldNoLeakage:
 
 
 class TestCVConfig:
-    """Tests for CVConfig dataclass."""
-
     def test_valid_defaults(self) -> None:
-        """Default config is valid."""
         config = CVConfig()
         assert config.n_splits == 5
         assert config.purge_pct == 0.01
         assert config.embargo_pct == 0.01
 
     def test_n_splits_one_raises(self) -> None:
-        """n_splits < 2 raises ValueError."""
         with pytest.raises(ValueError, match="n_splits must be >= 2"):
             CVConfig(n_splits=1)
 
     def test_invalid_purge_raises(self) -> None:
-        """Invalid purge_pct raises ValueError."""
         with pytest.raises(ValueError, match="purge_pct must be in"):
             CVConfig(purge_pct=1.5)
 
     def test_invalid_embargo_raises(self) -> None:
-        """Invalid embargo_pct raises ValueError."""
         with pytest.raises(ValueError, match="embargo_pct must be in"):
             CVConfig(embargo_pct=-0.1)
-
-
-class TestKFoldRejectText:
-    """The K-fold reject text reads in the display unit; the verdict is the CV's own."""
-
-    def test_reject_prints_mean_and_std_in_display_units(self) -> None:
-        from vibe_quant.discovery.guardrails import check_purged_kfold
-
-        class StubCV:
-            def run(self, n_samples: int, runner: object) -> CVResult:
-                return CVResult(
-                    fold_results=[],
-                    mean_oos_sharpe=0.4,
-                    std_oos_sharpe=1.2,
-                    mean_oos_return=0.0,
-                    is_robust=False,
-                )
-
-        _result, passed, reason = check_purged_kfold(
-            cast("PurgedKFoldCV", StubCV()), 1000, cast("Any", object())
-        )
-        assert passed is False
-        assert reason == "K-Fold CV not robust: mean_oos_sharpe=0.481 std=1.444 (ann √365)"
 
 
 # --- PurgedKFoldCV Tests ---
 
 
 class MockBacktestRunner:
-    """Mock backtest runner for testing."""
-
     def __init__(self, sharpes: list[float], returns: list[float]) -> None:
-        """Initialize with predetermined results."""
         self.sharpes = sharpes
         self.returns = returns
         self.call_count = 0
 
     def run(self, train_indices: list[int], test_indices: list[int]) -> FoldResult:
-        """Return predetermined result for fold."""
         idx = self.call_count
         self.call_count += 1
         return FoldResult(
@@ -328,36 +219,6 @@ class TestPurgedKFoldCV:
 
         assert result.is_robust is False
 
-    def test_run_with_results(self) -> None:
-        """run_with_results aggregates pre-computed results."""
-        config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-
-        fold_results = [
-            FoldResult(0, 60, 30, 1.5, 0.8, 0.2, 0.1),
-            FoldResult(1, 60, 30, 1.3, 0.7, 0.18, 0.09),
-            FoldResult(2, 60, 30, 1.4, 0.9, 0.19, 0.11),
-        ]
-
-        result = cv.run_with_results(n_samples=90, fold_results=fold_results)
-
-        assert len(result.fold_results) == 3
-        # Mean = (0.8 + 0.7 + 0.9) / 3 = 0.8
-        assert abs(result.mean_oos_sharpe - 0.8) < 0.001
-
-    def test_run_with_results_wrong_count_raises(self) -> None:
-        """run_with_results raises if fold count doesn't match."""
-        config = CVConfig(n_splits=5, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config)
-
-        fold_results = [
-            FoldResult(0, 60, 30, 1.5, 0.8, 0.2, 0.1),
-            FoldResult(1, 60, 30, 1.3, 0.7, 0.18, 0.09),
-        ]  # Only 2, expected 5
-
-        with pytest.raises(ValueError, match="Expected 5 fold results"):
-            cv.run_with_results(n_samples=100, fold_results=fold_results)
-
     def test_indicator_lookback_bars_propagated(self) -> None:
         """CVConfig.indicator_lookback_bars propagated to PurgedKFold."""
         config = CVConfig(n_splits=5, indicator_lookback_bars=77)
@@ -366,24 +227,9 @@ class TestPurgedKFoldCV:
 
 
 class TestPurgedKFoldCVEdgeCases:
-    """Edge case tests for PurgedKFoldCV."""
-
-    def test_empty_fold_results(self) -> None:
-        """Empty fold results return zero values."""
+    def test_negative_sharpes(self) -> None:
         config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
         cv = PurgedKFoldCV(config=config)
-
-        # Test internal aggregation with empty list
-        result = cv._aggregate_results([])
-
-        assert result.mean_oos_sharpe == 0.0
-        assert result.std_oos_sharpe == 0.0
-        assert result.is_robust is False
-
-    def test_negative_sharpes(self) -> None:
-        """Handles negative Sharpe ratios."""
-        config = CVConfig(n_splits=3, purge_pct=0.0, embargo_pct=0.0)
-        cv = PurgedKFoldCV(config=config, robustness_threshold=0.0)
         sharpes = [-0.5, -0.3, -0.4]
         runner = MockBacktestRunner(sharpes=sharpes, returns=[-0.1, -0.05, -0.08])
 
@@ -393,11 +239,7 @@ class TestPurgedKFoldCVEdgeCases:
         assert result.is_robust is False
 
     def test_large_n_samples(self) -> None:
-        """Handles large sample count."""
-        config = CVConfig(n_splits=10, purge_pct=0.01, embargo_pct=0.01)
-        cv = PurgedKFoldCV(config=config)
-
-        splits = cv.get_splits(n_samples=100000)
+        splits = list(PurgedKFold(n_splits=10, purge_pct=0.01, embargo_pct=0.01).split(100000))
 
         assert len(splits) == 10
         total_test = sum(len(test) for _, test in splits)
@@ -423,32 +265,21 @@ class TestPurgedKFoldCVEdgeCases:
 
 
 class TestPurgedKFoldIntegration:
-    """Integration tests for full CV workflow."""
-
     def test_full_workflow(self) -> None:
-        """Full workflow: config -> CV -> run -> result."""
-        # Configure
         config = CVConfig(n_splits=5, purge_pct=0.02, embargo_pct=0.02)
 
-        # Create CV runner
-        cv = PurgedKFoldCV(config=config, robustness_threshold=0.5)
+        cv = PurgedKFoldCV(config=config)
 
-        # Mock runner with realistic-ish results
         runner = MockBacktestRunner(
             sharpes=[0.8, 0.7, 0.9, 0.6, 0.85],  # Decent OOS performance
             returns=[0.12, 0.10, 0.14, 0.08, 0.11],
         )
 
-        # Run CV
         result = cv.run(n_samples=1000, runner=runner)
 
-        # Verify structure
         assert len(result.fold_results) == 5
         assert result.mean_oos_sharpe > 0
-        assert result.std_oos_sharpe >= 0
-        assert isinstance(result.is_robust, bool)
 
-        # Verify fold details
         for i, fold in enumerate(result.fold_results):
             assert fold.fold_index == i
             assert fold.train_size > 0

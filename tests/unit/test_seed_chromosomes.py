@@ -13,6 +13,7 @@ import random
 
 import pytest
 
+from tests.unit.test_discovery_record import _long_chromosome as _chromosome
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.genome import (
     SeedIncompatibleError,
@@ -51,16 +52,6 @@ def _create_run(state: StateManager) -> int:
     )
     state.update_backtest_run_status(run_id, "completed")
     return run_id
-
-
-def _chromosome() -> StrategyChromosome:
-    return StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=3.0,
-        direction=Direction.LONG,
-    )
 
 
 def test_returns_none_when_run_has_no_result_row(state: StateManager) -> None:

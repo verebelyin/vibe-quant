@@ -52,8 +52,8 @@ def _row(symbol: str, leverage: object = 10, margin: object = "ISOLATED") -> dic
     }
 
 
-def _classify(body: object, symbols: list[str] | None = None) -> ConfigVerdict:
-    return classify_symbol_configs(body, symbols or _SYMBOLS, 10, "ISOLATED")
+def _classify(body: object) -> ConfigVerdict:
+    return classify_symbol_configs(body, _SYMBOLS, 10, "ISOLATED")
 
 
 # ----------------------------------------------------------- V1-V6 matching/mismatch

@@ -9,19 +9,18 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator  # noqa: TCH003
 from datetime import UTC, datetime
-from pathlib import Path  # noqa: TCH003
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: The screening value of strategy 239 on main@efc19e47, and its display twin.
 RAW_239 = 0.8004025908124951
@@ -30,19 +29,16 @@ FACTOR = math.sqrt(365 / 252)
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def api(
-    tmp_db: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
+def api(
+    client: tuple[AsyncClient, StateManager, BacktestJobManager],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[AsyncClient, StateManager, BacktestJobManager]:
     # The preflight reads the catalog for the train range; fake it like the sibling test.
     from vibe_quant.api import data_precheck
     from vibe_quant.data.catalog import CatalogManager
 
-    monkeypatch.setattr(data_precheck, "DEFAULT_CATALOG_PATH", tmp_db.parent / "catalog")
+    monkeypatch.setattr(data_precheck, "DEFAULT_CATALOG_PATH", tmp_path / "catalog")
 
     def _range(self: object, symbol: str, interval: str) -> tuple[datetime, datetime] | None:
         if symbol != "BTCUSDT":
@@ -50,22 +46,7 @@ async def api(
         return datetime(2020, 1, 1, tzinfo=UTC), datetime(2026, 11, 10, tzinfo=UTC)
 
     monkeypatch.setattr(CatalogManager, "get_bar_date_range", _range)
-
-    app = create_app()
-    state = StateManager(db_path=tmp_db)
-    _ = state.conn
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-    app.state.state_manager = state
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state, job_mgr
-    await ws_mgr.stop()
-    job_mgr.close()
-    state.close()
+    return client
 
 
 def _run_with_result(
@@ -142,16 +123,18 @@ async def test_sweep_rows_carry_the_twins(
         end_date="2024-12-31",
         parameters={},
     )
-    for sharpe, sortino in ((RAW_239, 2.0), (0.0, None)):
-        state.save_sweep_result(
-            run_id,
+    state.save_sweep_results_batch(
+        run_id,
+        [
             {
                 "parameters": {"x": 1},
                 "sharpe_ratio": sharpe,
                 "sortino_ratio": sortino,
                 "is_pareto_optimal": False,
-            },
-        )
+            }
+            for sharpe, sortino in ((RAW_239, 2.0), (0.0, None))
+        ],
+    )
 
     r = await ac.get(f"/api/results/runs/{run_id}/sweeps")
 

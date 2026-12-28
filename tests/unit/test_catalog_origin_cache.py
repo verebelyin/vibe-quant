@@ -29,7 +29,7 @@ from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 from tests.unit.test_catalog_origin import _arrays, _flat_to_moving, _slice
-from tests.unit.test_catalog_origin_runners import DAY, DAY0, _bars
+from tests.unit.test_catalog_origin_runners import DAY0, _bars
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl import pta_replay
 from vibe_quant.dsl.indicators import indicator_registry
@@ -44,7 +44,6 @@ REPO = Path(__file__).resolve().parents[2]
 REAL_CATALOG = REPO / "data" / "catalog"
 BTC_1M = "BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL"
 HYPE_1M = "HYPEUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL"
-FIELDS = ("ts_init", "open", "high", "low", "close", "volume")
 
 
 def _bits(array: np.ndarray) -> bytes:
@@ -100,23 +99,12 @@ def test_fixed_raw_decode_rounds_like_nt() -> None:
     assert nt_runner._fixed_raw_to_f64(_fixed_column([5, -1])) is None  # negative: NT path
 
 
-@pytest.fixture(scope="module")
-def fixture_catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """BTC 1m (3 days, price precision 1) and HYPE 1m (2 days, another precision) via NT."""
-    root = tmp_path_factory.mktemp("decode") / "catalog"
-    cat = ParquetDataCatalog(str(root))
-    cat.write_data([create_instrument("BTCUSDT"), create_instrument("HYPEUSDT")])
-    cat.write_data(_bars("BTCUSDT", DAY0, 3 * 1440, 42_000.0, 20.0, 7))
-    cat.write_data(_bars("HYPEUSDT", DAY0 + DAY, 2 * 1440, 20.0, 0.01, 11))
-    return root
-
-
-@pytest.mark.parametrize(("bar_type", "rows"), [(BTC_1M, 3 * 1440), (HYPE_1M, 2 * 1440)])
-def test_fast_decode_equals_the_nt_query(fixture_catalog: Path, bar_type: str, rows: int) -> None:
-    got = nt_runner._decode_bar_file(str(fixture_catalog), bar_type)
+@pytest.mark.parametrize(("bar_type", "rows"), [(BTC_1M, 7 * 1440), (HYPE_1M, 4 * 1440)])
+def test_fast_decode_equals_the_nt_query(btc_hype_catalog: Path, bar_type: str, rows: int) -> None:
+    got = nt_runner._decode_bar_file(str(btc_hype_catalog), bar_type)
     assert got is not None and len(got["ts_init"]) == rows
     assert_arrays_bit_equal(
-        got, nt_runner._load_bar_arrays(str(fixture_catalog), bar_type, None, None)
+        got, nt_runner._load_bar_arrays(str(btc_hype_catalog), bar_type, None, None)
     )
 
 
@@ -218,7 +206,7 @@ def test_fast_decode_falls_back_to_nt_on_several_files(
 
 
 def test_fast_decode_error_falls_back_to_nt(
-    fixture_catalog: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    btc_hype_catalog: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A decode error takes the NT query; the log names the error type, never its text."""
 
@@ -228,11 +216,11 @@ def test_fast_decode_error_falls_back_to_nt(
     monkeypatch.setattr(nt_runner, "_decode_bar_file", broken)
     monkeypatch.setattr(nt_runner, "_FAST_DECODE_FALLBACKS", set())
     with caplog.at_level(logging.INFO, logger=nt_runner.logger.name):
-        got = nt_runner._load_origin_arrays(str(fixture_catalog), HYPE_1M)
+        got = nt_runner._load_origin_arrays(str(btc_hype_catalog), HYPE_1M)
     assert_arrays_bit_equal(
-        got, nt_runner._load_bar_arrays(str(fixture_catalog), HYPE_1M, None, None)
+        got, nt_runner._load_bar_arrays(str(btc_hype_catalog), HYPE_1M, None, None)
     )
-    assert len(got["ts_init"]) == 2 * 1440
+    assert len(got["ts_init"]) == 4 * 1440
     assert "fast decode off: RuntimeError" in caplog.text
     assert "MARKER" not in caplog.text
 

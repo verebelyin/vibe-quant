@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.test_discovery_run_spec import spec_from_argv
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "agents" / "burst.py"
 _spec = importlib.util.spec_from_file_location("burst", _SCRIPT)
 assert _spec is not None and _spec.loader is not None
@@ -18,14 +20,14 @@ sys.modules["burst"] = burst
 _spec.loader.exec_module(burst)
 
 
-def _eval(trades: int, ret: float, sharpe: float, error: str | None = None) -> dict[str, Any]:
+def _eval(trades: int, ret: float, sharpe: float) -> dict[str, Any]:
     return {
         "trades": trades,
         "ret": ret,
         "sharpe": sharpe,
         "pf": 1.0,
         "dd": 0.1,
-        "error": error,
+        "error": None,
         "genome": "g",
     }
 
@@ -36,7 +38,7 @@ def test_cell_refuses_the_real_state_db(monkeypatch: pytest.MonkeyPatch, tmp_pat
         burst.run_cell(burst.sample_cells(1, 1)[0], tmp_path / "r.json")
 
 
-def _winner_row(cell: dict[str, Any], chromosome: dict[str, Any] | None = None) -> dict[str, Any]:
+def _winner_row(cell: dict[str, Any]) -> dict[str, Any]:
     best: dict[str, Any] = {
         "sharpe": 2.0,
         "ret": 0.05,
@@ -45,8 +47,6 @@ def _winner_row(cell: dict[str, Any], chromosome: dict[str, Any] | None = None) 
         "dd": 0.04,
         "genome": "g",
     }
-    if chromosome is not None:
-        best["chromosome"] = chromosome
     return {"key": burst.cell_key(cell), "cell": cell, "n": 4, "n_win": 1, "best": best}
 
 
@@ -54,9 +54,9 @@ def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def _pt(ret: float, trades: int = 80, bh: bool = True, **extra: Any) -> dict[str, Any]:
+def _pt(ret: float, bh: bool = True) -> dict[str, Any]:
     """One transfer point as transfer_one writes it: metrics + the buy-and-hold verdict."""
-    return {"ret": ret, "trades": trades, "bh": {"passed": bh}, **extra}
+    return {"ret": ret, "trades": 80, "bh": {"passed": bh}}
 
 
 def test_a_genome_that_loses_to_buy_and_hold_anywhere_never_transfers(
@@ -198,18 +198,17 @@ def test_binomial_tail_is_exact_at_hand_computed_values() -> None:
 def test_atr_cells_reach_the_discovery_spec_and_the_transfer() -> None:
     """--atr-risk: the cell's argv parses into a discovery spec sizing by ATR under the L x
     balance ceiling, and the transfer re-evaluates with the same sizing."""
-    from vibe_quant.discovery.run_spec import DiscoveryRunSpec
     from vibe_quant.sizing_settings import SizingSettings
 
     base = {**burst.sample_cells(1, 1)[0], "pop": 6, "gens": 1, "leverage": 3}
     atr = {**base, "sizing": "atr", "atr_risk": 0.005}
     argv = burst._discovery_argv(atr, 7, Path("/tmp/x/state.db"))
     assert argv[:3] == ["discovery", "--run-id", "7"]
-    spec_argv = argv[3:]  # from_argv takes the argv without --run-id
+    spec_argv = argv[3:]  # spec_from_argv takes the argv without --run-id
     expected = SizingSettings(
         max_position_pct=3.0, risk_per_trade=0.005, max_margin_pct=1.0, sizing_mode="atr"
     )
-    assert DiscoveryRunSpec.from_argv(spec_argv).sizing_settings() == expected
+    assert spec_from_argv(spec_argv).sizing_settings() == expected
     assert burst.cell_key(atr) == burst.cell_key(base) + "|atr0.005"
     assert burst._transfer_backtest(atr, atr["symbol"], atr["start"], atr["end"]).sizing == expected
 

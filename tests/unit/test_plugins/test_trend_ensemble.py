@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.benchmarks.bench_trend_ensemble import _df
 from vibe_quant.dsl import invoke_compute_fn
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
 from vibe_quant.dsl.plugins.trend_ensemble import (
@@ -22,19 +23,6 @@ from vibe_quant.dsl.plugins.trend_ensemble import (
 )
 
 _LOOKBACKS = (5, 10, 20, 30, 60, 90, 150, 250)
-
-
-def _df(close: np.ndarray) -> pd.DataFrame:
-    close_series = pd.Series(np.asarray(close, dtype=np.float64))
-    return pd.DataFrame(
-        {
-            "open": close_series,
-            "high": close_series + 1.0,
-            "low": close_series - 1.0,
-            "close": close_series,
-            "volume": pd.Series(np.full(len(close_series), 100.0)),
-        }
-    )
 
 
 def test_sideways_inside_channel_keeps_carried_state() -> None:

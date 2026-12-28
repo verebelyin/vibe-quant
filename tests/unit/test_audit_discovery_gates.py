@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
+from vibe_quant.discovery.config_check import assert_windows_outside_holdout
 from vibe_quant.discovery.fitness import (
     PF_MAX,
     FitnessResult,
@@ -26,7 +27,7 @@ from vibe_quant.discovery.fitness import (
     compute_fitness_score,
     compute_sl_tp_penalty,
 )
-from vibe_quant.discovery.gate_chain import TrialBudget
+from vibe_quant.discovery.gate_chain import TrialBudget, holdout_min_trades
 from vibe_quant.discovery.genome import chromosome_to_dsl
 from vibe_quant.discovery.operators import (
     ConditionType,
@@ -42,7 +43,6 @@ from vibe_quant.discovery.operators import (
 from vibe_quant.discovery.pipeline import (
     DiscoveryConfig,
     DiscoveryPipeline,
-    assert_windows_outside_holdout,
 )
 
 if TYPE_CHECKING:
@@ -68,6 +68,13 @@ def _chrom(**kw: Any) -> StrategyChromosome:
         "direction": Direction.LONG,
     }
     base.update(kw)
+    if base["direction"] == Direction.BOTH:
+        base.setdefault(
+            "short_entry_genes", [_gene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)]
+        )
+        base.setdefault(
+            "short_exit_genes", [_gene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)]
+        )
     return StrategyChromosome(**base)
 
 
@@ -114,13 +121,7 @@ def _cfg(**kw: Any) -> DiscoveryConfig:
 
 
 def _bt(sharpe: float = 2.0, ret: float = 0.3, trades: int = 120) -> dict[str, Any]:
-    return {
-        "sharpe_ratio": sharpe,
-        "max_drawdown": 0.1,
-        "profit_factor": 1.8,
-        "total_trades": trades,
-        "total_return": ret,
-    }
+    return _w(sharpe, ret, trades, pf=1.8)
 
 
 def _top(n: int) -> list[tuple[StrategyChromosome, FitnessResult]]:
@@ -250,7 +251,7 @@ def test_holdout_is_the_final_gate() -> None:
 def test_holdout_min_trades_is_half_the_train_rate() -> None:
     pipe = DiscoveryPipeline(_holdout_cfg(), backtest_fn=lambda c: _bt())
     # train 292 days, holdout 74 days: 50 * 74 / (2 * 292) = 6.33 -> 6
-    assert pipe.holdout_min_trades() == 6
+    assert holdout_min_trades(pipe.config) == 6
     few = DiscoveryPipeline(
         _holdout_cfg(),
         backtest_fn=lambda c: _bt(),
@@ -498,20 +499,18 @@ def test_immigrant_fraction_zero_injects_nothing() -> None:
 
     random.seed(0)
     pop = initialize_population(10)
-    after = inject_random_immigrants(pop, [0.5] * 10, fraction=0.0)
+    after = inject_random_immigrants(pop, _random_chromosome, fraction=0.0)
     assert all(a is b for a, b in zip(pop, after, strict=True))
 
 
-def test_immigrants_never_replace_protected_elite_and_reject_stale_scores() -> None:
+def test_immigrants_never_replace_protected_elite() -> None:
     from vibe_quant.discovery.diversity import inject_random_immigrants
 
     random.seed(3)
     pop = initialize_population(20)
     for _ in range(50):
-        after = inject_random_immigrants(pop, None, fraction=0.5, protected=[0])
+        after = inject_random_immigrants(pop, _random_chromosome, fraction=0.5, protected=[0])
         assert after[0] is pop[0]
-    with pytest.raises(ValueError, match="not parallel"):
-        inject_random_immigrants(pop, [0.1] * 19, fraction=0.1)
 
 
 def test_pipeline_immigrant_injection_keeps_elite() -> None:
@@ -525,6 +524,13 @@ def test_pipeline_immigrant_injection_keeps_elite() -> None:
     replaced = [i for i in range(20) if new_pop[i] is not pop[i]]
     assert len(replaced) == 10
     assert all(new_known[i] is None for i in replaced)
+
+    # A NaN threshold (the CLI accepts one) turns the injection off.
+    off = DiscoveryPipeline(
+        _cfg(population_size=20, entropy_threshold=float("nan"), immigrant_fraction=0.5),
+        backtest_fn=lambda c: _bt(),
+    )
+    assert off._maybe_inject_immigrants(pop, known)[0] is pop
 
 
 def test_crowding_uses_real_offspring_fitness(monkeypatch: pytest.MonkeyPatch) -> None:

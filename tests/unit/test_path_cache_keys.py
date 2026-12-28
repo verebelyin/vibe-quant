@@ -20,6 +20,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from tests.unit.test_bar_windows import _encode_price
 from vibe_quant import bar_loader
 from vibe_quant.bar_loader import load_catalog_bars
 from vibe_quant.dsl import aux_data
@@ -30,17 +31,8 @@ if TYPE_CHECKING:
 DAY_BAR_TYPE = "BTCUSDT-PERP.BINANCE-1-DAY-LAST-EXTERNAL"
 DAY_NS = 86_400 * 1_000_000_000
 DAY0 = 1_704_067_200 * 1_000_000_000  # 2024-01-01T00:00:00Z
-_PRICE_SCALE = 10**16
 # One fixed mtime for every fixture file: two roots then differ only in content.
 _FIXED_MTIME_NS = 1_700_000_000_000_000_000
-
-
-def _encode_price(price: float) -> bytes:
-    """NT fixed-point price: 128-bit little-endian int, low 8 bytes first."""
-    raw = int(round(price * _PRICE_SCALE))
-    return (raw & (2**64 - 1)).to_bytes(8, "little") + ((raw >> 64) & (2**64 - 1)).to_bytes(
-        8, "little"
-    )
 
 
 def _write_day_bars(catalog: Path, closes: list[float]) -> Path:
@@ -133,7 +125,7 @@ def test_aux_ref_cache_serves_each_root_its_own_bars(
 
     monkeypatch.chdir(tmp_path / "root-a")
     aux_data.configure(None, "catalog")
-    _, close_a = aux_data.ref_close_series("BTCUSDT", "1d")
+    _, _, close_a = aux_data._ref_bars("BTCUSDT", "1d")
     assert close_a.tolist() == [100.0, 110.0]
     trend_a = aux_data.ref_trend_asof("BTCUSDT", np.array([DAY0 + 2 * DAY_NS], dtype=np.int64), 2)
     assert trend_a[0] == pytest.approx(110.0 / ((100.0 + 2 * 110.0) / 3) - 1.0)
@@ -141,7 +133,7 @@ def test_aux_ref_cache_serves_each_root_its_own_bars(
     # No configure() on the second root: only the working directory changed, so
     # the cache must not hand root A's bars to root B.
     monkeypatch.chdir(tmp_path / "root-b")
-    _, close_b = aux_data.ref_close_series("BTCUSDT", "1d")
+    _, _, close_b = aux_data._ref_bars("BTCUSDT", "1d")
     assert close_b.tolist() == [200.0, 180.0]
     trend_b = aux_data.ref_trend_asof("BTCUSDT", np.array([DAY0 + 2 * DAY_NS], dtype=np.int64), 2)
     assert trend_b[0] == pytest.approx(180.0 / ((200.0 + 2 * 180.0) / 3) - 1.0)
@@ -156,7 +148,7 @@ def test_aux_ref_cache_serves_each_root_its_own_default_catalog(
 
     monkeypatch.chdir(tmp_path / "root-a")
     aux_data.configure(None, None)
-    assert aux_data.ref_close_series("BTCUSDT", "1d")[1].tolist() == [100.0]
+    assert aux_data._ref_bars("BTCUSDT", "1d")[2].tolist() == [100.0]
 
     monkeypatch.chdir(tmp_path / "root-b")
-    assert aux_data.ref_close_series("BTCUSDT", "1d")[1].tolist() == [200.0]
+    assert aux_data._ref_bars("BTCUSDT", "1d")[2].tolist() == [200.0]

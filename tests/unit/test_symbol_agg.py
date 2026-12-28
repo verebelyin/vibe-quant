@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.test_discovery_dsr_pooled import _chrom
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
@@ -282,23 +283,6 @@ def test_soft_score_formula() -> None:
     assert soft_worst_score([]) == 0.0
 
 
-def _chrom(**kw: Any) -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    base: dict[str, Any] = {
-        "entry_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        "exit_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        "stop_loss_pct": 2.0, "take_profit_pct": 4.0, "direction": Direction.LONG,
-    }  # fmt: skip
-    base.update(kw)
-    return StrategyChromosome(**base)
-
-
 def _cfg(**kw: Any) -> Any:
     from vibe_quant.discovery.pipeline import DiscoveryConfig
 
@@ -409,10 +393,10 @@ def state(tmp_path: Path):
 
 
 def test_worst_consistency_uses_trades_sum(state: StateManager) -> None:
-    from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+    from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
     _worst_discovery_run(state, full_range_trades_sum=130)
-    ref = find_screening_reference(state, 999, "genome_abc123")
+    ref = lookup_screening_reference(state, 999, "genome_abc123")[0]
     assert ref is not None and ref.trades == 130
     report = assess_consistency(ref, 1.0, 130)
     assert not report.is_flagged
@@ -420,10 +404,10 @@ def test_worst_consistency_uses_trades_sum(state: StateManager) -> None:
 
 
 def test_worst_consistency_legacy_without_sum_skips_trades(state: StateManager) -> None:
-    from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+    from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
     _worst_discovery_run(state)
-    ref = find_screening_reference(state, 999, "genome_abc123")
+    ref = lookup_screening_reference(state, 999, "genome_abc123")[0]
     assert ref is not None
     report = assess_consistency(ref, 1.0, 130)
     assert not any("trade" in f for f in report.flags)
@@ -433,12 +417,12 @@ def test_worst_consistency_legacy_without_sum_skips_trades(state: StateManager) 
 def test_portfolio_consistency_unchanged(state: StateManager) -> None:
     import json
 
-    from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+    from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
     rid = _worst_discovery_run(state)
     state.update_result_notes(rid, json.dumps({"top_strategies": [{
         "dsl": {"name": "genome_abc123"}, "full_range_sharpe": 1.0, "full_range_trades": 60}]}))  # fmt: skip
-    ref = find_screening_reference(state, 999, "genome_abc123")
+    ref = lookup_screening_reference(state, 999, "genome_abc123")[0]
     assert ref is not None and ref.trades == 60
     report = assess_consistency(ref, 1.0, 130)
     assert any("trade-count-divergence" in f for f in report.flags)
@@ -482,13 +466,11 @@ def test_portfolio_replay_drift_unchanged(state: StateManager) -> None:
     assert out["flagged"] is True and "note" not in out
 
 
-async def test_replay_metrics_note_worst_mode(client: Any, tmp_path: Path) -> None:
+async def test_replay_metrics_note_worst_mode(client: Any) -> None:
     import json
 
     ac, job_mgr = client
-    st = job_mgr._db_path if hasattr(job_mgr, "_db_path") else None  # noqa: SLF001
-    assert st is not None
-    s = StateManager(st)
+    s = StateManager(job_mgr.db_path)
     rid = _worst_discovery_run(s)
     s.update_result_notes(rid, json.dumps({"symbol_agg": "worst", "top_strategies": [{
         "dsl": {"name": "g", "strategy_type": "momentum", "entry": {"conditions": [
@@ -538,11 +520,12 @@ def _genes(*thresholds: float) -> list[Any]:
     return [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, t, None) for t in thresholds]
 
 
-def test_topk_ranks_gate_passers_first(monkeypatch: pytest.MonkeyPatch) -> None:
+def _run_topk(
+    monkeypatch: pytest.MonkeyPatch, failer_results: list[dict[str, Any]]
+) -> tuple[Any, Any, Any]:
+    """Run the top-K gate pool with five failers (their backtest dicts) and one passer."""
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
 
-    # 5 high-soft-score gate-FAILERS (two stellar symbols carry the one loser)
-    # + 1 lower-soft-score gate-PASSER (every symbol merely OK).
     ok_sym = _m(0.1, 0.01, 120, dd=0.4, pf=0.8)
     passer_bt: dict[str, Any] = {
         **ok_sym,
@@ -550,9 +533,7 @@ def test_topk_ranks_gate_passers_first(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     failers = [_chrom(stop_loss_pct=sl) for sl in (1.0, 1.4, 1.8, 2.2, 2.6)]
     passer = _chrom(stop_loss_pct=3.0)
-    # Distinct headline total_return per failer so the behavioural fingerprint
-    # dedupe keeps all five (they are NOT behaviourally identical).
-    table = {c.uid: _failer_bt(-0.1 - i * 1e-6) for i, c in enumerate(failers)}
+    table = {c.uid: bt for c, bt in zip(failers, failer_results, strict=True)}
     table[passer.uid] = passer_bt
     pipe = DiscoveryPipeline(
         _cfg(max_generations=1, min_diversity_distance=0.0, gate_pool="top_k"),
@@ -564,7 +545,15 @@ def test_topk_ranks_gate_passers_first(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(DiscoveryPipeline, "_apply_indicator_pool_filter", lambda self: None)
     monkeypatch.setattr(DiscoveryPipeline, "_preflight_aux_data", lambda self: None)
-    result = pipe.run()
+    return pipe, pipe.run(), passer
+
+
+def test_topk_ranks_gate_passers_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 5 high-soft-score gate-FAILERS (two stellar symbols carry the one loser)
+    # + 1 lower-soft-score gate-PASSER (every symbol merely OK).
+    # Distinct headline total_return per failer so the behavioural fingerprint
+    # dedupe keeps all five (they are NOT behaviourally identical).
+    pipe, result, passer = _run_topk(monkeypatch, [_failer_bt(-0.1 - i * 1e-6) for i in range(5)])
     top_k_ids = [c.uid for c, _ in pipe._all_scored[:5]]
     assert passer.uid in top_k_ids  # top-K keeps a slot for the gate-passer
     assert [c.uid for c, _ in result.top_strategies] == [passer.uid]
@@ -583,29 +572,8 @@ def test_topk_dedupes_identical_gate_failers(monkeypatch: pytest.MonkeyPatch) ->
 
     regression: vibe-quant-pqon2
     """
-    from vibe_quant.discovery.pipeline import DiscoveryPipeline
-
     loser_bt = _failer_bt()  # ONE shared dict -> identical fingerprints
-    ok_sym = _m(0.1, 0.01, 120, dd=0.4, pf=0.8)
-    passer_bt: dict[str, Any] = {
-        **ok_sym,
-        "symbol_results": {"A": dict(ok_sym), "B": dict(ok_sym), "C": dict(ok_sym)},
-    }
-    failers = [_chrom(stop_loss_pct=sl) for sl in (1.0, 1.4, 1.8, 2.2, 2.6)]
-    passer = _chrom(stop_loss_pct=3.0)
-    table = {c.uid: loser_bt for c in failers}
-    table[passer.uid] = passer_bt
-    pipe = DiscoveryPipeline(
-        _cfg(max_generations=1, min_diversity_distance=0.0, gate_pool="top_k"),
-        backtest_fn=lambda c: table[c.uid],
-    )
-    monkeypatch.setattr(
-        "vibe_quant.discovery.pipeline.initialize_population",
-        lambda n, **kw: [*failers, passer],
-    )
-    monkeypatch.setattr(DiscoveryPipeline, "_apply_indicator_pool_filter", lambda self: None)
-    monkeypatch.setattr(DiscoveryPipeline, "_preflight_aux_data", lambda self: None)
-    result = pipe.run()
+    _pipe, result, passer = _run_topk(monkeypatch, [loser_bt] * 5)
     assert [c.uid for c, _ in result.top_strategies] == [passer.uid]
     rejected = [r for r in result.guardrail_rejections if r["stage"] == "worst_symbol_train"]
     assert len(rejected) == 1  # the other 4 identical failers are deduped away
@@ -1215,9 +1183,8 @@ def test_pooled_buy_hold_sorted_equal_weight() -> None:
         chain = GateChain(_cfg(symbol_agg="pooled", min_trades=10),
                           GateEvidence(fn, True, buy_hold_closes_fn=load))  # fmt: skip
         chrom = _chrom()
-        kept = chain.apply_buy_hold([(chrom, fr)])
+        chain.apply_buy_hold([(chrom, fr)])
         records.append(json.dumps(chain.buy_hold_records[chrom.uid]))
-        assert len(kept) in (0, 1)
     assert seen == [["A", "B"], ["A", "B"]]
     assert records[0] == records[1]
     assert '"per_symbol"' not in records[0] or '"per_symbol": false' in records[0]
@@ -1342,13 +1309,13 @@ def test_pooled_consistency_note_no_flag(
     """C14 validation side: a pooled discovery reference is labelled, never compared."""
     import json
 
-    from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+    from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
     rid = _worst_discovery_run(state, full_range_trades_sum=60)
     state.update_result_notes(rid, json.dumps({"symbol_agg": "pooled", "top_strategies": [{
         "dsl": {"name": "genome_abc123"}, "full_range_sharpe": 2.0, "full_range_trades": 60,
         "full_range_trades_sum": 60}]}))  # fmt: skip
-    ref = find_screening_reference(state, 999, "genome_abc123")
+    ref = lookup_screening_reference(state, 999, "genome_abc123")[0]
     assert ref is not None
     report = assess_consistency(ref, val_sharpe, val_trades)
     assert report.flags == []
@@ -1361,7 +1328,7 @@ def test_pooled_screening_run_reference_note_no_flag(state: StateManager) -> Non
     from vibe_quant.validation.consistency import (
         _NON_STRATEGY_PARAM_KEYS,
         assess_consistency,
-        find_screening_reference,
+        lookup_screening_reference,
     )
 
     assert "symbol_agg" in _NON_STRATEGY_PARAM_KEYS
@@ -1377,10 +1344,10 @@ def test_pooled_screening_run_reference_note_no_flag(state: StateManager) -> Non
             " is_pareto_optimal) VALUES (?, '{}', 3.0, 80, 1)", (rid,),
         )  # fmt: skip
         state.conn.commit()
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state, sid, "genome_p", {"symbol_agg": "pooled"} if params else {},
             ("2024-01-01", "2025-01-01"), ["BTCUSDT", "ETHUSDT"],
-        )  # fmt: skip
+        )[0]  # fmt: skip
         assert ref is not None and ref.source == f"screening_run:{rid}"  # exact row matched
         report = assess_consistency(ref, -1.0, 10)
         if params:

@@ -25,6 +25,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.conftest import free_port as _free_port
+from tests.unit.conftest import git as _git
+from tests.unit.conftest import git_env as _git_env
+from tests.unit.test_stale_reads import _commands
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -37,38 +40,6 @@ assert _spec is not None and _spec.loader is not None
 swarm_check = importlib.util.module_from_spec(_spec)
 sys.modules["swarm_check"] = swarm_check
 _spec.loader.exec_module(swarm_check)
-
-# Hermetic, non-interactive git: no user/system config (so gpgsign/hooks/aliases cannot
-# change behaviour) and an identity supplied via the environment, so a repo needs no
-# `git config` calls at all. Every git call in this file is one subprocess, the most
-# expensive thing these tests do, so the template below exists to spawn as few as possible.
-_GIT_ENV_OVERRIDES = {
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_AUTHOR_NAME": "gate",
-    "GIT_AUTHOR_EMAIL": "gate@test",
-    "GIT_COMMITTER_NAME": "gate",
-    "GIT_COMMITTER_EMAIL": "gate@test",
-}
-
-
-def _git_env() -> dict[str, str]:
-    drop = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-    env = {k: v for k, v in os.environ.items() if k not in drop}
-    env.update(_GIT_ENV_OVERRIDES)
-    return env
-
-
-def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-        env=_git_env(),
-    )
-    return out.stdout
-
 
 _TEMPLATE: Path | None = None
 
@@ -183,7 +154,6 @@ class FakeRunner:
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
-        self.timeouts: list[int] = []
         self.envs: list[Mapping[str, str] | None] = []
         self.responses: dict[
             str, tuple[int, str] | Callable[[Sequence[str], Path], tuple[int, str]]
@@ -198,7 +168,6 @@ class FakeRunner:
     ) -> tuple[int, str]:
         c = [str(x) for x in cmd]
         self.calls.append(c)
-        self.timeouts.append(timeout)
         self.envs.append(env)
         if c[0] == "git":
             proc = subprocess.run(c, cwd=str(cwd), capture_output=True, text=True, env=_git_env())
@@ -256,24 +225,18 @@ class DeclaredGit(FakeRunner):
         self,
         repo: Path,
         *,
-        branch: str = "feature",
-        origin: bool = False,
         committed: Sequence[str] | None = None,
         dirty: Sequence[str] | None = None,
         untracked: Sequence[str] | None = None,
-        head: str = "a" * 40,
         tree: str = "b" * 40,
         base_sha: str = "c" * 40,
         merge_base: str = "c" * 40,
-        reflog: str = "1",
         blobs: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.repo = repo
-        self.branch = branch
-        self.origin = origin
-        self.head, self.tree = head, tree
-        self.base_sha, self.merge_base, self.reflog = base_sha, merge_base, reflog
+        self.tree = tree
+        self.base_sha, self.merge_base = base_sha, merge_base
         self.committed: list[str] | None = None
         self.porcelain: list[str] | None = None
         if not (committed is None and dirty is None and untracked is None):
@@ -295,7 +258,7 @@ class DeclaredGit(FakeRunner):
         self._from_disk()
         assert self.committed is not None and self.porcelain is not None
         if args[0] == "symbolic-ref":
-            return 0, self.branch + "\n"
+            return 0, "feature\n"
         if args[0] == "merge-base":
             return 0, self.merge_base + "\n"
         if args[0] == "diff":
@@ -303,7 +266,7 @@ class DeclaredGit(FakeRunner):
         if args[0] == "status":
             return 0, "".join(e + "\0" for e in self.porcelain)
         if args[0] == "rev-list":
-            return 0, self.reflog + "\n"
+            return 0, "1\n"
         if args[0] == "show" and len(args) > 1 and ":" in args[1]:
             path = args[1].split(":", 1)[1]
             if path in self.blobs:
@@ -318,11 +281,11 @@ class DeclaredGit(FakeRunner):
                     continue
                 if ref.startswith("origin/"):
                     # no remote unless the test declares one: resolve_base keeps the local base
-                    return (0, self.base_sha + "\n") if self.origin else (1, "")
+                    return 1, ""
                 if ref.endswith("^{tree}"):
                     return 0, self.tree + "\n"
                 if ref == "HEAD" or ref.endswith("^{commit}") or ref == "HEAD^{commit}":
-                    return 0, (self.head if ref == "HEAD" else self.base_sha) + "\n"
+                    return 0, ("a" * 40 if ref == "HEAD" else self.base_sha) + "\n"
             return 1, ""
         return None
 
@@ -336,7 +299,6 @@ class DeclaredGit(FakeRunner):
         c = [str(x) for x in cmd]
         if c[0] == "git" and len(c) > 3 and c[1] == "-C":
             self.calls.append(c)
-            self.timeouts.append(timeout)
             self.envs.append(env)
             declared = self._git(c[3:])
             if declared is not None:
@@ -383,26 +345,41 @@ def _cfg(tmp_path: Path, repo: Path, **kwargs: object) -> object:
     return swarm_check.Config(**defaults)  # type: ignore[arg-type]
 
 
-def _main_exactness(tmp_path: Path, repo: Path | None = None, text: str = "# main\n") -> Path:
+def _checks(
+    tmp_path: Path,
+    repo: Path,
+    responses: dict[str, object] | None = None,
+    **kwargs: object,
+) -> tuple[dict[str, swarm_check.Check], list[swarm_check.Check], FakeRunner]:
+    runner = DeclaredGit(repo)
+    if responses:
+        runner.responses = responses  # type: ignore[assignment]
+    cfg = _cfg(tmp_path, repo, base="HEAD", frontend="never", **kwargs)
+    checks = swarm_check.run_checks(cfg, runner)
+    return {c.name: c for c in checks}, checks, runner
+
+
+def _ok_responses() -> dict[str, Any]:
+    return {
+        "ruff": (0, "All checks passed!"),
+        "mypy": (0, "Success"),
+        "pytest": (0, "1 passed in 0.01s"),
+    }
+
+
+def _main_exactness(
+    tmp_path: Path,
+    repo: Path | None = None,
+    text: str = "# main\n",
+    name: str = "exactness_239.py",
+) -> Path:
     """Main checkout's exactness script (cfg.main_root == tmp_path); optionally mirrored."""
-    script = tmp_path / "scripts" / "agents" / "exactness_239.py"
+    script = tmp_path / "scripts" / "agents" / name
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(text)
     if repo is not None:
         (repo / "scripts" / "agents").mkdir(parents=True, exist_ok=True)
-        (repo / "scripts" / "agents" / "exactness_239.py").write_text(text)
-    return script
-
-
-def _main_carry(tmp_path: Path, repo: Path | None = None, text: str = "# main carry\n") -> Path:
-    """Main checkout's exactness_carry.py (cfg.main_root == tmp_path); optionally mirrored
-    into the worktree, as the carry engine's own commit does."""
-    script = tmp_path / "scripts" / "agents" / "exactness_carry.py"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(text)
-    if repo is not None:
-        (repo / "scripts" / "agents").mkdir(parents=True, exist_ok=True)
-        (repo / "scripts" / "agents" / "exactness_carry.py").write_text(text)
+        (repo / "scripts" / "agents" / name).write_text(text)
     return script
 
 
@@ -499,7 +476,7 @@ class TestImportGraph:
             ("tests/unit/test_plainer.py", "import json\n"),
         ):
             (tmp_path / rel).write_text(source)
-        return swarm_check.build_import_graph(tmp_path)
+        return swarm_check.import_graph_pair(tmp_path)[0]
 
     @pytest.mark.parametrize(
         ("bad", "why"), [("broken", "cannot parse"), ("unreadable", "cannot read")]
@@ -829,14 +806,6 @@ class TestImporterTestSelection:
     """run_checks: the reverse import closure drives real pytest calls."""
 
     @staticmethod
-    def _pytest_cmds(runner: FakeRunner) -> list[list[str]]:
-        return [
-            c[c.index("pytest") + 1 :]
-            for c in runner.calls
-            if any("pytest" in Path(a).name for a in c)
-        ]
-
-    @staticmethod
     def _fails_on(needle: str) -> Callable[[Sequence[str], Path], tuple[int, str]]:
         def run(cmd: Sequence[str], cwd: Path) -> tuple[int, str]:
             if any(needle in Path(a).name for a in cmd):
@@ -883,7 +852,6 @@ class TestImporterTestSelection:
         assert swarm_check.gate_summary(checks)[1] == 1
 
 
-_PAR = ["-n", "auto", "--dist", "worksteal", "-m", "not timing"]  # the per-round xdist tail
 _POL = ["-m", "not timing"]  # the serial fail-fast policy call's tail
 
 #: The always-run policy set, written out literally: _policy_repo builds exactly these files
@@ -1040,16 +1008,12 @@ class TestExactnessCarry:
         responses: dict[str, object] | None = None,
         **kwargs: object,
     ) -> tuple[swarm_check.Check, FakeRunner]:
-        runner = DeclaredGit(repo)
-        if responses:
-            runner.responses = responses  # type: ignore[assignment]
-        cfg = _cfg(tmp_path, repo, base="HEAD", frontend="never", **kwargs)
-        checks = swarm_check.run_checks(cfg, runner)
-        return {c.name: c for c in checks}["exactness-carry"], runner
+        by, _, runner = _checks(tmp_path, repo, responses, **kwargs)
+        return by["exactness-carry"], runner
 
     def test_modified_worktree_copy_fails_and_is_never_run(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
-        _main_carry(tmp_path)
+        _main_exactness(tmp_path, name="exactness_carry.py", text="# main carry\n")
         (repo / "scripts" / "agents").mkdir(parents=True, exist_ok=True)
         (repo / "scripts" / "agents" / "exactness_carry.py").write_text("EXPECTED = 9\n")
         carry, runner = self._check(tmp_path, repo)
@@ -1059,7 +1023,7 @@ class TestExactnessCarry:
 
     def test_rc_zero_without_identical_fails(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
-        _main_carry(tmp_path, repo)
+        _main_exactness(tmp_path, repo, name="exactness_carry.py", text="# main carry\n")
         carry, _ = self._check(
             tmp_path,
             repo,
@@ -1080,20 +1044,6 @@ class TestGoldenProofs:
     that is the drift 98cc4b86 shipped unnoticed.
     """
 
-    def _checks(
-        self,
-        tmp_path: Path,
-        repo: Path,
-        responses: dict[str, object] | None = None,
-        **kwargs: object,
-    ) -> tuple[dict[str, swarm_check.Check], list[swarm_check.Check], FakeRunner]:
-        runner = DeclaredGit(repo)
-        if responses:
-            runner.responses = responses  # type: ignore[assignment]
-        cfg = _cfg(tmp_path, repo, base="HEAD", frontend="never", **kwargs)
-        checks = swarm_check.run_checks(cfg, runner)
-        return {c.name: c for c in checks}, checks, runner
-
     @pytest.mark.parametrize(
         ("changed", "status"),
         [("vibe_quant/validation/runner.py", "FAIL"), ("vibe_quant/validation/batch.py", "SKIP")],
@@ -1107,13 +1057,13 @@ class TestGoldenProofs:
         (repo / changed).parent.mkdir(parents=True, exist_ok=True)
         (repo / changed).write_text("X = 1\n")
         drift = {"exactness_tiers.py": (1, "C3-isolated-125: DRIFT\n")}
-        by, _, _ = self._checks(tmp_path, repo, drift)
+        by, _, _ = _checks(tmp_path, repo, drift)
         assert by["exactness-tiers"].status == status
 
     def test_tiers_drift_fails_with_the_capture_hint(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         tiers_path, _gate_path = _install_goldens(tmp_path, repo)
-        by, checks, _runner = self._checks(
+        by, checks, _runner = _checks(
             tmp_path,
             repo,
             {
@@ -1136,7 +1086,7 @@ class TestGoldenProofs:
     def test_gate_golden_without_an_identical_line_fails(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         _install_goldens(tmp_path, repo)
-        by, _checks, _runner = self._checks(
+        by, _all_checks, _runner = _checks(
             tmp_path,
             repo,
             {"exactness_tiers.py": (0, _TIERS_OK), "gate_golden.py": (0, "no evidence line")},
@@ -1150,7 +1100,7 @@ class TestGoldenProofs:
         repo = _init_repo(tmp_path)
         tiers_path, _gate_path = _install_goldens(tmp_path, repo)
         tiers_path.unlink()
-        by, _checks, runner = self._checks(
+        by, _all_checks, runner = _checks(
             tmp_path,
             repo,
             {"exactness_tiers.py": (0, _TIERS_OK), "gate_golden.py": (0, _GATE_OK)},
@@ -1165,7 +1115,7 @@ class TestGoldenProofs:
         repo = _init_repo(tmp_path)
         _install_goldens(tmp_path, repo, worktree_scripts=False)
         (repo / "notes.md").write_text("x\n")  # a diff without the scripts
-        by, _checks, runner = self._checks(
+        by, _all_checks, runner = _checks(
             tmp_path,
             repo,
             {"exactness_tiers.py": (0, _TIERS_OK), "gate_golden.py": (0, _GATE_OK)},
@@ -1182,11 +1132,8 @@ class TestFailClosed:
         (repo / "vibe_quant" / "foo.py").write_text("def foo() -> int:\n    return 5\n")
         _git(repo, "commit", "-qam", "change")
         # git rejects the ref itself, so this one keeps the real binary
-        checks = (
-            swarm_check.run_checks(cfg, FakeRunner())
-            if (cfg := _cfg(tmp_path, repo, base="mian", exactness="auto", frontend="auto"))
-            else []
-        )
+        cfg = _cfg(tmp_path, repo, base="mian", exactness="auto", frontend="auto")
+        checks = swarm_check.run_checks(cfg, FakeRunner())
         by = {c.name: c for c in checks}
         assert by["scope"].status == "FAIL" and "bad base ref: mian" in by["scope"].detail
         assert swarm_check.gate_summary(checks)[0].startswith("GATE FAIL")
@@ -1212,7 +1159,6 @@ class TestFailClosed:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _init_repo(tmp_path)
-        monkeypatch.delenv("SWARM_CHECK_ALLOW_STUBS", raising=False)
         monkeypatch.setenv("SWARM_CHECK_RUFF", "/bin/true")
         runner = DeclaredGit(repo)
         cfg = _cfg(tmp_path, repo, exactness="never", frontend="never")
@@ -1476,13 +1422,10 @@ class TestPassCache:
     inputs in TestCacheKey.
     """
 
-    def _stub(self, repo: Path) -> DeclaredGit:
-        return self._declared(repo)
-
     def _declared(self, repo: Path, **declared: Any) -> DeclaredGit:
         """A stubbed DeclaredGit: the mid-run guard tests move its state while the gate runs."""
         runner = _pass_runner(repo, **declared)
-        runner.responses = self._responses()
+        runner.responses = _ok_responses()
         return runner
 
     def _pass_repo(self, tmp_path: Path) -> tuple[Path, FakeRunner]:
@@ -1490,26 +1433,18 @@ class TestPassCache:
         scope below, so a run reuses it unless the test breaks that."""
         repo = _init_pass_repo(tmp_path)
         assert len(self._stamps(repo)) == len(_PASS_SCOPES)  # else the test passes for free
-        return repo, self._stub(repo)
+        return repo, self._declared(repo)
 
     def _unstamped_repo(self, tmp_path: Path) -> tuple[Path, FakeRunner]:
         """The same clean tree with NO stamp yet, so a run must really write one."""
         repo = _init_repo(tmp_path)
         (repo / "vibe_quant" / "foo.py").write_text(_COMMITTED_FOO)
-        return repo, self._stub(repo)
-
-    @staticmethod
-    def _responses() -> dict[str, Any]:
-        return {
-            "ruff": (0, "All checks passed!"),
-            "mypy": (0, "Success"),
-            "pytest": (0, "1 passed in 0.01s"),
-        }
+        return repo, self._declared(repo)
 
     def _runner(self, repo: Path | None = None, **declared: Any) -> FakeRunner:
         """A real-git runner; `repo` + kwargs build a declared one (see DeclaredGit)."""
         runner: FakeRunner = FakeRunner() if repo is None else _pass_runner(repo, **declared)
-        runner.responses = self._responses()
+        runner.responses = _ok_responses()
         return runner
 
     def _main(self, repo: Path, runner: FakeRunner, *extra: str) -> int:
@@ -1974,16 +1909,9 @@ def _inbox_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _stub_declared(
-    repo: Path, git_for: dict[str, Any] | None = None, **responses: Any
-) -> DeclaredGit:
-    runner = DeclaredGit(repo, **(git_for or {}))
-    runner.responses = {
-        "ruff": (0, "All checks passed!"),
-        "mypy": (0, "Success"),
-        "pytest": (0, "1 passed in 0.01s"),
-        **responses,
-    }
+def _stub_declared(repo: Path) -> DeclaredGit:
+    runner = DeclaredGit(repo)
+    runner.responses = _ok_responses()
     return runner
 
 
@@ -2023,6 +1951,15 @@ class TestPinnedText:
         assert "tests/unit/test_pin.py" in pin.detail
         assert f'pins removed text "{_PIN}"' in pin.detail
 
+    def test_a_comment_or_docstring_with_the_removed_text_pins_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        repo, blobs = _pinned_repo(tmp_path)
+        (repo / "tests" / "unit" / "test_pin.py").write_text(
+            f'def test_pin() -> None:\n    """{_PIN}"""\n    assert True  # {_PIN}\n'
+        )
+        assert self._pin(tmp_path, repo, blobs).status == "PASS"
+
     @pytest.mark.parametrize(("full", "status"), [(False, "FAIL"), (True, "PASS")])
     def test_an_integration_pin_counts_as_run_only_with_full(
         self, tmp_path: Path, full: bool, status: str
@@ -2036,36 +1973,6 @@ class TestPinnedText:
         assert checks["pinned-text"].status == status, checks["pinned-text"].detail
         ran = any("tests/integration" in c for c in runner.calls)
         assert ran == full  # "counts as run" must mean pytest really got the directory
-
-
-_STALE_THREAD = (
-    "thread:delegated-task:command%3Amcp%3Aaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee%3Adelegate-task%3A"
-)
-
-
-_STALE_DB_SEQ = 0
-
-
-def _stale_db(tmp_path: Path, agent: str, *commands: str) -> Path:
-    """A tiny T3 state DB holding one command_execution row per command, for `agent`."""
-    import sqlite3
-
-    global _STALE_DB_SEQ
-    _STALE_DB_SEQ += 1
-    path = tmp_path / f"t3-{agent}-{_STALE_DB_SEQ}.sqlite"
-    con = sqlite3.connect(path)
-    con.execute(
-        "create table orchestration_v2_projection_turn_items "
-        "(thread_id text, type text, ordinal integer, payload_json text)"
-    )
-    for ordinal, command in enumerate(commands):
-        con.execute(
-            "insert into orchestration_v2_projection_turn_items values (?, ?, ?, ?)",
-            (_STALE_THREAD + agent, "command_execution", ordinal, json.dumps({"input": command})),
-        )
-    con.commit()
-    con.close()
-    return path
 
 
 @pytest.mark.usefixtures("_inbox_pass")
@@ -2100,7 +2007,7 @@ class TestStaleReads:
     ) -> None:
         repo = self._repo(tmp_path)
         stale = "cd main && set -o pipefail; sed -n 1,80p vibe_quant/foo.py"
-        db = _stale_db(tmp_path, "cc-x-1", stale, f"cd {repo} && sed -n 1p scripts/agents/bus.py")
+        db = _commands(tmp_path, [stale, f"cd {repo} && sed -n 1p scripts/agents/bus.py"], "cc-x-1")
         monkeypatch.setenv("SWARM_T3_DB", str(db))
         assert swarm_check.main(self._argv(tmp_path, repo, "cc-x-1"), run=_stub_declared(repo)) == 1
         out = capsys.readouterr().out
@@ -2114,11 +2021,11 @@ class TestStaleReads:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         repo = _init_pass_repo(tmp_path)
-        db = _stale_db(tmp_path, "cc-x-1", "cat vibe_quant/foo.py")
+        db = _commands(tmp_path, ["cat vibe_quant/foo.py"], "cc-x-1")
         monkeypatch.setenv("SWARM_T3_DB", str(db))
         # the stamped template is its own main: say the branch changed the file it reads
         monkeypatch.setattr(
-            swarm_check._stale_reads_module(),
+            swarm_check._sibling_module("stale_reads.py", "swarm_gate_stale_reads"),
             "unchanged_paths",
             lambda wt, main, **_: lambda p, **__: False,
         )
@@ -2185,7 +2092,7 @@ def _say(board_server: BoardServer, root: str, profile: str, text: str) -> str:
     return str(_vb_msg(board_server, "reply", root, profile=profile, text=text)["id"])
 
 
-def _commit_at(repo: Path, epoch: int) -> str:
+def _commit_at(repo: Path, epoch: int) -> None:
     """An empty commit dated ``epoch`` (no sleeping to order it against board messages)."""
     env = {
         **_git_env(),
@@ -2195,7 +2102,6 @@ def _commit_at(repo: Path, epoch: int) -> str:
     subprocess.run(
         ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "wip"], check=True, env=env
     )
-    return _git(repo, "rev-parse", "--short", "HEAD").strip()
 
 
 def _linted_handoff(root: Path) -> str:
@@ -2303,14 +2209,7 @@ class TestDoneNeedsHandoffInTheGate:
     """A done message by the gate's own agent without a handoff that lints FAILs bus-inbox,
     in both stores (read through bus._all, so store-independent)."""
 
-    @staticmethod
-    def _check(tmp_path: Path, job: Path, agent: str = "sa") -> Any:
-        repo = tmp_path / "wt"
-        if not repo.exists():
-            repo = _init_repo(tmp_path)
-        return swarm_check.bus_inbox_check(
-            _cfg(tmp_path, repo, bus=str(job / "bus"), bus_agent=agent)
-        )
+    _check = staticmethod(TestBusInboxBoard._check)
 
     def test_jsonl_done_without_then_with_a_linted_handoff(self, tmp_path: Path) -> None:
         job = tmp_path / "20261120-jd"

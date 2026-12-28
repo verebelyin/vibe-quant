@@ -42,7 +42,6 @@ from tests.unit.test_paper_margin_refusal_real_node import _FastNodeConfig
 from tests.unit.test_paper_warmup_node import _make, _source
 from vibe_quant.data.catalog import get_bar_type
 from vibe_quant.data.downloader import RestDownloadError
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper import warmup
 from vibe_quant.paper.guard import GuardState
 from vibe_quant.paper.node import NodeState
@@ -179,7 +178,6 @@ async def _run_node(
 
 
 async def _stop(node: Any, run_loop: asyncio.Task[None]) -> None:
-    trading_node = node._trading_node
     node._shutdown_event.set()
     try:
         await asyncio.wait_for(run_loop, timeout=10.0)
@@ -188,7 +186,6 @@ async def _stop(node: Any, run_loop: asyncio.Task[None]) -> None:
             run_loop.cancel()
             await asyncio.gather(run_loop, return_exceptions=True)
         await asyncio.wait_for(node._shutdown(), timeout=5.0)
-        retain_log_guard(trading_node)
 
 
 async def test_adopted_position_gets_its_atr_stop_at_on_start_from_the_warm_atr(

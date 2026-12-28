@@ -135,7 +135,6 @@ def test_checkpoint_row_holds_the_updated_streak(
         assert latest.node_status["consecutive_losses"] == 1
     finally:
         node._db_worker.begin_stop(persistence.close).result(5)
-        persistence.close()
 
 
 class _ExplodingPersistence:

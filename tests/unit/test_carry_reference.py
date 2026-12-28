@@ -29,14 +29,13 @@ after the decision -> unreleased).
 
 from __future__ import annotations
 
-import sqlite3
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
-from tests.unit.test_carry_bars import hourly, ms, trend_spec, use_snapshot, write_archive
+from tests.unit.test_carry_bars import hourly, ms, ns, trend_spec, use_snapshot, write_archive
+from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.data.mark_bars import MarkSeries
 from vibe_quant.metrics import BarSeries
@@ -69,6 +68,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
+
 MIN = 60_000_000_000
 HOUR = 60 * MIN
 DAY = 86_400 * 10**9
@@ -77,11 +78,6 @@ INIT = 59_999_000_000  # 1m catalog bar ts_init = open + 59.999 s
 _JITTER_MS = 3  # archived funding_time carries a few ms of jitter after the boundary
 _JITTER_NS = _JITTER_MS * 1_000_000
 _SYMBOLS = ("BTCUSDT", "ETHUSDT")
-
-
-def _ns(date: str) -> int:
-    """``YYYY-MM-DD`` 00:00 UTC -> epoch ns."""
-    return int(datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()) * 10**9
 
 
 def _boundaries(start_ns: int, end_ns: int) -> list[int]:
@@ -124,34 +120,28 @@ def _archive(
     hole: tuple[str, int] | None,
 ) -> None:
     """Write ``rates[symbol][boundary]`` (0.0 default) as archived funding rows."""
-    conn = sqlite3.connect(str(path))
-    conn.execute(
-        """CREATE TABLE raw_funding_rates (
-            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, funding_time INTEGER NOT NULL,
-            funding_rate REAL NOT NULL, mark_price REAL, source TEXT,
-            UNIQUE(symbol, funding_time))"""
-    )
-    for symbol, by_boundary in rates.items():
-        for boundary in boundaries:
-            if hole is not None and symbol == hole[0] and boundary == hole[1]:
-                continue
-            conn.execute(
-                "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-                (symbol, boundary // 1_000_000 + _JITTER_MS, by_boundary.get(boundary, 0.0)),
-            )
-    conn.commit()
-    conn.close()
+    archive = RawDataArchive(path)
+    try:
+        for symbol, by_boundary in rates.items():
+            rows = [
+                (boundary // 1_000_000 + _JITTER_MS, by_boundary.get(boundary, 0.0))
+                for boundary in boundaries
+                if not (hole is not None and symbol == hole[0] and boundary == hole[1])
+            ]
+            archive.insert_funding_rates(symbol, rows, "test")
+    finally:
+        archive.close()
 
 
 def _add_archive_row(path: Path, symbol: str, boundary_ns: int, rate: float) -> None:
     """Append one archived funding row outside ``_inputs``' own boundary window."""
-    conn = sqlite3.connect(str(path))
-    conn.execute(
-        "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-        (symbol, boundary_ns // 1_000_000 + _JITTER_MS, rate),
-    )
-    conn.commit()
-    conn.close()
+    archive = RawDataArchive(path)
+    try:
+        archive.insert_funding_rates(
+            symbol, [(boundary_ns // 1_000_000 + _JITTER_MS, rate)], "test"
+        )
+    finally:
+        archive.close()
     clear_rate_cache()
 
 
@@ -200,15 +190,10 @@ def _inputs(
     )
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    clear_rate_cache()
-
-
 def test_two_week_fixture_hand_numbers(tmp_path: Path) -> None:
     """Two weeks of the shared rules, hand-computed."""
-    start = _ns("2024-06-03")
-    end = _ns("2024-06-17")
+    start = ns("2024-06-03")
+    end = ns("2024-06-17")
     d1 = start + 5 * MIN
     d2 = start + WEEK + 5 * MIN
     settlement = start + 8 * HOUR  # Monday 08:00, inside (D1, D2) and the D2 signal window
@@ -265,7 +250,7 @@ def test_two_week_fixture_hand_numbers(tmp_path: Path) -> None:
 
 def test_flip_and_flat_week(tmp_path: Path) -> None:
     """Week 2 flips the book at one tick; week 3's hole flattens it."""
-    start = _ns("2024-06-03")
+    start = ns("2024-06-03")
     end = start + 3 * WEEK
     d1 = start + 5 * MIN
     d2 = start + WEEK + 5 * MIN
@@ -326,7 +311,7 @@ def test_flip_and_flat_week(tmp_path: Path) -> None:
 
 def test_no_price_is_excluded_with_none_signal(tmp_path: Path) -> None:
     """A rankable symbol without a sizing tick gets ``no_price`` and signal None."""
-    start = _ns("2024-06-03")
+    start = ns("2024-06-03")
     end = start + WEEK
     d1 = start + 5 * MIN
     inputs = _inputs(
@@ -353,7 +338,7 @@ def test_no_price_is_excluded_with_none_signal(tmp_path: Path) -> None:
 
 def test_stale_release_fails(tmp_path: Path) -> None:
     """The first own tick past the 60-minute window fails closed."""
-    start = _ns("2024-06-03")
+    start = ns("2024-06-03")
     end = start + WEEK
     d1 = start + 5 * MIN
     inputs = _inputs(
@@ -383,7 +368,7 @@ def test_funding_after_last_decision(tmp_path: Path) -> None:
     the final ``funding.advance(fills, spec.end_ns)``. A settlement at exactly
     ``end_ns`` is ignored (it gets a nonzero rate, so it would show if included).
     """
-    start = _ns("2024-06-03")
+    start = ns("2024-06-03")
     end = start + WEEK
     d1 = start + 5 * MIN
     settlement = start + 8 * HOUR  # Monday 08:00: after the last (only) decision
@@ -419,7 +404,7 @@ def test_fill_order_is_ts_then_symbol(tmp_path: Path) -> None:
     BTC releases at ``D1 + 119.999 s`` while ETH releases at ``D1 + 59.999 s``:
     release order is (BTC, ETH) but the run's fills must be (ETH, BTC).
     """
-    start = _ns("2024-06-03")
+    start = ns("2024-06-03")
     end = start + WEEK
     d1 = start + 5 * MIN
     inputs = _inputs(
@@ -482,7 +467,7 @@ def _trend_bars(base: float, bar_ns: int, decision_ns: int, variant: str) -> Bar
 def test_decision_ignores_post_decision_bars(tier: str, bar_ns: int) -> None:
     """R14 (+ the R16 sizing mutant): the Decision at D is equal -- weights, targets,
     orders, prices -- with every bar opening >= D present, deleted or x10."""
-    decision_ns = _ns("2024-03-11") + HOUR
+    decision_ns = ns("2024-03-11") + HOUR
     spec = CarrySpec.from_dates(
         _SYMBOLS,
         "2024-03-11",
@@ -573,13 +558,13 @@ def test_end_exclusive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     use_snapshot(tmp_path, monkeypatch, archive)
     inputs = load_carry_inputs(trend_spec(), tmp_path / "no-catalog", archive)
     last = inputs.decisions[-1]
-    assert last == _ns("2024-03-19") + HOUR
+    assert last == ns("2024-03-19") + HOUR
     fill = inputs.ticks["BTCUSDT"][-1]
-    assert fill.ts == _ns("2024-03-19") + 2 * HOUR - _MS
+    assert fill.ts == ns("2024-03-19") + 2 * HOUR - _MS
     assert fill.ts < inputs.spec.end_ns
     fills = [CarryFill("BTCUSDT", fill.ts, 1000, 1.0, fill.price, 0.0, False)]
     paid = [p.ts for p in _accrue(inputs, fills)]
-    assert paid == [_ns("2024-03-19") + 8 * HOUR + 2 * _MS, _ns("2024-03-19") + 16 * HOUR + 2 * _MS]
+    assert paid == [ns("2024-03-19") + 8 * HOUR + 2 * _MS, ns("2024-03-19") + 16 * HOUR + 2 * _MS]
 
 
 def test_end_truncation_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -589,7 +574,7 @@ def test_end_truncation_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     use_snapshot(tmp_path, monkeypatch, archive)
     short = load_carry_inputs(trend_spec(end="2024-03-10"), tmp_path / "no-catalog", archive)
     long = load_carry_inputs(trend_spec(end="2024-03-20"), tmp_path / "no-catalog", archive)
-    cutoff = _ns("2024-03-10")
+    cutoff = ns("2024-03-10")
     assert short.decisions == long.decisions[: len(short.decisions)]
     assert all(d <= cutoff for d in short.decisions)
     assert short.trend_closes is not None and long.trend_closes is not None

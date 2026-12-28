@@ -14,11 +14,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.unit.test_aux_context import _pipeline
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Sequence
     from pathlib import Path
 
 MIN = 60 * 1_000_000_000
@@ -57,22 +58,16 @@ def _make_kline_archive(
     return path
 
 
-@pytest.fixture
-def clean() -> Iterator[None]:
-    yield
-    aux_data.configure(None, None)
-
-
-def _value(archive: Path, t: int, period: int, symbol: str = "ZECUSDT") -> float:
+def _value(archive: Path, t: int, period: int) -> float:
     aux_data.configure(archive, None)
-    out = aux_data.taker_imbalance_asof(symbol, np.array([t], dtype=np.int64), period)
+    out = aux_data.taker_imbalance_asof("ZECUSDT", np.array([t], dtype=np.int64), period)
     return float(out[0])
 
 
 # -- 1. as-of window -----------------------------------------------------------------
 
 
-def test_taker_excludes_kline_closing_after_bar(tmp_path: Path, clean: None) -> None:
+def test_taker_excludes_kline_closing_after_bar(tmp_path: Path) -> None:
     """A kline OPENING at ``t`` closes after ``t`` and must not enter the window."""
     volumes = [round(1.001 * (i + 1), 3) for i in range(11)]  # 3-decimal volumes
     takers = [round(v * 0.5, 3) for v in volumes]
@@ -92,7 +87,7 @@ def test_taker_excludes_kline_closing_after_bar(tmp_path: Path, clean: None) -> 
     assert got_later > 30  # the 999 kline is visible here
 
 
-def test_window_gap_or_zero_volume_is_nan(tmp_path: Path, clean: None) -> None:
+def test_window_gap_or_zero_volume_is_nan(tmp_path: Path) -> None:
     volumes = [1.0] * 10
     takers = [1.0] * 10
     # kline 5 (closing at DAY0+6m) is missing: the period-5 window ending at
@@ -111,7 +106,7 @@ def test_window_gap_or_zero_volume_is_nan(tmp_path: Path, clean: None) -> None:
     assert np.isnan(_value(zeros, DAY0 + 3 * MIN, period=3))
 
 
-def test_value_independent_of_query_set(tmp_path: Path, clean: None) -> None:
+def test_value_independent_of_query_set(tmp_path: Path) -> None:
     """One close and 10k closes give bit-equal values for the same ``t``."""
     n = 10_000
     rng = np.random.default_rng(7)
@@ -132,7 +127,7 @@ def test_value_independent_of_query_set(tmp_path: Path, clean: None) -> None:
     )
 
 
-def test_non_integral_volume_raises(tmp_path: Path, clean: None) -> None:
+def test_non_integral_volume_raises(tmp_path: Path) -> None:
     # 1.00005 needs 10^5 to be integral: no p <= 4 exists.
     archive = _make_kline_archive(tmp_path / "frac.db", [1.00005] * 5, [0.5] * 5)
     with pytest.raises(AuxDataUnavailableError, match="not integral"):
@@ -189,7 +184,7 @@ def _covering_klines(path: Path, symbol: str, start_ns: int, end_ns: int) -> Pat
     return path
 
 
-def test_scale_uses_both_columns_and_ignores_unneeded_prefix(tmp_path: Path, clean: None) -> None:
+def test_scale_uses_both_columns_and_ignores_unneeded_prefix(tmp_path: Path) -> None:
     """Total volume 1.0 with taker 0.5 needs p=1; an unused earlier row must not change it."""
     tail = [(i * 60_000, 1.0, 0.5) for i in range(1, 6)]
     full = _sqlite_klines(tmp_path / "full.db", [(0, 1.001, 0.5), *tail])
@@ -202,7 +197,7 @@ def test_scale_uses_both_columns_and_ignores_unneeded_prefix(tmp_path: Path, cle
     assert aux_data.taker_imbalance_asof("ZECUSDT", window_close, 5)[0] == expected
 
 
-def test_unrepresentable_eight_decimal_volume_fails_closed(tmp_path: Path, clean: None) -> None:
+def test_unrepresentable_eight_decimal_volume_fails_closed(tmp_path: Path) -> None:
     for volume, taker in ((1.00000001, 1.0), (1.0, 0.99999999)):
         path = _sqlite_klines(tmp_path / f"bad_{taker}.db", [(0, volume, taker)])
         aux_data.configure(path, None)
@@ -210,9 +205,7 @@ def test_unrepresentable_eight_decimal_volume_fails_closed(tmp_path: Path, clean
             aux_data.taker_imbalance_asof("ZECUSDT", np.array([MIN], dtype=np.int64), 1)
 
 
-def test_scaling_accepts_float_representation_error_of_real_decimals(
-    tmp_path: Path, clean: None
-) -> None:
+def test_scaling_accepts_float_representation_error_of_real_decimals(tmp_path: Path) -> None:
     """3-decimal volumes (0.1+0.2-style floats) stay exact; the ratio is the integer ratio."""
     rows = [(i * 60_000, 0.1 * (i + 1) + 0.2, 0.1 * (i + 1)) for i in range(5)]
     rows = [(t, round(v, 3), round(k, 3)) for t, v, k in rows]
@@ -229,7 +222,7 @@ def test_scaling_accepts_float_representation_error_of_real_decimals(
     [(1e20, 5e19), (1.0, float("inf")), (float("inf"), 1.0)],
 )
 def test_out_of_range_or_nonfinite_quantity_fails_closed(
-    tmp_path: Path, clean: None, volume: float, taker: float
+    tmp_path: Path, volume: float, taker: float
 ) -> None:
     import warnings
 
@@ -241,7 +234,7 @@ def test_out_of_range_or_nonfinite_quantity_fails_closed(
             aux_data.taker_imbalance_asof("ZECUSDT", np.array([MIN], dtype=np.int64), 1)
 
 
-def test_archive_change_reloads_without_clearing_caches(tmp_path: Path, clean: None) -> None:
+def test_archive_change_reloads_without_clearing_caches(tmp_path: Path) -> None:
     """Appended rows, then a replaced archive, are seen after the next launch check
     (preflight revalidates the cache; per-bar lookups reuse it)."""
     path = _sqlite_klines(tmp_path / "grow.db", [(i * 60_000, 2.0, 1.0) for i in range(5)])
@@ -266,7 +259,7 @@ def test_archive_change_reloads_without_clearing_caches(tmp_path: Path, clean: N
     assert aux_data.taker_imbalance_asof("ZECUSDT", ask, 1)[0] == -0.25
 
 
-def test_wal_only_change_reloads(tmp_path: Path, clean: None) -> None:
+def test_wal_only_change_reloads(tmp_path: Path) -> None:
     """A commit that lives only in the ``-wal`` file leaves the main file untouched."""
     import sqlite3
 
@@ -290,7 +283,7 @@ def test_wal_only_change_reloads(tmp_path: Path, clean: None) -> None:
         writer.close()
 
 
-def test_missing_or_directory_archive_raises(tmp_path: Path, clean: None) -> None:
+def test_missing_or_directory_archive_raises(tmp_path: Path) -> None:
     aux_data.configure(tmp_path / "nope.db", None)
     with pytest.raises(AuxDataUnavailableError, match="kline archive"):
         aux_data.taker_imbalance_asof("ZECUSDT", np.array([DAY0], dtype=np.int64), 3)
@@ -299,7 +292,7 @@ def test_missing_or_directory_archive_raises(tmp_path: Path, clean: None) -> Non
         aux_data.taker_imbalance_asof("ZECUSDT", np.array([DAY0], dtype=np.int64), 3)
 
 
-def test_archive_without_symbol_rows_raises(tmp_path: Path, clean: None) -> None:
+def test_archive_without_symbol_rows_raises(tmp_path: Path) -> None:
     archive = _make_kline_archive(tmp_path / "eth.db", [1.0] * 5, [0.5] * 5, symbol="ETHUSDT")
     with pytest.raises(AuxDataUnavailableError, match="No 1m klines archived for ZECUSDT"):
         _value(archive, DAY0 + 5 * MIN, period=3)
@@ -308,7 +301,7 @@ def test_archive_without_symbol_rows_raises(tmp_path: Path, clean: None) -> None
 # -- 2. preflight / discovery pool / paper ---------------------------------------------
 
 
-def test_preflight_taker_needs_klines_not_funding(tmp_path: Path, clean: None) -> None:
+def test_preflight_taker_needs_klines_not_funding(tmp_path: Path) -> None:
     """TAKER_IMBALANCE checks 1m klines; it must not enter the funding branch."""
     full = _make_kline_archive(tmp_path / "cover.db", [1.0] * 2882, start_ns=DAY0 - DAY - MIN)
     aux_data.configure(full, None)
@@ -329,46 +322,7 @@ def test_preflight_taker_needs_klines_not_funding(tmp_path: Path, clean: None) -
     aux_data.preflight(["RSI"], ["ZECUSDT"], "1999-01-01", "2099-01-01")
 
 
-@pytest.fixture
-def restore_ga_pool() -> Iterator[None]:
-    from vibe_quant.discovery import operators as ops
-
-    caches = [
-        ops.INDICATOR_POOL,
-        ops._INDICATOR_NAMES,
-        ops.THRESHOLD_RANGES,
-        ops._INT_PARAMS,
-        ops._PARAM_DEFAULTS,
-    ]
-    saved = [(c, c.copy()) for c in caches]
-    for c in caches:
-        c.clear()
-    yield
-    for c, snapshot in saved:
-        c.clear()
-        if isinstance(c, dict):
-            c.update(snapshot)  # type: ignore[arg-type]
-        else:
-            c.extend(snapshot)  # type: ignore[arg-type]
-
-
-def _pipeline(indicator_pool: list[str] | None):  # type: ignore[no-untyped-def]
-    from tests.unit.test_discovery_pipeline import _make_config, _mock_backtest
-    from vibe_quant.discovery.pipeline import DiscoveryPipeline
-
-    return DiscoveryPipeline(_make_config(indicator_pool=indicator_pool), _mock_backtest)
-
-
-def test_default_pool_excludes_taker(restore_ga_pool: None) -> None:
-    import vibe_quant.dsl.plugins.taker  # noqa: F401
-    from vibe_quant.discovery.operators import INDICATOR_POOL
-
-    _pipeline(None)._apply_indicator_pool_filter()
-    assert "TAKER_IMBALANCE" not in INDICATOR_POOL
-    assert "RSI" in INDICATOR_POOL
-
-
-def test_explicit_pool_includes_taker(restore_ga_pool: None) -> None:
+def test_explicit_pool_includes_taker(pristine_ga_pool: None) -> None:
     import vibe_quant.dsl.plugins.taker  # noqa: F401
     from vibe_quant.discovery.operators import INDICATOR_POOL, THRESHOLD_RANGES
 
@@ -378,10 +332,8 @@ def test_explicit_pool_includes_taker(restore_ga_pool: None) -> None:
     assert INDICATOR_POOL["TAKER_IMBALANCE"] == {"period": (5.0, 240.0)}
 
 
-def test_compute_fn_defaults_period_to_60(tmp_path: Path, clean: None) -> None:
+def test_compute_fn_defaults_period_to_60(tmp_path: Path) -> None:
     """The plugin's no-param default must be the documented 60 minutes."""
-    import pandas as pd
-
     import vibe_quant.dsl.plugins.taker  # noqa: F401
     from vibe_quant.dsl.indicators import indicator_registry, invoke_compute_fn
 
@@ -402,11 +354,11 @@ def test_compute_fn_defaults_period_to_60(tmp_path: Path, clean: None) -> None:
 # -- 3. NT end to end ------------------------------------------------------------------
 
 
-def _taker_dsl(period: int = 60) -> dict[str, object]:
+def _taker_dsl() -> dict[str, object]:
     return {
         "name": "taker_smoke",
         "timeframe": "1h",
-        "indicators": {"x": {"type": "TAKER_IMBALANCE", "period": period}},
+        "indicators": {"x": {"type": "TAKER_IMBALANCE", "period": 60}},
         "entry_conditions": {"long": ["x > -0.5"]},
         "exit_conditions": {"long": ["x > 0.45"]},
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
@@ -414,7 +366,7 @@ def _taker_dsl(period: int = 60) -> dict[str, object]:
     }
 
 
-def test_taker_strategy_runs_in_screening(tmp_path: Path, clean: None) -> None:
+def test_taker_strategy_runs_in_screening(tmp_path: Path) -> None:
     from pathlib import Path
 
     from vibe_quant.dsl.parser import validate_strategy_dict

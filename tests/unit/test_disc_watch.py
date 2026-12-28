@@ -31,18 +31,14 @@ RUN = "938"
 LOG_NAME = f"discovery_{RUN}_20261017_193121.log"
 
 
-def _make_db(path: Path, statuses: dict[str, str]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _db(tmp_path: Path, statuses: dict[str, str]) -> Path:
+    path = tmp_path / "state.db"
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE backtest_runs (id TEXT PRIMARY KEY, status TEXT, run_mode TEXT)")
     conn.executemany("INSERT INTO backtest_runs VALUES (?, ?, 'discovery')", list(statuses.items()))
     conn.commit()
     conn.close()
     return path
-
-
-def _db(tmp_path: Path, statuses: dict[str, str]) -> Path:
-    return _make_db(tmp_path / "state.db", statuses)
 
 
 def _set_status(db: Path, run_id: str, status: str) -> None:
@@ -52,34 +48,25 @@ def _set_status(db: Path, run_id: str, status: str) -> None:
     conn.close()
 
 
-def _gen(
-    gen: int,
-    total: int,
-    best: float,
-    *,
-    gen_time: float = 138.9,
-    eta: float = 278.0,
-    zero: int = 7,
-    zero_total: int = 8,
-) -> str:
+def _gen(gen: int, total: int, best: float) -> str:
     return (
         f"2026-10-17 19:31:21,095 [INFO] vibe_quant.discovery.pipeline: === GEN {gen}/{total} === "
-        f"best={best:.4f} mean=0.0253 median=0.0000 std=0.0669 | zero_score={zero}/{zero_total} | "
-        f"gen_time={gen_time:.1f}s total=139s ETA={eta:.0f}s (initial)"
+        f"best={best:.4f} mean=0.0253 median=0.0000 std=0.0669 | zero_score=7/8 | "
+        "gen_time=138.9s total=139s ETA=278s (initial)"
     )
 
 
-def _complete(gens: int = 2, evaluated: int = 14, total: int = 253) -> str:
+def _complete() -> str:
     return (
         "2026-10-17 19:33:15,086 [INFO] vibe_quant.discovery.pipeline: "
-        f"=== DISCOVERY COMPLETE: {total}s total (126.4s/gen avg) | {gens} gens | "
-        f"{evaluated} evaluated | converged=True ==="
+        "=== DISCOVERY COMPLETE: 253s total (126.4s/gen avg) | 2 gens | "
+        "14 evaluated | converged=True ==="
     )
 
 
-def _log(logs: Path, lines: Sequence[str], name: str = LOG_NAME) -> Path:
+def _log(logs: Path, lines: Sequence[str]) -> Path:
     logs.mkdir(parents=True, exist_ok=True)
-    path = logs / name
+    path = logs / LOG_NAME
     path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
     return path
 
@@ -95,7 +82,6 @@ def _run(
     logs: Path,
     db: Path,
     *,
-    all_gens: bool = False,
     mutations: Sequence[Callable[[], None]] = (),
 ) -> tuple[int, str]:
     out = io.StringIO()
@@ -106,9 +92,7 @@ def _run(
             raise AssertionError("watch() slept with no mutation left to apply")
         queue.pop(0)()
 
-    code = disc_watch.watch(
-        run_ids, logs_dir=logs, db_path=db, all_gens=all_gens, out=out, sleep=sleep
-    )
+    code = disc_watch.watch(run_ids, logs_dir=logs, db_path=db, out=out, sleep=sleep)
     assert not queue, f"{len(queue)} unused mutations"
     return code, out.getvalue()
 

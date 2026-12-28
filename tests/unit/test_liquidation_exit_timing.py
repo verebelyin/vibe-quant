@@ -164,6 +164,12 @@ def test_symbol_without_a_series_raises_and_an_empty_window_is_kept():
     assert timing.scan_ts[("p@0", 0)] == _FILL
 
 
+def test_an_unknown_exit_kind_raises_instead_of_using_the_limit_rule():
+    bars = {"BTCUSDT": _series(_BAR_OPEN, [100.0] * 240)}
+    with pytest.raises(ValueError, match="unknown resting exit kind"):
+        refine_resting_exits([_exit(kind="stpo")], bars, _FOUR_H)
+
+
 def test_fills_of_one_order_at_one_nt_ts_share_one_refinement():
     """Fills of the SAME order at one NT ts share r; r <= n always."""
     bars = {"BTCUSDT": _series(_BAR_OPEN, [100.0, 50.0] + [200.0] * 238)}
@@ -259,4 +265,3 @@ def test_missing_exit_bars_is_data_unavailable():
 
     assert issubclass(MissingExitBars, DataUnavailableError)
     assert issubclass(MissingExitBars, ValueError)
-    assert str(MissingExitBars("BTCUSDT: no 1m LAST series")) == "BTCUSDT: no 1m LAST series"

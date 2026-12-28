@@ -185,7 +185,6 @@ def test_surviving_mutant(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert out[1].endswith("s)")
     assert out[-1] == "MUTANTS killed=0 survived=1 errors=0"
     assert len(out) == 3  # a plain run that skipped and deselected nothing has no WARN
-    assert not any(line.startswith("WARN") for line in out)
 
 
 def test_failing_baseline_aborts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -335,16 +334,12 @@ class _CountingRunner:
 def _cap_job(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    agent: str = "cc-x-1",
-    cap: str | None = None,
 ) -> Path:
     """A job dir with a bus, exported as SWARM_AGENT/SWARM_BUS: returns the ledger path."""
     bus = tmp_path / "job" / "bus"
     bus.mkdir(parents=True)
-    monkeypatch.setenv("SWARM_AGENT", agent)
+    monkeypatch.setenv("SWARM_AGENT", "cc-x-1")
     monkeypatch.setenv("SWARM_BUS", str(bus))
-    if cap is not None:
-        monkeypatch.setenv("SWARM_MUTANT_CAP", cap)
     return bus.parent / "mutants.jsonl"
 
 

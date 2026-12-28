@@ -49,6 +49,7 @@ import numpy as np  # noqa: E402
 import plant  # noqa: E402
 import pytest  # noqa: E402
 
+from tests.unit.test_power_budget import _catalogs, _stub_builder  # noqa: E402
 from vibe_quant.data.archive import RawDataArchive  # noqa: E402
 from vibe_quant.db.state_manager import StateManager  # noqa: E402
 from vibe_quant.discovery.config_check import plan_windows  # noqa: E402
@@ -371,9 +372,6 @@ def test_signed_corr_and_ann_sharpe_use_common_days() -> None:
     assert layer2.ann_sharpe({"first_day": 0, "values": [0.5, 0.01, 0.03]}) is None  # too short
 
 
-# --- ----------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("row", "rc", "timed_out", "want"),
     [
@@ -623,7 +621,6 @@ def test_acceptance_edges_and_the_converged_build_requirement() -> None:
     assert not layer2.accepts("btc2.0", {"full_S": 2.0})
     assert not layer2.accepts("btc5.0", {"train_S": 5.4, "converged": 1})
     # btc0 has no plant: no kappa to converge, always accepted
-    assert layer2.accepts("btc0", {})
     assert layer2.accepts("btc0", {"converged": False})
 
 
@@ -710,46 +707,6 @@ def test_assert_scratch_root_refuses_the_shared_catalog(tmp_path: Path) -> None:
         layer2.assert_scratch_root(tmp_path, data)  # root/data/catalog IS the shared catalog
 
 
-def _stub_builder(
-    monkeypatch: pytest.MonkeyPatch, trains: list[float], fulls: list[float], ratio: float = 1.2
-) -> list[float]:
-    """Replace the heavy steps of ``cmd_build``; returns the deltas it was asked to build."""
-    deltas: list[float] = []
-
-    def fake_load(_archive: Path) -> object:
-        return object()
-
-    def fake_build(
-        variant: str,
-        k: int,
-        delta: float,
-        _klines: object,
-        _archive: Path,
-        scratch: Path,
-        _db: Path,
-    ) -> dict[str, Any]:
-        deltas.append(delta)
-        root = layer2.build_root(scratch, variant, k)
-        (root / "data" / "catalog").mkdir(parents=True, exist_ok=True)
-        return {
-            "k": k,
-            "root": str(root),
-            "delta": delta,
-            "kappa": 0.0,
-            "l_end": 0.0,
-            "converged": True,
-            "n_triggers": 9,
-            "price_ratio": ratio,
-            "price_ratio_gt_3": ratio > 3.0,
-            "train_S": trains[k - 1],
-            "full_S": fulls[k - 1],
-        }
-
-    monkeypatch.setattr(plant, "load_klines", fake_load)
-    monkeypatch.setattr(layer2, "build_one", fake_build)
-    return deltas
-
-
 def _cli(tmp_path: Path) -> list[str]:
     return [
         "--out",
@@ -783,16 +740,7 @@ def test_build_calibrates_within_four_builds_and_gives_up_after_them(
 
     # a variant that never lands in range stops at four builds: not_calibrated, exit 2
     out2 = tmp_path / "o2" / "layer2.json"
-    base2 = [
-        "--out",
-        str(out2),
-        "--data-root",
-        str(tmp_path / "data"),
-        "--real-db",
-        str(tmp_path / "none.db"),
-        "--archive",
-        str(tmp_path / "src.db"),
-    ]
+    base2 = ["--out", str(out2), *_cli(tmp_path)[2:]]
     deltas2 = _stub_builder(
         monkeypatch, trains=[0] * 8, fulls=[0.1, 0.2, 0.3, 0.4, 2.0, 2.0, 2.0, 2.0]
     )
@@ -804,9 +752,6 @@ def test_build_calibrates_within_four_builds_and_gives_up_after_them(
     # btc0 is a single build with no calibration target
     assert layer2.main([*base2, "build", "--variant", "btc0"]) == 0
     assert len(deltas2) == 5 and deltas2[4] == 0.0
-
-
-# --- ----------------------------------------------------------------------------
 
 
 def test_compare_exact_is_bitwise() -> None:
@@ -851,6 +796,31 @@ def _chain_result(**over: Any) -> dict[str, Any]:
     return res
 
 
+def _tiny_chain(monkeypatch: pytest.MonkeyPatch, tiny_root: Path) -> None:
+    """Point the chain at the tiny fixture catalog (W3's plan, a TINY ChainSettings)."""
+    plan = plan_windows(
+        "2024-01-05",
+        "2024-07-20",
+        train_test_split=0.8,
+        eval_windows=2,
+        cross_window_months=(1,),
+        wfa_oos_step_days=30,
+    )
+    base = gatechain.settings_for("W3")
+    cfg = replace(
+        base.config,
+        start_date=plan.train_start,
+        end_date=plan.train_end,
+        holdout_start_date=str(plan.holdout_start),
+        holdout_end_date=str(plan.holdout_end),
+        cross_window_months=[1],
+        wfa_oos_step_days=30,
+    )
+    tiny = gatechain.ChainSettings(name="TINY", config=cfg, plan=plan, symbols=("BTCUSDT",))
+    monkeypatch.setattr(gatechain, "settings_for", lambda name: tiny)
+    monkeypatch.chdir(tiny_root)
+
+
 def test_positive_control_failures_name_every_failed_gate(
     tiny_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -880,27 +850,7 @@ def test_positive_control_failures_name_every_failed_gate(
 
     # ... and on a REAL tiny catalog: every gate is evaluated, and the ones the fixture
     # cannot pass are named by the same function (floor + min_trades here)
-    plan = plan_windows(
-        "2024-01-05",
-        "2024-07-20",
-        train_test_split=0.8,
-        eval_windows=2,
-        cross_window_months=(1,),
-        wfa_oos_step_days=30,
-    )
-    base = gatechain.settings_for("W3")
-    cfg = replace(
-        base.config,
-        start_date=plan.train_start,
-        end_date=plan.train_end,
-        holdout_start_date=str(plan.holdout_start),
-        holdout_end_date=str(plan.holdout_end),
-        cross_window_months=[1],
-        wfa_oos_step_days=30,
-    )
-    tiny = gatechain.ChainSettings(name="TINY", config=cfg, plan=plan, symbols=("BTCUSDT",))
-    monkeypatch.setattr(gatechain, "settings_for", lambda name: tiny)
-    monkeypatch.chdir(tiny_root)
+    _tiny_chain(monkeypatch, tiny_root)
     out = layer2.worker_chain({"root": str(tiny_root)})
     result = json.loads(json.dumps(out["result"], default=layer2._json_default))
     assert set(result["marginals"]) == {
@@ -1058,14 +1008,7 @@ def test_discover_cli_records_a_failed_run_and_never_zero_champions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "o" / "layer2.json"
-    root = tmp_path / "o" / "scratch" / "btc2.0-b2"
-    (root / "data" / "catalog").mkdir(parents=True)
-    layer2.update_state(
-        out,
-        lambda s: layer2._variant(s, "btc2.0").update(
-            accepted={"root": str(root)}, status="accepted"
-        ),
-    )
+    _seed_roots(out, tmp_path / "o" / "scratch", ("btc2.0",))
     failed = FAKE_HEAD + (
         "con.execute(\"UPDATE backtest_runs SET status='failed', error_message=? WHERE id=?\","
         " ('MissingBarDataError: no 1m bars', run_id))\ncon.commit()\nsys.exit(1)\n"
@@ -1361,14 +1304,7 @@ def test_discover_label_records_followup_runs(
     """--label writes state["followup_runs"][label], leaves variants[*]["runs"] untouched
     and does not change a single V5 line; --pop/--gens reach the launched command."""
     out = tmp_path / "o" / "layer2.json"
-    root = tmp_path / "o" / "scratch" / "btc5.0-b1"
-    (root / "data" / "catalog").mkdir(parents=True)
-    layer2.update_state(
-        out,
-        lambda s: layer2._variant(s, "btc5.0").update(
-            accepted={"root": str(root)}, status="accepted"
-        ),
-    )
+    _seed_roots(out, tmp_path / "o" / "scratch", ("btc5.0",))
     before = layer2.verdict_lines(layer2.load_state(out))
 
     seen: list[dict[str, Any]] = []
@@ -1439,14 +1375,7 @@ def test_warm_discover_seeds_the_runs_own_db_before_the_run(
     from vibe_quant.discovery.record import prior_discovery_trials
 
     out = tmp_path / "o" / "layer2.json"
-    root = tmp_path / "o" / "scratch" / "btc5.0-b1"
-    (root / "data" / "catalog").mkdir(parents=True)
-    layer2.update_state(
-        out,
-        lambda s: layer2._variant(s, "btc5.0").update(
-            accepted={"root": str(root)}, status="accepted"
-        ),
-    )
+    _seed_roots(out, tmp_path / "o" / "scratch", ("btc5.0",))
     seen: list[dict[str, Any]] = []
 
     def fake(run_id: int, db: Path, seed: int, **kw: Any) -> list[str]:
@@ -1733,27 +1662,7 @@ def test_worker_chain_scores_through_the_shared_w3_cell_fns(
 ) -> None:
     """The T2 extraction: worker_chain builds its train/holdout functions through the ONE shared
     ``_w3_cell_fns()``, and its gate output is byte-for-byte the pre-extraction output."""
-    plan = plan_windows(
-        "2024-01-05",
-        "2024-07-20",
-        train_test_split=0.8,
-        eval_windows=2,
-        cross_window_months=(1,),
-        wfa_oos_step_days=30,
-    )
-    base = gatechain.settings_for("W3")
-    cfg = replace(
-        base.config,
-        start_date=plan.train_start,
-        end_date=plan.train_end,
-        holdout_start_date=str(plan.holdout_start),
-        holdout_end_date=str(plan.holdout_end),
-        cross_window_months=[1],
-        wfa_oos_step_days=30,
-    )
-    tiny = gatechain.ChainSettings(name="TINY", config=cfg, plan=plan, symbols=("BTCUSDT",))
-    monkeypatch.setattr(gatechain, "settings_for", lambda name: tiny)
-    monkeypatch.chdir(tiny_root)
+    _tiny_chain(monkeypatch, tiny_root)
     calls: list[bool] = []
     real = layer2._w3_cell_fns
 
@@ -2001,23 +1910,7 @@ def test_harvest_followup_fails_closed_on_isolation_violation(
 
     # the same state with every run isolated scores normally
     ok = _followup_state(tmp_path / "ok", btc5_r31_ok=True)
-    assert (
-        layer2.main(
-            [
-                "--out",
-                str(ok),
-                "--data-root",
-                str(tmp_path / "data"),
-                "--real-db",
-                str(tmp_path / "none.db"),
-                "--archive",
-                str(tmp_path / "src.db"),
-                "harvest",
-                "--followup",
-            ]
-        )
-        == 0
-    )
+    assert layer2.main(["--out", str(ok), *_cli(tmp_path)[2:], "harvest", "--followup"]) == 0
     cal = layer2.load_state(ok)["variants"]["btc5.0"]["runs"]["1"]["harvest"]["calibration"]
     assert cal["found_cal"] is True
 
@@ -2137,12 +2030,7 @@ def test_7vn2j_discover_label_same_variant_still_already_recorded(
             [
                 "--out",
                 str(unlabelled),
-                "--data-root",
-                str(tmp_path / "data"),
-                "--real-db",
-                str(tmp_path / "none.db"),
-                "--archive",
-                str(tmp_path / "src.db"),
+                *_cli(tmp_path)[2:],
                 "discover",
                 "--variant",
                 "btc5.0",
@@ -2269,16 +2157,7 @@ def test_q2g9o_null_corr_shards_overlap(tmp_path: Path, monkeypatch: pytest.Monk
         submitted.clear()
         out2 = tmp_path / f"o2-{m}" / "layer2.json"
         _seed_roots(out2, tmp_path / f"o2-{m}" / "scratch", ("btc0",))
-        base2 = [
-            "--out",
-            str(out2),
-            "--data-root",
-            str(tmp_path / "data"),
-            "--real-db",
-            str(tmp_path / "none.db"),
-            "--archive",
-            str(tmp_path / "src.db"),
-        ]
+        base2 = ["--out", str(out2), *_cli(tmp_path)[2:]]
         assert (
             layer2.main(
                 [
@@ -2514,17 +2393,13 @@ def test_run_discovery_persists_the_profile_on_the_run_row(tmp_path: Path) -> No
 
     root = tmp_path / "root"
     root.mkdir()
-    done = FAKE_HEAD + (
-        "con.execute(\"UPDATE backtest_runs SET status='completed' WHERE id=?\", (run_id,))\n"
-        "con.commit()\n"
-    )
     for prof, want in (
         (layer2.P1D, ("1d", "2021-01-01", "2026-10-15")),
         (layer2.P4H, ("4h", "2023-06-01", "2026-06-01")),
     ):
         run_dir = tmp_path / f"r-{prof.timeframe}"
         rec = layer2.run_discovery(
-            root, run_dir, 1, command_fn=_fake_command(done), poll_s=0.05, profile=prof
+            root, run_dir, 1, command_fn=_done_child(), poll_s=0.05, profile=prof
         )
         assert rec["status"] == "completed"
         conn = sqlite3.connect(run_dir / "state.db")
@@ -2710,10 +2585,6 @@ def _rebuild_stub(
 
 def _l2_out(tmp_path: Path) -> Path:
     return tmp_path / "o" / "layer2.json"
-
-
-def _catalogs(tmp_path: Path) -> list[Path]:
-    return sorted((tmp_path / "o" / "scratch").rglob("catalog"))
 
 
 @pytest.mark.parametrize(

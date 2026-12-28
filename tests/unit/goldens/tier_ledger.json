@@ -1973,7 +1973,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.5783132530123",
-            "forfeited": "144.5783132530123",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -2002,7 +2001,6 @@
             "events": [
               {
                 "clearance_fee": "144.5783132530123",
-                "forfeited": "144.5783132530123",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -2147,7 +2145,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.5783132530123",
-            "forfeited": "144.5783132530123",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -2176,7 +2173,6 @@
             "events": [
               {
                 "clearance_fee": "144.5783132530123",
-                "forfeited": "144.5783132530123",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -2304,7 +2300,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.67682659489128",
-            "forfeited": "144.67682659489128",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -2333,7 +2328,6 @@
             "events": [
               {
                 "clearance_fee": "144.67682659489128",
-                "forfeited": "144.67682659489128",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -2424,7 +2418,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.6586345381511",
-            "forfeited": "144.6586345381511",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -2453,7 +2446,6 @@
             "events": [
               {
                 "clearance_fee": "144.6586345381511",
-                "forfeited": "144.6586345381511",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -2915,7 +2907,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.5783132530123",
-            "forfeited": "144.5783132530123",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -2944,7 +2935,6 @@
             "events": [
               {
                 "clearance_fee": "144.5783132530123",
-                "forfeited": "144.5783132530123",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -3053,7 +3043,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.5783132530123",
-            "forfeited": "144.5783132530123",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -3082,7 +3071,6 @@
             "events": [
               {
                 "clearance_fee": "144.5783132530123",
-                "forfeited": "144.5783132530123",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -3210,7 +3198,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.67682659489128",
-            "forfeited": "144.67682659489128",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -3239,7 +3226,6 @@
             "events": [
               {
                 "clearance_fee": "144.67682659489128",
-                "forfeited": "144.67682659489128",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",
@@ -3330,7 +3316,6 @@
         "liquidation_events": [
           {
             "clearance_fee": "144.6586345381511",
-            "forfeited": "144.6586345381511",
             "insolvent": false,
             "insurance_deficit": "0.0",
             "key": "A@1735714800000000000",
@@ -3359,7 +3344,6 @@
             "events": [
               {
                 "clearance_fee": "144.6586345381511",
-                "forfeited": "144.6586345381511",
                 "insolvent": false,
                 "insurance_deficit": "0.0",
                 "key": "A@1735714800000000000",

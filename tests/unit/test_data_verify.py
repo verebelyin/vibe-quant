@@ -1,5 +1,3 @@
-"""Tests for data verification module."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -7,44 +5,39 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.data.archive import RawDataArchive
-from vibe_quant.data.verify import (
-    check_ohlc_consistency,
-    detect_gaps,
-    verify_symbol,
-)
+from vibe_quant.data.verify import scan_klines, verify_symbol
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
     from pathlib import Path
 
 
-class MockRow(dict[str, int | float]):
-    """Mock sqlite3.Row for testing."""
-
-    def __getitem__(self, key: str) -> int | float:
-        return dict.__getitem__(self, key)
-
-
 def make_klines(
     data: Sequence[tuple[int, float, float, float, float]],
-) -> list[MockRow]:
+) -> list[dict[str, int | float]]:
     """Create mock kline rows from (open_time, open, high, low, close) tuples."""
     return [
-        MockRow(
-            {
-                "open_time": d[0],
-                "open": d[1],
-                "high": d[2],
-                "low": d[3],
-                "close": d[4],
-            }
-        )
+        {
+            "open_time": d[0],
+            "open": d[1],
+            "high": d[2],
+            "low": d[3],
+            "close": d[4],
+            "volume": 0.0,
+        }
         for d in data
     ]
 
 
+@pytest.fixture
+def archive(tmp_path: Path) -> Generator[RawDataArchive]:
+    arc = RawDataArchive(tmp_path / "test_verify.db")
+    yield arc
+    arc.close()
+
+
 class TestDetectGaps:
-    """Tests for detect_gaps function."""
+    """Tests for gap detection."""
 
     def test_detect_gaps_found(self) -> None:
         """Detects 10-minute gap."""
@@ -55,7 +48,7 @@ class TestDetectGaps:
                 (1704067800000, 42050.0, 42150.0, 41950.0, 42100.0),  # 10 min later
             ]
         )
-        gaps = detect_gaps(klines, max_gap_minutes=5)
+        gaps = scan_klines(klines, max_gap_minutes=5)["gaps"]
         assert len(gaps) == 1
         assert gaps[0][0] == 1704067200000  # start
         assert gaps[0][1] == 1704067800000  # end
@@ -63,7 +56,7 @@ class TestDetectGaps:
 
 
 class TestCheckOhlcConsistency:
-    """Tests for check_ohlc_consistency function."""
+    """Tests for OHLC consistency."""
 
     def test_ohlc_consistency_high_less_than_low(self) -> None:
         """High < low fails."""
@@ -72,7 +65,7 @@ class TestCheckOhlcConsistency:
                 (1704067200000, 42000.0, 41500.0, 42500.0, 42300.0),  # high < low
             ]
         )
-        errors = check_ohlc_consistency(klines)
+        errors = scan_klines(klines)["ohlc_errors"]
         assert len(errors) >= 1
         assert errors[0][0] == 1704067200000
         assert "high" in errors[0][1] and "low" in errors[0][1]
@@ -84,7 +77,7 @@ class TestCheckOhlcConsistency:
                 (1704067200000, 42500.0, 42000.0, 41800.0, 42300.0),  # high < open
             ]
         )
-        errors = check_ohlc_consistency(klines)
+        errors = scan_klines(klines)["ohlc_errors"]
         assert len(errors) >= 1
         assert any("open" in e[1] for e in errors)
 
@@ -95,7 +88,7 @@ class TestCheckOhlcConsistency:
                 (1704067200000, 42000.0, 42100.0, 41800.0, 42500.0),  # high < close
             ]
         )
-        errors = check_ohlc_consistency(klines)
+        errors = scan_klines(klines)["ohlc_errors"]
         assert len(errors) >= 1
         assert any("close" in e[1] for e in errors)
 
@@ -106,7 +99,7 @@ class TestCheckOhlcConsistency:
                 (1704067200000, 41500.0, 42500.0, 42000.0, 42300.0),  # low > open
             ]
         )
-        errors = check_ohlc_consistency(klines)
+        errors = scan_klines(klines)["ohlc_errors"]
         assert len(errors) >= 1
         assert any("open" in e[1] for e in errors)
 
@@ -117,24 +110,13 @@ class TestCheckOhlcConsistency:
                 (1704067200000, 42000.0, 42500.0, 42400.0, 42100.0),  # low > close
             ]
         )
-        errors = check_ohlc_consistency(klines)
+        errors = scan_klines(klines)["ohlc_errors"]
         assert len(errors) >= 1
         assert any("close" in e[1] for e in errors)
 
 
 class TestVerifySymbol:
-    """Tests for verify_symbol function."""
-
-    @pytest.fixture
-    def archive(self, tmp_path: Path) -> Generator[RawDataArchive]:
-        """Create archive with temp database."""
-        db_path = tmp_path / "test_verify.db"
-        arc = RawDataArchive(db_path)
-        yield arc
-        arc.close()
-
     def test_verify_symbol_clean_data(self, archive: RawDataArchive) -> None:
-        """Clean data returns no errors."""
         klines = [
             (1704067200000, 42000.0, 42500.0, 41800.0, 42300.0, 100.0, 1704067259999),
             (1704067260000, 42300.0, 42600.0, 42200.0, 42500.0, 150.0, 1704067319999),
@@ -148,7 +130,6 @@ class TestVerifySymbol:
         assert result["kline_count"] == 3
 
     def test_verify_symbol_with_gap(self, archive: RawDataArchive) -> None:
-        """Data with gap is detected."""
         klines = [
             (1704067200000, 42000.0, 42500.0, 41800.0, 42300.0, 100.0, 1704067259999),
             (1704068000000, 42300.0, 42600.0, 42200.0, 42500.0, 150.0, 1704068059999),
@@ -162,12 +143,6 @@ class TestVerifySymbol:
 
 class TestAcceptedGaps:
     """The append-only ``raw_accepted_gaps`` table behind ``accept-gap``."""
-
-    @pytest.fixture
-    def archive(self, tmp_path: Path) -> Generator[RawDataArchive]:
-        arc = RawDataArchive(tmp_path / "accepted.db")
-        yield arc
-        arc.close()
 
     def test_accepted_gap_round_trips(self, archive: RawDataArchive) -> None:
         assert archive.get_accepted_gaps("XRPUSDT", "1h") == []

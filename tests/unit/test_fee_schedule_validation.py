@@ -9,35 +9,24 @@ is the opt-out.
 
 from __future__ import annotations
 
-import tempfile
 from decimal import Decimal
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FillModel, LatencyModel, MakerTakerFeeModel
-from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
-from nautilus_trader.model.identifiers import InstrumentId, Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
-from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
-from vibe_quant.data.catalog import create_instrument, get_bar_type
+from tests.unit.fake_engine import direct_venue
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.fees import FeeSchedule
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.extraction import extract_results
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 from vibe_quant.validation.venue import create_venue_config_for_validation
 
 if TYPE_CHECKING:
-    from vibe_quant.validation.results import ValidationResult
+    from pathlib import Path
 
-IID = InstrumentId.from_str("BTCUSDT-PERP.BINANCE")
-BT = get_bar_type("BTCUSDT", "1m")
-_MIN_NS = 60_000_000_000
+    from nautilus_trader.backtest.engine import BacktestEngine
+
+    from vibe_quant.validation.results import ValidationResult
 
 BNB = FeeSchedule(tier="VIP0", bnb_discount=True)
 
@@ -66,18 +55,6 @@ def _no_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.fixture
-def temp_db() -> Path:
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        return Path(f.name)
-
-
-@pytest.fixture
-def temp_logs() -> Path:
-    with tempfile.TemporaryDirectory() as d:
-        yield Path(d)
-
-
 def _runner(temp_db: Path, temp_logs: Path) -> ValidationRunner:
     return ValidationRunner(db_path=temp_db, logs_path=temp_logs)
 
@@ -94,33 +71,35 @@ def test_validation_params_bnb_discount_sets_venue_schedule(
     """The schedule survives both venue paths (skipped latency and detail data)."""
     runner = _runner(temp_db, temp_logs)
     try:
-        cfg, _launch = runner._create_venue_config(
+        cfg, _launch = direct_venue(
+            runner,
             {"parameters": {"bnb_discount": True}},
             None,
             timeframe="1m",
             has_detail_data=has_detail_data,
         )
-        assert cfg.taker_fee == Decimal("0.00045")
-        assert cfg.maker_fee == Decimal("0.00018")
+        assert cfg.fee_schedule.taker_rate == Decimal("0.00045")
+        assert cfg.fee_schedule.maker_rate == Decimal("0.00018")
         assert cfg.fee_schedule == BNB
         assert not cfg.fee_schedule.is_instrument_rate
 
         # fee_tier is a first-class run parameter too (VIP0 is the only tier).
-        tier_cfg, _launch = runner._create_venue_config(
+        tier_cfg, _launch = direct_venue(
+            runner,
             {"parameters": {"bnb_discount": False}},
             None,
             timeframe="1m",
             has_detail_data=has_detail_data,
         )
         assert tier_cfg.fee_schedule.is_instrument_rate
-        assert tier_cfg.taker_fee == Decimal("0.0005")
+        assert tier_cfg.fee_schedule.taker_rate == Decimal("0.0005")
 
         # No fee keys: the default schedule (VIP0 + BNB).
-        default_cfg, _launch = runner._create_venue_config(
-            {"parameters": {}}, None, timeframe="1m", has_detail_data=has_detail_data
+        default_cfg, _launch = direct_venue(
+            runner, {"parameters": {}}, None, timeframe="1m", has_detail_data=has_detail_data
         )
         assert default_cfg.fee_schedule == BNB
-        assert default_cfg.taker_fee == Decimal("0.00045")
+        assert default_cfg.fee_schedule.taker_rate == Decimal("0.00045")
     finally:
         runner.close()
 
@@ -183,75 +162,6 @@ def test_fee_params_not_forwarded_to_strategy_config(temp_db: Path, temp_logs: P
 # ---------------------------------------------------------------------------
 # extract_trades forwards the schedule's taker rate to the open-position mark
 # ---------------------------------------------------------------------------
-
-
-class _Cfg(StrategyConfig, frozen=True):
-    bar_type: BarType
-
-
-class _EnterAndFlattenOnStop(Strategy):
-    """Buys on the first bar; flattens in on_stop like the compiled DSL strategies."""
-
-    def __init__(self, config: _Cfg) -> None:
-        super().__init__(config)
-        self._done = False
-
-    def on_start(self) -> None:
-        self.subscribe_bars(self.config.bar_type)
-
-    def on_bar(self, bar: Bar) -> None:
-        if self._done:
-            return
-        self._done = True
-        inst = self.cache.instrument(IID)
-        self.submit_order(
-            self.order_factory.market(
-                IID, OrderSide.BUY, inst.make_qty(Decimal("0.050")), time_in_force=TimeInForce.IOC
-            )
-        )
-
-    def on_stop(self) -> None:
-        self.cancel_all_orders(IID)
-        self.close_all_positions(IID)
-
-
-def _bar(p: float, minute: int) -> Bar:
-    return Bar(
-        bar_type=BT,
-        open=Price.from_str(f"{p:.1f}"),
-        high=Price.from_str(f"{p + 5:.1f}"),
-        low=Price.from_str(f"{p - 5:.1f}"),
-        close=Price.from_str(f"{p:.1f}"),
-        volume=Quantity.from_str("100.000"),
-        ts_event=minute * _MIN_NS,
-        ts_init=(minute + 1) * _MIN_NS - 1_000_000,
-    )
-
-
-@pytest.fixture
-def open_at_end_engine() -> BacktestEngine:
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(1_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        fill_model=FillModel(prob_fill_on_limit=1.0, prob_slippage=0.0, random_seed=42),
-        latency_model=LatencyModel(base_latency_nanos=60_000_000),
-        fee_model=MakerTakerFeeModel(),
-        bar_execution=True,
-        use_position_ids=True,
-        use_reduce_only=True,
-    )
-    engine.add_instrument(create_instrument("BTCUSDT"))
-    engine.add_data([_bar(p, i) for i, p in enumerate([10000, 10100, 10200, 10300, 10400])])
-    engine.add_strategy(_EnterAndFlattenOnStop(_Cfg(bar_type=BT)))
-    engine.run()
-    yield engine
-    engine.reset()
-    engine.dispose()
 
 
 def test_open_mark_uses_run_schedule_taker(open_at_end_engine: BacktestEngine) -> None:

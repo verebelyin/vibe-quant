@@ -19,6 +19,8 @@ from vibe_quant.data.downloader import (
     fetch_closed_klines,
 )
 
+pytestmark = pytest.mark.usefixtures("no_sleep")
+
 _STEP_MS = 900_000  # 15m
 _START = 1_700_000_000_000
 
@@ -64,13 +66,6 @@ class _Server:
         start = int(params["startTime"])
         limit = int(params["limit"])
         return httpx.Response(200, json=[r for r in self.rows if r[0] >= start][:limit])
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    delays: list[float] = []
-    monkeypatch.setattr("time.sleep", delays.append)
-    return delays
 
 
 @pytest.fixture

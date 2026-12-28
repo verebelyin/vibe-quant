@@ -12,9 +12,6 @@ regression: vibe-quant-lp1vb
 
 from __future__ import annotations
 
-import sqlite3
-from decimal import Decimal
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -22,15 +19,17 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
-from tests.unit.fake_engine import FakePosition, fake_engine, fake_slippage
+from tests.unit.fake_engine import FakePosition, fake_engine, fake_slippage, fake_venue
 from tests.unit.test_audit_metrics_funding import empty_archive
+from tests.unit.test_screening_funding_exit_timing import interval_archive
+from tests.unit.test_validation_extraction import _make_trade
 from vibe_quant.validation.extraction import compute_extended_metrics, extract_trades
 from vibe_quant.validation.funding import (
     DEFAULT_FUNDING_RATE_PER_PERIOD,
     FundingAccrual,
     FundingCalculator,
 )
-from vibe_quant.validation.results import TradeRecord, ValidationResult
+from vibe_quant.validation.results import ValidationResult
 
 _HOUR_NS = 3_600 * 1_000_000_000
 
@@ -44,58 +43,36 @@ class TestFundingCalculator:
     @pytest.fixture
     def archive_path(self, tmp_path: Path) -> Path:
         """Archive with 0.03%/8h rates (3x default, so archive path is provable)."""
-        path = tmp_path / "archive.db"
-        conn = sqlite3.connect(str(path))
-        conn.execute("""
-            CREATE TABLE raw_funding_rates (
-                id INTEGER PRIMARY KEY,
-                symbol TEXT NOT NULL,
-                funding_time INTEGER NOT NULL,
-                funding_rate REAL NOT NULL,
-                mark_price REAL,
-                source TEXT,
-                UNIQUE(symbol, funding_time)
-            )
-        """)
-        # Settlements every 8h starting 2025-01-01T00:00Z (ms timestamps)
-        base_ms = 1_735_689_600_000  # 2025-01-01T00:00:00Z
-        for i in range(9):  # 3 days of 8h settlements
-            conn.execute(
-                "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate)"
-                " VALUES (?, ?, ?)",
-                ("BTCUSDT", base_ms + i * 8 * 3_600_000, 0.0003),
-            )
-        conn.commit()
-        conn.close()
-        return path
+        rows = [(1_735_689_600_000 + i * 8 * 3_600_000, 8) for i in range(9)]
+        return interval_archive(tmp_path / "archive.db", {"BTCUSDT": rows}, rate=0.0003)
 
     def test_short_receives(self, archive_path: Path) -> None:
         calc = FundingCalculator(archive_path)
         base_ns = 1_735_689_600_000 * 1_000_000
-        funding = calc.compute_funding(
+        funding = calc.accrue(
             "BTCUSDT-PERP.BINANCE",
             "SHORT",
             10_000.0,
             base_ns + 1 * _HOUR_NS,
             base_ns + 25 * _HOUR_NS,
-        )
+        ).total
         assert funding == pytest.approx(-3 * 0.0003 * 10_000.0)
 
     def test_intra_period_hold_pays_nothing(self, archive_path: Path) -> None:
         calc = FundingCalculator(archive_path)
         base_ns = 1_735_689_600_000 * 1_000_000
-        funding = calc.compute_funding(
+        funding = calc.accrue(
             "BTCUSDT-PERP.BINANCE",
             "LONG",
             10_000.0,
             base_ns + 1 * _HOUR_NS,
             base_ns + 2 * _HOUR_NS,
-        )
+        ).total
         assert funding == 0.0
 
     def test_open_trade_no_funding(self, archive_path: Path) -> None:
         calc = FundingCalculator(archive_path)
-        assert calc.compute_funding("BTCUSDT-PERP.BINANCE", "LONG", 1.0, 1, None) == 0.0
+        assert calc.accrue("BTCUSDT-PERP.BINANCE", "LONG", 1.0, 1, None).total == 0.0
 
 
 # =============================================================================
@@ -120,15 +97,6 @@ def _make_engine_with_closed_position() -> Any:
     return fake_engine([position])
 
 
-def _venue_config(prob_slippage: float = 0.0) -> SimpleNamespace:
-    return SimpleNamespace(
-        default_leverage=Decimal("10"),
-        fill_config=SimpleNamespace(impact_coefficient=0.1, prob_slippage=prob_slippage),
-        maker_fee=Decimal("0.0002"),
-        taker_fee=Decimal("0.0005"),
-    )
-
-
 class TestCostsInNetPnl:
     def test_slippage_reduces_net_pnl_and_headline_return(self) -> None:
         result = ValidationResult(starting_balance=100_000.0, total_return=0.10)
@@ -137,7 +105,7 @@ class TestCostsInNetPnl:
         extract_trades(
             result,
             engine,
-            _venue_config(prob_slippage=0.0),
+            fake_venue(slippage=0.0),
             slippage=fake_slippage(0.0),
             cost_ledger=None,
         )
@@ -156,7 +124,7 @@ class TestCostsInNetPnl:
         extract_trades(
             result,
             engine,
-            _venue_config(prob_slippage=1.0),
+            fake_venue(slippage=1.0),
             funding_calculator=calc,
             slippage=fake_slippage(1.0),
             cost_ledger=None,
@@ -183,7 +151,7 @@ class TestCostsInNetPnl:
         extract_trades(
             result,
             engine,
-            _venue_config(prob_slippage=1.0),
+            fake_venue(slippage=1.0),
             funding_calculator=_BigCostCalc(empty_archive(tmp_path / "empty.db")),
             slippage=fake_slippage(1.0),
             cost_ledger=None,
@@ -195,22 +163,6 @@ class TestCostsInNetPnl:
 # =============================================================================
 # CAGR over run window
 # =============================================================================
-
-
-def _make_trade(entry: str, exit_: str, net_pnl: float = 10.0) -> TradeRecord:
-    return TradeRecord(
-        symbol="BTCUSDT-PERP",
-        direction="LONG",
-        leverage=10,
-        entry_time=entry,
-        exit_time=exit_,
-        entry_price=40000.0,
-        exit_price=40100.0,
-        quantity=0.1,
-        net_pnl=net_pnl,
-        gross_pnl=net_pnl + 2.0,
-        roi_percent=(net_pnl / 4000.0) * 100.0,
-    )
 
 
 class TestCagrRunWindow:

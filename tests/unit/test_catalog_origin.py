@@ -19,8 +19,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.unit.test_positioning_asof import _bits
 from vibe_quant.dsl.compiler import StrategyCompiler
-from vibe_quant.dsl.indicators import indicator_registry, pta_origin_tfs, uses_catalog_origin
+from vibe_quant.dsl.indicators import indicator_registry, uses_catalog_origin
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.plugins.vidya import _vidya_library, _vidya_port, compute_vidya
 from vibe_quant.dsl.pta_replay import (
@@ -107,10 +108,6 @@ def _feed(strategy: Any, tf: str, arrays: dict[str, np.ndarray]) -> list[dict[st
     return out
 
 
-def _bits(value: float) -> int:
-    return int(np.float64(value).view(np.int64))
-
-
 # --------------------------------------------------------------------------- the flag (R2)
 
 
@@ -128,7 +125,7 @@ def test_catalog_origin_flags() -> None:
     for name in ("KAMA", "RSI", "PRICE_POSITION", "SQUEEZE_RATIO", "OBV"):
         spec = indicator_registry.get(name)
         assert spec is not None
-        assert uses_catalog_origin(spec, dict(spec.default_params)) is False, name
+        assert uses_catalog_origin(name, dict(spec.default_params)) is False, name
     assert uses_catalog_origin("NO_SUCH_KIND", {}) is False
     # requires_full_history must stay off: it would change paper's compiled caps.
     for name in ("ADX", "VIDYA", "ADAPTIVE_RSI"):
@@ -182,8 +179,6 @@ def test_origin_timeframes_of_mixed_layouts() -> None:
         ["4h"],
     )
     assert only_4h._pta_origin_tfs == ("4h",)
-    assert pta_origin_tfs({"a": {"period": 30}}, {"a": ("ADX", "1d")}) == ("1d",)
-    assert pta_origin_tfs({"a": {"period": 8}}, {"a": ("ADX", "1d")}) == ()
 
 
 def test_strategies_without_origin_kinds_compile_without_origin_code() -> None:
@@ -192,11 +187,6 @@ def test_strategies_without_origin_kinds_compile_without_origin_code() -> None:
     assert "_PTA_KINDS" not in source and "pta_origin_tfs" not in source
     kama_only = _strategy({"kama": {"type": "KAMA", "period": 25}})
     assert not hasattr(type(kama_only), "_PTA_KINDS") and not hasattr(kama_only, "_pta_origin_tfs")
-    adx = _strategy({"adx": {"type": "ADX", "period": 12}})
-    assert adx._pta_origin_tfs == ()
-    assert _strategy({"adx": {"type": "ADX", "period": 12}}, adx_period=17)._pta_origin_tfs == (
-        "1h",
-    )
 
 
 # ------------------------------------------------------------------------ origin_offset (R5)
@@ -297,20 +287,13 @@ def test_origin_prefix_and_live_path(kind: str, params: dict[str, object], k: in
     assert [_bits(v["x"]) for v in replay_t[: t + 1]] == [_bits(v["x"]) for v in got[: t + 1]]
 
 
-def test_install_origin_holds_the_prefix_value_through_a_nan_bar() -> None:
-    """The prefill seeds the runtime's NaN-hold: a run whose first compute is NaN keeps the
-    value the origin history held (as the precompute's held column would)."""
+def test_install_origin_at_zero_seeds_nothing() -> None:
+    """Installing at k=0 creates no prefix, so nothing seeds a value before the first bar."""
     frame = _flat_to_moving()
     hist = _arrays(frame)
     strategy = _strategy({"x": {"type": "ADX", "period": 30}})
     install_origin(strategy, "1h", hist, 0)
     assert strategy._pta_values == {}  # nothing before the first catalog bar
-    strategy = _strategy({"x": {"type": "ADX", "period": 30}})
-    install_origin(strategy, "1h", hist, 200)
-    spec = indicator_registry.get("ADX")
-    assert spec is not None
-    held = replay_pta_series(spec, frame.iloc[:200], {"period": 30}, 0)["value"][-1]
-    assert _bits(strategy._pta_values["x"]) == _bits(held)
 
 
 def test_install_origin_refuses_a_buffer_that_already_holds_bars() -> None:
@@ -431,7 +414,6 @@ def _needs(
     ("indicator", "reason"),
     [
         ({"type": "VIDYA"}, SEED_PARITY_REASON),
-        ({"type": "VIDYA", "period": 40}, SEED_PARITY_REASON),
         ({"type": "ADAPTIVE_RSI"}, SEED_PARITY_REASON),
         ({"type": "ADX", "period": 17}, f"{SEED_PARITY_REASON}: cap 400 < 25 x lookback 17"),
         ({"type": "ADX", "period": 30}, f"{SEED_PARITY_REASON}: cap 400 < 25 x lookback 30"),

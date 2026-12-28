@@ -21,7 +21,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from vibe_quant.api.app import create_app
-from vibe_quant.api.schemas.paper_trading import PaperStartRequest
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
@@ -73,8 +72,14 @@ JOB_PID = 4242
 
 class Ctx:
     def __init__(
-        self, ac: AsyncClient, state: StateManager, jobs: BacktestJobManager, tmp: Path
+        self,
+        app: Any,
+        ac: AsyncClient,
+        state: StateManager,
+        jobs: BacktestJobManager,
+        tmp: Path,
     ) -> None:
+        self.app = app
         self.ac = ac
         self.state = state
         self.jobs = jobs
@@ -121,7 +126,7 @@ async def ctx(tmp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     app.state.ws_manager = ws
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        c = Ctx(ac, state, jobs, tmp_path)
+        c = Ctx(app, ac, state, jobs, tmp_path)
 
         def fake_start_job(
             run_id: int, job_type: str, command: list[str], log_file: str | None = None
@@ -138,13 +143,6 @@ async def ctx(tmp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 # ------------------------------------------------------------------- /start
-
-
-def test_start_request_defaults_to_testnet() -> None:
-    assert PaperStartRequest().testnet is True
-    assert PaperStartRequest().confirm_live is False
-    assert PaperStartRequest().start_fresh is False
-    assert PaperStartRequest().confirm_fresh_live is False
 
 
 async def test_start_from_validation_run_writes_runnable_config(ctx: Ctx) -> None:
@@ -566,7 +564,7 @@ async def test_live_start_probes_the_live_env_account(
     refused = await ctx.ac.post("/api/paper/start", json=payload)
 
     assert refused.status_code == 400, refused.text
-    assert seen == [account_id(BinanceTestnetConfig("lk", "ls", testnet=False))]
+    assert seen == [_api_account("lk", testnet=False)]
 
 
 @pytest.mark.parametrize(

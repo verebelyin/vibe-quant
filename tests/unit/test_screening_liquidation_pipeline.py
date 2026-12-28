@@ -78,8 +78,7 @@ def _dsl() -> Any:
 class _MarkMissingRunner:
     """Raises the mode-on integrity error the runner wraps a MarkDataMissing in."""
 
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
+    def __init__(self, **kwargs: Any) -> None: ...
 
     def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
         from vibe_quant.data.mark_bars import MarkDataMissing
@@ -98,8 +97,7 @@ class _ExitTimingRunner:
         "by_symbol": {"BTCUSDT": {"refined": 2, "kept_bar_close": 1}},
     }
 
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
+    def __init__(self, **kwargs: Any) -> None: ...
 
     def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
         return BacktestMetrics(parameters=params, sharpe_ratio=1.0, exit_timing=dict(self.NOTES))
@@ -108,8 +106,7 @@ class _ExitTimingRunner:
 class _PlainBoomRunner:
     """An ordinary strategy failure OUTSIDE the liquidation path (I7/I8)."""
 
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
+    def __init__(self, **kwargs: Any) -> None: ...
 
     def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
         raise ValueError("ordinary strategy failure")
@@ -130,19 +127,23 @@ def _install_fake_runner(monkeypatch: pytest.MonkeyPatch, runner_cls: type, work
     monkeypatch.setattr(pipeline_mod, "create_screening_pipeline", fake_factory)
 
 
+def _new_run(state: StateManager, strategy_id: int, parameters: dict[str, object]) -> int:
+    return state.create_backtest_run(
+        strategy_id=strategy_id,
+        run_mode="screening",
+        symbols=["BTCUSDT"],
+        timeframe="4h",
+        start_date="2024-01-01",
+        end_date="2024-03-01",
+        parameters=parameters,
+    )
+
+
 def _make_run(db: Path, parameters: dict[str, object]) -> int:
     state = StateManager(db)
     try:
         strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
-        return state.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2024-03-01",
-            parameters=parameters,
-        )
+        return _new_run(state, strategy_id, parameters)
     finally:
         state.close()
 
@@ -258,20 +259,9 @@ def test_save_results_writes_liquidation_only_when_on(tmp_path: Path) -> None:
     try:
         strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
 
-        def new_run(parameters: dict[str, object]) -> int:
-            return state.create_backtest_run(
-                strategy_id=strategy_id,
-                run_mode="screening",
-                symbols=["BTCUSDT"],
-                timeframe="4h",
-                start_date="2024-01-01",
-                end_date="2024-03-01",
-                parameters=parameters,
-            )
-
-        hit_run = new_run({"liquidation_mode": "isolated", "leverage": 50.0})
-        miss_run = new_run({"liquidation_mode": "cross", "leverage": 20.0})
-        off_run = new_run({})
+        hit_run = _new_run(state, strategy_id, {"liquidation_mode": "isolated", "leverage": 50.0})
+        miss_run = _new_run(state, strategy_id, {"liquidation_mode": "cross", "leverage": 20.0})
+        off_run = _new_run(state, strategy_id, {})
 
         on = ScreeningPipeline(
             dsl=_dsl(), liquidation=LiquidationSettings(mode="isolated", leverage=50.0)
@@ -351,19 +341,9 @@ def test_save_results_leaves_liquidation_null_for_sentinel_row(tmp_path: Path) -
     raise a sqlite3.ProgrammingError in save_sweep_results_batch.
     """
     db = tmp_path / "d1_sentinel.db"
+    run_id = _make_run(db, {"liquidation_mode": "isolated", "leverage": 50.0})
     state = StateManager(db)
     try:
-        strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
-        run_id = state.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2024-03-01",
-            parameters={"liquidation_mode": "isolated", "leverage": 50.0},
-        )
-
         ScreeningPipeline(
             dsl=_dsl(), liquidation=LiquidationSettings(mode="isolated", leverage=50.0)
         ).save_results(
@@ -468,19 +448,8 @@ async def test_save_results_writes_exit_timing_only_when_on(
     try:
         strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
 
-        def new_run(parameters: dict[str, object]) -> int:
-            return state.create_backtest_run(
-                strategy_id=strategy_id,
-                run_mode="screening",
-                symbols=["BTCUSDT"],
-                timeframe="4h",
-                start_date="2024-01-01",
-                end_date="2024-03-01",
-                parameters=parameters,
-            )
-
-        on_run = new_run({"liquidation_mode": "isolated", "leverage": 50.0})
-        off_run = new_run({})
+        on_run = _new_run(state, strategy_id, {"liquidation_mode": "isolated", "leverage": 50.0})
+        off_run = _new_run(state, strategy_id, {})
 
         ScreeningPipeline(
             dsl=_dsl(), liquidation=LiquidationSettings(mode="isolated", leverage=50.0)
@@ -532,6 +501,7 @@ async def test_save_results_writes_exit_timing_only_when_on(
 async def test_exit_timing_round_trips_db_and_api(tmp_path: Path) -> None:
     """E3: the DB JSON decodes to the notes dict and the API returns the same object."""
     db = tmp_path / "e3.db"
+    run_id = _make_run(db, {"liquidation_mode": "isolated", "leverage": 50.0})
     state = StateManager(db)
     notes = {
         "refined": 18,
@@ -542,16 +512,6 @@ async def test_exit_timing_round_trips_db_and_api(tmp_path: Path) -> None:
         },
     }
     try:
-        strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
-        run_id = state.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2024-03-01",
-            parameters={"liquidation_mode": "isolated", "leverage": 50.0},
-        )
         ScreeningPipeline(
             dsl=_dsl(), liquidation=LiquidationSettings(mode="isolated", leverage=50.0)
         ).save_results(
@@ -585,6 +545,7 @@ def test_save_results_leaves_exit_timing_null_for_sentinel_row(tmp_path: Path) -
     """E4: a -999 sentinel row stores NULL exit_timing (it never ran the engine), while
     the real row stores its JSON -- both rows set the key, so one batch has one key set."""
     db = tmp_path / "e4.db"
+    run_id = _make_run(db, {"liquidation_mode": "isolated", "leverage": 50.0})
     state = StateManager(db)
     notes = {
         "refined": 1,
@@ -592,16 +553,6 @@ def test_save_results_leaves_exit_timing_null_for_sentinel_row(tmp_path: Path) -
         "by_symbol": {"BTCUSDT": {"refined": 1, "kept_bar_close": 0}},
     }
     try:
-        strategy_id = state.create_strategy(name="liq_probe", dsl_config=_STRATEGY)
-        run_id = state.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2024-03-01",
-            parameters={"liquidation_mode": "isolated", "leverage": 50.0},
-        )
         ScreeningPipeline(
             dsl=_dsl(), liquidation=LiquidationSettings(mode="isolated", leverage=50.0)
         ).save_results(

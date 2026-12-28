@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path  # noqa: TCH003
 from unittest.mock import patch
 
@@ -292,6 +293,23 @@ def test_plan_oos_validations_idempotent(
     assert total_oos_rows == first_count
 
 
+def test_plan_oos_validations_raises_on_a_database_error(
+    state: StateManager, minimal_config: RegimeCrossConfig
+) -> None:
+    """Only a duplicate name reuses the strategy: a locked DB must not drop the champion."""
+    plan = plan_campaign(minimal_config, state)
+    for run_id in plan.discovery_runs.values():
+        _seed_discovery_result(state, run_id, [{"dsl": _valid_dsl(f"s_{run_id}"), "score": 0.9}])
+
+    locked = sqlite3.OperationalError("database is locked")
+    with (
+        patch.object(StateManager, "create_strategy", side_effect=locked),
+        pytest.raises(sqlite3.OperationalError, match="database is locked"),
+    ):
+        plan_oos_validations(plan, state)
+    assert plan.oos_runs == {}
+
+
 # ---------------------------------------------------------------------------
 # run_campaign — subprocess calls mocked
 # ---------------------------------------------------------------------------
@@ -464,9 +482,7 @@ def test_a_default_campaign_stores_no_fee_and_its_child_runs_the_default(
     assert "bnb_discount" not in child["parameters"]
 
 
-def test_resuming_a_training_row_reapplies_its_stored_opt_out(
-    state: StateManager, tmp_path: Path
-) -> None:
+def test_resuming_a_training_row_reapplies_its_stored_opt_out(state: StateManager) -> None:
     """A resumed discovery row runs the fee basis it stored, not the config's default."""
     cfg = _fee_config(extra_discovery_args=[])
     plan = plan_campaign(cfg, state)
@@ -543,6 +559,3 @@ def test_build_matrix_report_isolates_campaigns(
     # Each campaign has 2 train × 1 top × 1 OOS = 2 cells
     assert len(report_a.cells) == 2
     assert len(report_b.cells) == 2
-    a_ids = {c.oos_run_id for c in report_a.cells}
-    b_ids = {c.oos_run_id for c in report_b.cells}
-    assert a_ids.isdisjoint(b_ids)

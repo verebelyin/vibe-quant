@@ -10,17 +10,17 @@ path (``VIBE_QUANT_PTA_PRECOMPUTE=0``). Real BTCUSDT catalog bars: skipped when 
 from __future__ import annotations
 
 import dataclasses
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_screening_pta_precompute import ARCHIVE, CATALOG
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.validation.runner import ValidationRunner
 
-REPO = Path(__file__).resolve().parents[2]
-CATALOG = REPO / "data" / "catalog"
-ARCHIVE = REPO / "data" / "archive" / "raw_data.db"
+if TYPE_CHECKING:
+    from pathlib import Path
+
 _BAR_DIR = CATALOG / "data" / "bar"
 needs_catalog = pytest.mark.skipif(
     not (_BAR_DIR / "BTCUSDT-PERP.BINANCE-15-MINUTE-LAST-EXTERNAL").is_dir()

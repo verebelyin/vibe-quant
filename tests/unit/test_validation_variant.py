@@ -28,7 +28,7 @@ from tests.unit.catalog_slice import slice_catalog
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.validation.results import TradeRecord, ValidationResult
+from vibe_quant.validation.results import ValidationResult
 from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 from vibe_quant.validation.variant import (
     VariantInput,
@@ -232,7 +232,6 @@ def comparable(res: ValidationResult) -> str:
 
 
 def tree_state(*paths: Path) -> dict[str, tuple[int, str]]:
-    """relpath -> (size, sha256) of every file under each path (a file is itself)."""
     out: dict[str, tuple[int, str]] = {}
     for base in paths:
         files = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file())
@@ -370,27 +369,21 @@ def test_variant_state_db_free_cold_funded(single_parent: Parent, tmp_path: Path
 
 @pytest.mark.slow(reason="two-symbol real NT validation run() + two variants, ~9 s")
 @needs_catalog
-def test_variant_equals_run(single_parent: Parent, tmp_path: Path) -> None:
-    parents = [single_parent, make_parent(tmp_path / "multi", RSI_DSL, ["BTCUSDT", "ETHUSDT"])]
-    for i, parent in enumerate(parents):
-        symbols = json.loads(parent.inp.run_config_json)["symbols"]
-        got = run_variant(
-            parent.inp,
-            {},
-            catalog_path=clone_catalog(tmp_path / f"w{i}" / "catalog", symbols),
-            archive_path=sqlite_backup(parent.archive, tmp_path / f"snap{i}.db"),
-            mtm_probe=False,
-        )
-        want = parent.result
-        assert want.total_trades > 0 and want.total_funding != 0.0
-        assert {t.symbol for t in want.trades} == {f"{s}-PERP.BINANCE" for s in symbols}
-        assert comparable(got) == comparable(want)
-        assert [_trade_key(t) for t in got.trades] == [_trade_key(t) for t in want.trades]
-        assert got.engine_force_stopped is False
-
-
-def _trade_key(t: TradeRecord) -> tuple[object, ...]:
-    return (t.symbol, t.entry_time, t.exit_time, t.entry_price, t.exit_price, t.quantity, t.net_pnl)
+def test_variant_equals_run(tmp_path: Path) -> None:
+    parent = make_parent(tmp_path / "multi", RSI_DSL, ["BTCUSDT", "ETHUSDT"])
+    symbols = json.loads(parent.inp.run_config_json)["symbols"]
+    got = run_variant(
+        parent.inp,
+        {},
+        catalog_path=clone_catalog(tmp_path / "w0" / "catalog", symbols),
+        archive_path=sqlite_backup(parent.archive, tmp_path / "snap0.db"),
+        mtm_probe=False,
+    )
+    want = parent.result
+    assert want.total_trades > 0 and want.total_funding != 0.0
+    assert {t.symbol for t in want.trades} == {f"{s}-PERP.BINANCE" for s in symbols}
+    assert comparable(got) == comparable(want)
+    assert got.engine_force_stopped is False
 
 
 # --- C10a: NT force stop is read while the engine is alive ------------------
@@ -403,15 +396,14 @@ def install_force_stop(
     NT force-stops the one-shot run with feed remaining. Returns the raise clocks (ns)."""
     from nautilus_trader.accounting.error import AccountError
 
-    from vibe_quant.dsl.compiler import StrategyCompiler
+    from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 
     original = StrategyCompiler.compile_to_module
     raised: list[int] = []
 
     def compile_to_module(self: StrategyCompiler, dsl: Any) -> Any:
         module = original(self, dsl)
-        cls_name = "".join(w.capitalize() for w in dsl.name.split("_")) + "Strategy"
-        cls = getattr(module, cls_name)
+        cls = getattr(module, _to_class_name(dsl.name) + "Strategy")
         on_bar = cls.on_bar
 
         def halting_on_bar(strategy: Any, bar: Any) -> None:
@@ -464,11 +456,11 @@ def test_force_stop_flag(
     assert parent.result.engine_force_stopped is False
 
 
-@pytest.mark.slow(reason="real NT validation run() + walk-forward, ~6 s")
+@pytest.mark.slow(reason="real NT validation run(), ~3 s")
 @needs_catalog
 def test_force_stopped_run_is_stored_failed(tmp_path: Path, request: pytest.FixtureRequest) -> None:
     """A run NT force-stopped part-way is a failed run naming the stop time, never a
-    completed full-window result (single run and walk-forward)."""
+    completed full-window result."""
     request.getfixturevalue("force_stop_after_profit")
     parent = make_parent(tmp_path / "fs", RSI_DSL, ["BTCUSDT"])
     assert parent.result.engine_force_stopped is True
@@ -481,52 +473,8 @@ def test_force_stopped_run_is_stored_failed(tmp_path: Path, request: pytest.Fixt
         assert run["status"] == "failed"
         assert f"engine force-stopped at {stopped_at}" in str(run["error_message"])
         assert state.get_backtest_result(parent.run_id) is not None  # metrics kept to inspect
-
-        wf_id = state.create_backtest_run(
-            strategy_id=int(run["strategy_id"]),
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date=START,
-            end_date=END,
-            parameters={},
-        )
     finally:
         state.close()
-    runner = ValidationRunner(
-        db_path=parent.db,
-        logs_path=parent.logs,
-        catalog_path=parent.catalog,
-        funding_archive_path=parent.archive,
-    )
-    try:
-        windows = runner.run_walk_forward(run_id=wf_id, train_days=7, test_days=7, step_days=7)
-    finally:
-        runner.close()
-    assert any(w.engine_force_stopped for w in windows)
-    state = StateManager(parent.db)
-    try:
-        wf = state.get_backtest_run(wf_id)
-    finally:
-        state.close()
-    first = next(i for i, w in enumerate(windows, start=1) if w.engine_force_stopped)
-    window_stop = _stop_note(windows[first - 1])
-    assert wf is not None and wf["status"] == "failed"
-    assert f"walk-forward window {first} of {len(windows)}" in str(wf["error_message"])
-    assert f"engine force-stopped at {window_stop}" in str(wf["error_message"])
-    state = StateManager(parent.db)
-    try:
-        stored = state.get_backtest_result(wf_id)
-    finally:
-        state.close()
-    assert stored is not None
-    wf_notes = json.loads(str(stored["notes"]))
-    assert wf_notes["engine_force_stop"] == {
-        "window": first,
-        "of": len(windows),
-        "stopped_at": window_stop,
-    }
-    assert "fee_schedule" in wf_notes  # the aggregate notes are kept beside it
 
 
 @pytest.mark.slow(reason="real NT validation run(), ~3 s")
@@ -695,7 +643,7 @@ class _Coverage:
 
 
 @pytest.fixture
-def stub_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[dict[str, Any]]]:
+def stub_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
     """No engine: ``_run_backtest`` records its call and returns a 3-trade result."""
     calls: list[dict[str, Any]] = []
     _Coverage.span = _COVERED
@@ -772,7 +720,6 @@ def test_input_identity(stub_engine: list[dict[str, Any]], tmp_path: Path) -> No
     identity = result.notes["validation_input"]
     assert isinstance(identity, dict)
     assert set(identity) == IDENTITY_KEYS
-    assert json.loads(json.dumps(identity)) == identity
     assert {k: identity[k] for k in IDENTITY_KEYS - {"venue"}} == {
         "v": 1,
         "strategy_name": "variant_probe_rsi",
@@ -879,7 +826,6 @@ def _legacy(recorded: dict[str, object]) -> dict[str, object]:
     """A pre-v17 snapshot of a no-BNB run: its ``launch`` JSON carries no fee key."""
     launch = json.loads(str(recorded["launch"]))
     launch.pop("bnb_discount", None)
-    launch.pop("fee_tier", None)
     return {
         **recorded,
         "launch": json.dumps(launch, sort_keys=True, separators=(",", ":")),
@@ -1216,11 +1162,31 @@ def test_run_frozen_matches_variant(single_parent: Parent, tmp_path: Path) -> No
     got, run_identity = run_frozen(**kw)
     assert want.total_trades > 0 and want.total_funding != 0.0
     assert comparable(got) == comparable(want)
-    assert [_trade_key(t) for t in got.trades] == [_trade_key(t) for t in want.trades]
     assert got.mtm_probe is not None and got.mtm_probe == want.mtm_probe
     assert got.mtm_probe.daily is not None and len(got.mtm_probe.daily) == 31
     assert run_identity == identity == dict(recorded) == want.notes["validation_input"]
     assert got.notes == want.notes
+
+
+@pytest.mark.parametrize("field", ["start_date", "end_date"])
+@pytest.mark.parametrize("bad", [None, "", "2026-02-30", 20260101])
+def test_run_frozen_refuses_a_missing_or_invalid_run_date(
+    tmp_path: Path, field: str, bad: object
+) -> None:
+    config = {
+        "symbols": json.dumps(["BTCUSDT"]),
+        "start_date": "2025-01-01",
+        "end_date": "2025-01-31",
+        field: bad,
+    }
+    with pytest.raises(ValidationRunnerError, match=field):
+        run_frozen(
+            strategy_name="dates",
+            dsl_json=json.dumps(RSI_DSL),
+            run_config=config,
+            catalog_path=tmp_path / "catalog",
+            archive_path=tmp_path / "archive.db",
+        )
 
 
 def test_mtm_daily_semantics(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -72,11 +72,6 @@ def _make_cross_chrom(
     )
 
 
-# ---------------------------------------------------------------------------
-# 1. DSL emission
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("ma_kind", sorted(MA_POOL.keys()))
 def test_cross_chrom_emits_two_indicators_for_every_ma_kind(ma_kind: str) -> None:
     """Every MA in the pool must emit a well-formed two-leg DSL."""
@@ -102,11 +97,6 @@ def test_cross_chrom_emits_two_indicators_for_every_ma_kind(ma_kind: str) -> Non
     assert f"{fast_keys[0]} > {slow_keys[0]}" in entry_long
 
 
-# ---------------------------------------------------------------------------
-# 3. Source compile
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("ma_kind", sorted(MA_POOL.keys()))
 def test_cross_dsl_compiles_to_source_with_both_legs(ma_kind: str) -> None:
     chrom = _make_cross_chrom(ma_kind, 10.0, 30.0)
@@ -125,11 +115,6 @@ def test_cross_dsl_compiles_to_source_with_both_legs(ma_kind: str) -> None:
     assert f"{fast_name} > {slow_name}" in source
 
 
-# ---------------------------------------------------------------------------
-# 4. Module import
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("ma_kind", sorted(MA_POOL.keys()))
 def test_cross_dsl_compiles_to_importable_module(ma_kind: str) -> None:
     chrom = _make_cross_chrom(ma_kind, 10.0, 30.0)
@@ -144,11 +129,6 @@ def test_cross_dsl_compiles_to_importable_module(ma_kind: str) -> None:
     config_cls = getattr(module, f"{camel}Config", None)
     assert strategy_cls is not None
     assert config_cls is not None
-
-
-# ---------------------------------------------------------------------------
-# 5. Round-trip serialization
-# ---------------------------------------------------------------------------
 
 
 def test_cross_chrom_roundtrip_serialization_still_compiles() -> None:
@@ -169,11 +149,6 @@ def test_cross_chrom_roundtrip_serialization_still_compiles() -> None:
     StrategyCompiler().compile_to_module(validate_strategy_dict(dsl_a))
 
 
-# ---------------------------------------------------------------------------
-# 6. Repair keeps it compilable
-# ---------------------------------------------------------------------------
-
-
 def test_repair_keeps_degenerate_cross_compilable() -> None:
     """A chromosome with swapped periods must repair cleanly and still compile."""
     chrom = _make_cross_chrom("KAMA", 30.0, 10.0)
@@ -185,11 +160,6 @@ def test_repair_keeps_degenerate_cross_compilable() -> None:
     dsl_dict["timeframe"] = "5m"
     dsl_dict["name"] = "e2e_repaired"
     StrategyCompiler().compile_to_module(validate_strategy_dict(dsl_dict))
-
-
-# ---------------------------------------------------------------------------
-# 7. Mutation fuzz — every mutant must still compile
-# ---------------------------------------------------------------------------
 
 
 def test_mutation_fuzz_every_mutant_compiles() -> None:
@@ -208,11 +178,6 @@ def test_mutation_fuzz_every_mutant_compiles() -> None:
         dsl = validate_strategy_dict(dsl_dict)
         source = compiler.compile(dsl)
         assert "class " in source
-
-
-# ---------------------------------------------------------------------------
-# Edge case 1 — cross genes in BOTH entry and exit slots of one chromosome
-# ---------------------------------------------------------------------------
 
 
 def test_entry_and_exit_cross_coexist() -> None:
@@ -244,11 +209,6 @@ def test_entry_and_exit_cross_coexist() -> None:
     StrategyCompiler().compile_to_module(dsl)
 
 
-# ---------------------------------------------------------------------------
-# Edge case 2 — boundary periods (pool min/max and tight adjacency)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("ma_kind", "p_fast", "p_slow"),
     [
@@ -266,11 +226,6 @@ def test_boundary_periods_compile(ma_kind: str, p_fast: float, p_slow: float) ->
     dsl_dict["timeframe"] = "5m"
     dsl_dict["name"] = f"e2e_boundary_{ma_kind.lower()}_{int(p_fast)}_{int(p_slow)}"
     StrategyCompiler().compile_to_module(validate_strategy_dict(dsl_dict))
-
-
-# ---------------------------------------------------------------------------
-# Edge case 3 — direction=BOTH emits cross to both long and short entries
-# ---------------------------------------------------------------------------
 
 
 def test_direction_both_emits_cross_to_long_and_short() -> None:
@@ -300,11 +255,6 @@ def test_direction_both_emits_cross_to_long_and_short() -> None:
     StrategyCompiler().compile_to_module(validate_strategy_dict(dsl_dict))
 
 
-# ---------------------------------------------------------------------------
-# Edge case 4 — every valid cross op compiles
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("op", _MA_CONDITION_TYPES, ids=lambda c: c.value)
 def test_every_cross_op_compiles(op: ConditionType) -> None:
     chrom = _make_cross_chrom("KAMA", 10.0, 30.0)
@@ -318,11 +268,6 @@ def test_every_cross_op_compiles(op: ConditionType) -> None:
     dsl_dict["timeframe"] = "5m"
     dsl_dict["name"] = f"e2e_op_{op.value.replace('>', 'gt').replace('<', 'lt')}"
     StrategyCompiler().compile_to_module(validate_strategy_dict(dsl_dict))
-
-
-# ---------------------------------------------------------------------------
-# Edge case 5 — crossover of two cross parents preserves invariant + compiles
-# ---------------------------------------------------------------------------
 
 
 def test_crossover_of_two_cross_parents_compiles() -> None:

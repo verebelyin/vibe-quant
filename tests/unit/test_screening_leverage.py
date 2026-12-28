@@ -1,8 +1,6 @@
 """One leverage, every mode: the screening venue and the liquidation scan follow ``leverage``.
 
-Contract rows C1-C5 and C13 (job 20261014-honest-lev). Today the
-screening venue ignores the value unless liquidation is on; after T1 the venue runs at it in
-EVERY mode and mode off never imports the liquidation package.
+Contract rows C1-C5 and C13 (job 20261014-honest-lev).
 
 regression: vibe-quant-6wq6w
 """
@@ -15,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from tests.unit.test_overfitting_liquidation import _NoTicks, _seed_run
+from tests.unit.overfitting_harness import NoTicks, seed_run_db
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import (
@@ -49,6 +47,18 @@ def _runner(
     return runner
 
 
+class _Cap:
+    """NTScreeningRunner stand-in: records the init kwargs and returns fixed metrics."""
+
+    captured: list[dict[str, object]] = []
+
+    def __init__(self, **kwargs: object) -> None:
+        _Cap.captured.append(kwargs)
+
+    def __call__(self, _params: dict[str, object]) -> object:
+        return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
+
+
 # ------------------------------------------------------------------ C1: default
 
 
@@ -66,6 +76,7 @@ def test_off_leverage_never_imports_the_liquidation_package() -> None:
         "from vibe_quant.screening.nt_runner import NTScreeningRunner\n"
         "r = NTScreeningRunner({}, ['BTCUSDT'], '2025-01-01', '2025-01-02', "
         "launch=LaunchSettings(liquidation=LiquidationSettings(leverage=3)))\n"
+        "r._all_timeframes, r._resolved_catalog_path = set(), None\n"
         "assert r._venue_config().default_leverage == Decimal('3')\n"
         "cache = NS(positions=list, position_snapshots=list, bars=list)\n"
         "engine = NS(kernel=NS(cache=cache))\n"
@@ -107,22 +118,14 @@ def test_wfa_rerun_uses_the_stored_off_leverage(
     import vibe_quant.screening.pipeline as sp
     from vibe_quant.overfitting.nt_runner import NTWFARunner
 
-    captured: list[dict[str, object]] = []
-
-    class _Cap:
-        def __init__(self, **kwargs: object) -> None:
-            captured.append(kwargs)
-
-        def __call__(self, _params: dict[str, object]) -> object:
-            return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
-
+    _Cap.captured.clear()
     monkeypatch.setattr(ntr, "NTScreeningRunner", _Cap)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: _NoTicks())
-    db = _seed_run(tmp_path, parameters={"leverage": 3})
+    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: NoTicks())
+    db = seed_run_db(tmp_path, parameters={"leverage": 3})
     NTWFARunner(run_id=42, db_path=db).backtest("x", date(2024, 2, 1), date(2024, 3, 1), {})
 
-    assert captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
-    assert captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]
+    assert _Cap.captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
+    assert _Cap.captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]
 
 
 def test_cv_rerun_uses_the_stored_off_leverage(
@@ -133,21 +136,13 @@ def test_cv_rerun_uses_the_stored_off_leverage(
     import vibe_quant.screening.pipeline as sp
     from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 
-    captured: list[dict[str, object]] = []
-
-    class _Cap:
-        def __init__(self, **kwargs: object) -> None:
-            captured.append(kwargs)
-
-        def __call__(self, _params: dict[str, object]) -> object:
-            return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
-
+    _Cap.captured.clear()
     monkeypatch.setattr(ntr, "NTScreeningRunner", _Cap)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: _NoTicks())
+    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: NoTicks())
     monkeypatch.setattr(NTPurgedKFoldRunner, "_load_bar_timestamps", lambda _self: None)
-    db = _seed_run(tmp_path, parameters={"leverage": 3})
+    db = seed_run_db(tmp_path, parameters={"leverage": 3})
     runner = NTPurgedKFoldRunner(run_id=42, db_path=db, catalog_path=tmp_path / "catalog")
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
 
-    assert captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
-    assert captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]
+    assert _Cap.captured[0]["launch"].liquidation.leverage == 3.0  # type: ignore[union-attr]
+    assert _Cap.captured[0]["launch"].fee_schedule == FeeSchedule()  # type: ignore[union-attr]

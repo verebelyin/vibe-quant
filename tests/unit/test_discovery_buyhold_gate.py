@@ -17,26 +17,21 @@ it on the mark-to-market series. Seed / params found by porting
 from __future__ import annotations
 
 import json
-from array import array
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from tests.unit.test_audit_discovery_gates import _chrom, _gates
+from tests.unit.test_discovery_buyhold import _dr
 from vibe_quant.discovery import buyhold
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.fitness import FitnessResult
-from vibe_quant.discovery.operators import (
-    ConditionType,
-    Direction,
-    StrategyChromosome,
-    StrategyGene,
-)
+from vibe_quant.discovery.operators import Direction
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline, DiscoveryResult
 from vibe_quant.metrics import (
     BarSeries,
     DailyReturns,
     LedgerEvent,
-    dense_daily_returns,
     mark_to_market_daily_returns,
     pnl_path,
     pool_daily_returns,
@@ -54,36 +49,6 @@ _DAY = buyhold.DAY_NS
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _gene(
-    ind: str,
-    params: dict[str, float],
-    cond: ConditionType = ConditionType.LT,
-    thr: float = 30.0,
-    sub: str | None = None,
-) -> StrategyGene:
-    return StrategyGene(ind, params, cond, thr, sub)
-
-
-def _chrom(**kw: Any) -> StrategyChromosome:
-    base: dict[str, Any] = {
-        "entry_genes": [_gene("RSI", {"period": 14.0})],
-        "exit_genes": [_gene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        "stop_loss_pct": 2.0,
-        "take_profit_pct": 4.0,
-        "direction": Direction.LONG,
-    }
-    base.update(kw)
-    # inydc: a BOTH chromosome carries its own short-side genes
-    if base["direction"] == Direction.BOTH:
-        base.setdefault(
-            "short_entry_genes", [_gene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)]
-        )
-        base.setdefault(
-            "short_exit_genes", [_gene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)]
-        )
-    return StrategyChromosome(**base)
 
 
 def _fit(**kw: Any) -> FitnessResult:
@@ -127,19 +92,7 @@ def _nt(symbols: Sequence[str], agg: str = "portfolio") -> NTBacktestFn:
     return NTBacktestFn(list(symbols), "1d", "2024-01-01", "2025-01-01", symbol_agg=agg)
 
 
-def _gates(pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessResult]]) -> Any:
-    return pipe._apply_validation_gates(
-        top,
-        generations=[],
-        total_evaluated=10,
-        converged=False,
-        convergence_gen=None,
-    )
-
-
-def _flat_trending_prices(
-    symbols: Sequence[str], first: int, n: int, seed: int
-) -> dict[str, list[float]]:
+def _flat_trending_prices(symbols: Sequence[str], n: int, seed: int) -> dict[str, list[float]]:
     """Strong positive-drift closes -> a positive buy-and-hold bar."""
     rng = np.random.default_rng(seed)
     out: dict[str, list[float]] = {}
@@ -149,21 +102,15 @@ def _flat_trending_prices(
     return out
 
 
-def _drift_closes(
-    symbols: Sequence[str], mu: float, n: int = 60, seed: int = 7
-) -> dict[str, dict[int, float]]:
+def _drift_closes(symbols: Sequence[str], mu: float) -> dict[str, dict[int, float]]:
     """Daily closes with drift ``mu`` (positive -> B&H Sharpe > 0, negative -> < 0)."""
-    rng = np.random.default_rng(seed)
-    prices = {s: list(100.0 * np.cumprod(1.0 + rng.normal(mu, 0.005, size=n + 1))) for s in symbols}
+    rng = np.random.default_rng(7)
+    prices = {s: list(100.0 * np.cumprod(1.0 + rng.normal(mu, 0.005, size=61))) for s in symbols}
     return _closes_from(prices, _FIX_BASE)
 
 
 def _closes_from(prices: dict[str, list[float]], first: int) -> dict[str, dict[int, float]]:
     return {s: {first + k: float(p[k]) for k in range(len(p))} for s, p in prices.items()}
-
-
-def _dr(first_day: int, values: Sequence[float]) -> DailyReturns:
-    return DailyReturns(first_day, array("d", (float(v) for v in values)))
 
 
 # ---------------------------------------------------------------------------
@@ -196,25 +143,21 @@ def _fix_sim(px: np.ndarray) -> list[tuple[int, float, int, float, float]]:
     eq = 1.0
     pos = False
     qty = ep = 0.0
-    wait = 0
     ebar = 0
     trades: list[tuple[int, float, int, float, float]] = []
     for i in range(n):
-        if not pos and wait == 0:
+        if not pos:
             qty = eq / px[i]
             ep = px[i]
             ebar = i
             pos = True
             eq -= _FIX_FEE * qty * px[i]
-        elif not pos:
-            wait -= 1
         if pos:
             ch = px[i + 1] / ep - 1
             if ch >= _FIX_TP or ch <= -_FIX_SL or i == n - 1:
                 eq = eq + qty * (px[i + 1] - ep) - _FIX_FEE * qty * px[i + 1]
                 trades.append((ebar, float(ep), i + 1, float(px[i + 1]), float(qty)))
                 pos = False
-                wait = 0
     return trades
 
 
@@ -260,7 +203,13 @@ def _beta_fixture() -> tuple[
             real_events.append((_fix_day(ebar), -_FIX_FEE * q * epx))
             real_events.append((_fix_day(xbar), q * (xpx - epx) - _FIX_FEE * q * xpx))
         pc, pm = pnl_path(bars, events)
-        real_parts.append(dense_daily_returns(1.0, real_events, sns, ens))
+        # The realized balance: PnL booked only when a trade opens (fee) or closes.
+        real_events.sort()
+        real_ts = np.array([ts for ts, _ in real_events], dtype=np.int64)
+        real_pnl = np.cumsum([cash for _, cash in real_events])
+        real_parts.append(
+            mark_to_market_daily_returns(1.0, [(real_ts, real_pnl, real_pnl)], sns, ens)
+        )
         m = mark_to_market_daily_returns(1.0, [(bars.ts, pc, pm)], sns, ens)
         assert m is not None
         mtm_parts.append(m)
@@ -308,7 +257,7 @@ def test_pooled_tp_sl_beta_fixture_passes_realized_fails_gate() -> None:
 
 def test_worst_mode_beta_leg_rejected_despite_pooled_pass() -> None:
     symbols = ["AAAUSDT", "BBBUSDT"]
-    prices = _flat_trending_prices(symbols, _FIX_BASE, 60, seed=7)
+    prices = _flat_trending_prices(symbols, 60, seed=7)
     closes = _closes_from(prices, _FIX_BASE)
     first = _FIX_BASE + 1
     n = 60
@@ -346,7 +295,7 @@ def _worst_gate(
 
 def test_worst_mode_missing_symbol_map_rejects_despite_pooled_pass() -> None:
     symbols = ["AAAUSDT", "BBBUSDT"]
-    closes = _closes_from(_flat_trending_prices(symbols, _FIX_BASE, 60, seed=7), _FIX_BASE)
+    closes = _closes_from(_flat_trending_prices(symbols, 60, seed=7), _FIX_BASE)
     pool = _dr(_FIX_BASE + 1, [0.030 + 0.001 * (i % 2) for i in range(60)])  # Sharpe ~ 30
 
     # Control: same pooled series with a passing leg for every symbol survives.
@@ -367,7 +316,7 @@ def test_worst_mode_missing_symbol_map_rejects_despite_pooled_pass() -> None:
 
 def test_worst_mode_missing_one_leg_rejects_despite_pooled_pass() -> None:
     symbols = ["AAAUSDT", "BBBUSDT"]
-    closes = _closes_from(_flat_trending_prices(symbols, _FIX_BASE, 60, seed=7), _FIX_BASE)
+    closes = _closes_from(_flat_trending_prices(symbols, 60, seed=7), _FIX_BASE)
     pool = _dr(_FIX_BASE + 1, [0.030 + 0.001 * (i % 2) for i in range(60)])
 
     res = _worst_gate(
@@ -443,7 +392,7 @@ def test_both_candidate_faces_absolute_bar() -> None:
 
 def test_nt_fn_without_injected_closes_enforces(monkeypatch: MonkeyPatch) -> None:
     calls: list[list[str]] = []
-    closes = _closes_from(_flat_trending_prices(_FIX_SYMS, _FIX_BASE, 60, seed=7), _FIX_BASE)
+    closes = _closes_from(_flat_trending_prices(_FIX_SYMS, 60, seed=7), _FIX_BASE)
 
     def fake_load(symbols: Sequence[str], catalog: object) -> dict[str, dict[int, float]]:
         calls.append(list(symbols))
@@ -517,7 +466,7 @@ def test_champion_entry_and_notes_have_buy_hold() -> None:
     first = _FIX_BASE + 1
     n = 60
     strong = _dr(first, [0.030 + 0.001 * (i % 2) for i in range(n)])  # Sharpe >> bar
-    closes = _closes_from(_flat_trending_prices(["AAAUSDT"], _FIX_BASE, n, seed=7), _FIX_BASE)
+    closes = _closes_from(_flat_trending_prices(["AAAUSDT"], n, seed=7), _FIX_BASE)
     chrom = _chrom()
     fit = _fit(mtm_daily_returns=strong)
     pipe = DiscoveryPipeline(
@@ -614,10 +563,8 @@ def test_cli_buy_hold_gate_defaults_on_with_opt_out() -> None:
     assert args.require_buy_hold is False
 
 
-def _run_main(
-    tmp_path: Path, monkeypatch: MonkeyPatch, extra: list[str], canned: DiscoveryResult
-) -> tuple[dict[str, Any], list[DiscoveryConfig]]:
-    """Run the discovery CLI (mock) with the pipeline canned; return (notes, configs)."""
+def _run_main(tmp_path: Path, monkeypatch: MonkeyPatch, canned: DiscoveryResult) -> dict[str, Any]:
+    """Run the discovery CLI (mock) with the pipeline canned; return notes."""
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery import __main__ as cli
 
@@ -628,14 +575,6 @@ def _run_main(
     )
     sm.close()
 
-    configs: list[DiscoveryConfig] = []
-    real_init = DiscoveryPipeline.__init__
-
-    def init(self: DiscoveryPipeline, *args: Any, **kwargs: Any) -> None:
-        real_init(self, *args, **kwargs)
-        configs.append(self.config)
-
-    monkeypatch.setattr(DiscoveryPipeline, "__init__", init)
     monkeypatch.setattr(DiscoveryPipeline, "run", lambda self: canned)
     monkeypatch.setattr(
         "sys.argv",
@@ -663,7 +602,6 @@ def _run_main(
             "--db",
             str(db),
             "--mock",
-            *extra,
         ],
     )
     assert cli.main() == 0
@@ -671,7 +609,7 @@ def _run_main(
     row = sm.get_backtest_result(run_id)
     sm.close()
     assert row is not None
-    return json.loads(row["notes"]), configs
+    return json.loads(row["notes"])
 
 
 def test_main_persists_champion_buy_hold_record_and_gate_notes(
@@ -697,7 +635,7 @@ def test_main_persists_champion_buy_hold_record_and_gate_notes(
         buy_hold_records={kept.uid: record, dropped.uid: {"series": "mtm", "passed": False}},
         buy_hold_gate={"enforced": True},
     )
-    notes, _ = _run_main(tmp_path, monkeypatch, [], canned)
+    notes = _run_main(tmp_path, monkeypatch, canned)
 
     (top,) = notes["top_strategies"]
     assert top["buy_hold"] == record  # the champion's own record, not the rejected one's

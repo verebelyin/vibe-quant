@@ -21,21 +21,37 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.fixtures.metrics_archive import insert_metrics_day
+from tests.unit.fast_tier_harness import (
+    asof_column,
+    capture_nt_positions,
+    feed_reference,
+    wired_strategy,
+)
+from tests.unit.fast_tier_harness import (
+    bits as _bits,
+)
+from tests.unit.fast_tier_harness import (
+    fills as _fills,
+)
+from tests.unit.fast_tier_harness import (
+    frame as _frame,
+)
+from tests.unit.fast_tier_harness import (
+    ts_init as _ts_init,
+)
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
-from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.indicators import (
     IndicatorSpec,
     indicator_registry,
     pta_buffer_cap,
     pta_lookback,
 )
-from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.dsl.pta_buffer import PtaBuffer
 from vibe_quant.dsl.pta_replay import PtaReplayUnsupported, asof_context_columns, bar_close_ns
 from vibe_quant.fast_tier import fallbacks
 from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
-from vibe_quant.fast_tier.signals import Signals, compute_signals, load_bars
+from vibe_quant.fast_tier.signals import compute_signals, load_bars
 
 if TYPE_CHECKING:
     from nautilus_trader.model.data import Bar
@@ -53,40 +69,6 @@ needs_catalog = pytest.mark.skipif(
 needs_archive = pytest.mark.skipif(not ARCHIVE.is_file(), reason="needs the taker kline archive")
 
 
-@pytest.fixture
-def _aux_data() -> Any:
-    """Point aux lookups at the repo catalog/archive and restore the globals after."""
-    aux_data.configure(ARCHIVE, CATALOG)
-    try:
-        yield
-    finally:
-        aux_data.configure(None, None)
-
-
-# ---------------------------------------------------------------------------
-# Harness: a compiled strategy wired onto the generated context path.
-# ---------------------------------------------------------------------------
-
-
-def _compiled(indicators: dict[str, dict[str, Any]], entry: str, exit_: str) -> tuple[type, Any]:
-    """The generated 1m strategy class and its config instance for these conditions."""
-    dsl = validate_strategy_dict(
-        {
-            "name": "taker_asof",
-            "timeframe": "1m",
-            "indicators": indicators,
-            "entry_conditions": {"long": [entry]},
-            "exit_conditions": {"long": [exit_]},
-            "stop_loss": {"type": "fixed_pct", "percent": 0.8},
-            "take_profit": {"type": "fixed_pct", "percent": 1.0},
-        }
-    )
-    module = StrategyCompiler().compile_to_module(dsl)
-    cls = next(v for k, v in vars(module).items() if k.endswith("Strategy") and k != "Strategy")
-    config_cls = getattr(module, cls.__name__.removesuffix("Strategy") + "Config")
-    return cls, config_cls(instrument_id=INSTRUMENT_ID)
-
-
 def _strategy(
     indicators: dict[str, dict[str, Any]],
     entry: str,
@@ -94,22 +76,9 @@ def _strategy(
     cap: int,
 ) -> Any:
     """A generated strategy whose ``_pta_*`` state mirrors what its ``__init__`` builds."""
-    cls, config = _compiled(indicators, entry, exit_)
-    harness = type("Wired", (cls,), {"config": config})
-    inst: Any = harness.__new__(harness)
-    params = {
-        name: {k: v for k, v in cfg.items() if k != "type"} for name, cfg in indicators.items()
-    }
-    lookbacks = {name: pta_lookback(cfg["type"], params[name]) for name, cfg in indicators.items()}
-    inst._pta_values = {}
-    inst._prev_values = {}
-    inst._last_close = 0.0
-    inst._pta_params = params
-    inst._pta_lookback = lookbacks
-    inst._pta_buffer_cap = {"1m": cap}
-    inst._pta_bufs = {"1m": PtaBuffer(cap, with_close_ns=True)}
-    inst._pta_step_ns = {"1m": MIN}
-    return inst
+    return wired_strategy(
+        indicators, instrument_id=INSTRUMENT_ID, entry=entry, exit_=exit_, cap=cap
+    )
 
 
 def _taker_strategy(period: int) -> Any:
@@ -126,23 +95,6 @@ def _zec_bars(start: str, end: str, limit: int | None = None) -> list[Bar]:
     return bars if limit is None else bars[:limit]
 
 
-def _frame(bars: list[Bar]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            c: [float(getattr(b, c)) for b in bars]
-            for c in ("open", "high", "low", "close", "volume")
-        }
-    )
-
-
-def _ts_init(bars: list[Bar]) -> np.ndarray:
-    return np.fromiter((int(b.ts_init) for b in bars), dtype=np.int64, count=len(bars))
-
-
-def _bits(values: Any) -> np.ndarray:
-    return np.asarray(values, dtype=np.float64).view(np.int64)
-
-
 def _drive_generated(strategy: Any, bars: list[Bar]) -> list[dict[str, float]]:
     """``_pta_values`` snapshot after each bar's REAL generated ``_feed_pta_buffer``."""
     out: list[dict[str, float]] = []
@@ -156,52 +108,9 @@ def _asof_column(
     bars: list[Bar], period: int, frame: pd.DataFrame | None = None
 ) -> tuple[np.ndarray, int]:
     frame = _frame(bars) if frame is None else frame
-    [(key, column, first)] = asof_context_columns(
-        {"ti": {"period": period}},
-        {"ti": ("TAKER_IMBALANCE", "1m")},
-        "1m",
-        frame,
-        bar_close_ns(_ts_init(bars), MIN),
-        INSTRUMENT_ID,
+    return asof_column(
+        "ZECUSDT", "TAKER_IMBALANCE", {"period": period}, frame, bar_close_ns(_ts_init(bars), MIN)
     )
-    assert key == "ti"
-    assert frame.attrs == {}, "the shared frame must not be mutated"
-    return column, first
-
-
-def _feed_reference(strategy: Any, bars: list[Bar]) -> Signals:
-    """``compute_signals``' loop with the values the generated feed writes (NT's own)."""
-    n = len(bars)
-    ready = np.zeros(n, dtype=bool)
-    le = np.zeros(n, dtype=bool)
-    se = np.zeros(n, dtype=bool)
-    lx = np.zeros(n, dtype=bool)
-    sx = np.zeros(n, dtype=bool)
-    checks = [
-        getattr(strategy, name, None)
-        for name in (
-            "_check_long_entry",
-            "_check_short_entry",
-            "_check_long_exit",
-            "_check_short_exit",
-        )
-    ]
-    for i, bar in enumerate(bars):
-        strategy._feed_pta_buffer("1m", bar)
-        strategy._last_close = float(bar.close)
-        if not strategy._indicators_ready():
-            continue
-        ready[i] = True
-        for out, check in zip((le, se, lx, sx), checks, strict=True):
-            if check is not None:
-                out[i] = check(bar)
-        strategy._update_prev_values(bar)
-    return Signals(ready, le, se, lx, sx)
-
-
-# ---------------------------------------------------------------------------
-# The as-of column == the generated per-bar feed, bit for bit.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow(reason="the generated feed replayed bar by bar over real data")
@@ -223,11 +132,6 @@ def test_asof_column_equals_generated_feed_bar_for_bar(_aux_data: None) -> None:
     fed = np.array([values["ti"] for values in stream], dtype=np.float64)
     assert np.array_equal(_bits(fed), _bits(column)), "as-of column diverged from NT's feed"
     assert int(np.isnan(column).sum()) == 0
-
-
-# ---------------------------------------------------------------------------
-# The as-of close time is the generated ``((ts_init + step//2)//step)*step``.
-# ---------------------------------------------------------------------------
 
 
 @needs_catalog
@@ -262,18 +166,13 @@ def test_bar_close_ns_floors_at_and_rounds_up_half_a_step() -> None:
     assert got == [120 * MIN, 120 * MIN, 120 * MIN, 121 * MIN]
 
 
-# ---------------------------------------------------------------------------
-# NaN is a value (never held) and readiness starts at ``lookback - 1``.
-# ---------------------------------------------------------------------------
-
-
 @needs_catalog
 @needs_archive
 def test_nan_bar_is_not_held_and_blocks_entry(_aux_data: None) -> None:
     """ZEC 2025-08-29 has 15 zero-volume klines: exactly 15 NaN bars, and no entry on them."""
     bars = _zec_bars("2025-08-29", "2025-08-30")
     assert len(bars) == 1440
-    reference = _feed_reference(_taker_strategy(5), bars)
+    reference, _ = feed_reference(_taker_strategy(5), bars, "ti")
     column, first = _asof_column(bars, 5)
 
     nan_rows = np.flatnonzero(np.isnan(column))
@@ -291,11 +190,6 @@ def test_nan_bar_is_not_held_and_blocks_entry(_aux_data: None) -> None:
     # TAKER's lookback is 1: the first bar is ready on both paths
     assert bool(reference.ready[0]) is True
     assert bool(fast.ready[0]) is True
-
-
-# ---------------------------------------------------------------------------
-# Unflagged context specs still fall back; missing aux data fails the run.
-# ---------------------------------------------------------------------------
 
 
 def test_unflagged_context_indicator_still_falls_back(
@@ -364,11 +258,6 @@ def test_missing_archive_fails_run_not_fallback(
     with pytest.raises(AuxDataUnavailableError, match="kline archive"):
         fn._run_single(genome, "2026-03-02", "2026-03-04")
     assert fallbacks.summary() == {"total": 0, "by_reason": {}}
-
-
-# ---------------------------------------------------------------------------
-# Every asof_context spec in the registry, default params, long run.
-# ---------------------------------------------------------------------------
 
 
 def _asof_specs() -> list[str]:
@@ -453,7 +342,7 @@ def _synthetic_zec_bars(day: datetime, n: int) -> list[Bar]:
 
 def _metrics_archive(path: Path, symbol: str, first: datetime, last: datetime) -> Path:
     """Contiguous 5-minute metrics rows of ``symbol`` in ``[first, last]`` (rng(5) values)."""
-    from vibe_quant.data.archive import MetricsFileMeta, RawDataArchive
+    from vibe_quant.data.archive import RawDataArchive
 
     step = timedelta(minutes=5)
     n = int((last - first) / step) + 1
@@ -468,10 +357,7 @@ def _metrics_archive(path: Path, symbol: str, first: datetime, last: datetime) -
     archive = RawDataArchive(path)
     try:
         for day, rows in sorted(by_day.items()):
-            meta = MetricsFileMeta(
-                f"{day}.zip", f"md5-{day}", "0" * 64, 1, None, len(rows), "ok", None
-            )
-            archive.insert_metrics_file(symbol, day, meta, rows)
+            insert_metrics_day(archive, symbol, day, rows)
     finally:
         archive.close()
     return path
@@ -551,11 +437,6 @@ def test_positioning_spec_equals_generated_stream_synthetic(name: str, tmp_path:
         aux_data.configure(None, None)
 
 
-# ---------------------------------------------------------------------------
-# End to end against the NT engine, zero fallbacks.
-# ---------------------------------------------------------------------------
-
-
 def _taker_willr() -> Any:
     from vibe_quant.discovery.operators import (
         ConditionType,
@@ -595,26 +476,6 @@ def _taker_roc_crosses() -> Any:
     )
 
 
-METRICS = ("total_trades", "total_return", "sharpe_ratio", "profit_factor", "max_drawdown")
-
-
-def _fills(positions: list[Any]) -> list[tuple[Any, ...]]:
-    out = []
-    for pos in sorted(positions, key=lambda p: int(p.ts_opened)):
-        for f in pos.events:
-            out.append(
-                (
-                    int(f.ts_event),
-                    f.order_side.name,
-                    f.order_type.name,
-                    str(f.last_qty),
-                    str(f.last_px),
-                    str(f.commission),
-                )
-            )
-    return out
-
-
 @pytest.mark.slow(reason="real NT engine run compared against the fast tier")
 @needs_catalog
 @needs_archive
@@ -631,18 +492,7 @@ def test_taker_genome_matches_nt_with_no_fallback(
     genome: Any, start: str, end: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fills, every result value, MTM bytes equal to NT's; no NT fallback recorded."""
-    from vibe_quant.screening import nt_runner
-    from vibe_quant.validation.extraction import all_positions
-
-    captured: dict[str, list[Any]] = {}
-    original = nt_runner.NTScreeningRunner._extract_metrics
-
-    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
-        captured["positions"] = all_positions(engine)
-        return original(self, params, bt_result, engine, *a, **k)
-
-    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
-
+    captured = capture_nt_positions(monkeypatch)
     fallbacks.clear()
     fast_fn = FastBacktestFn(["ZECUSDT"], "1m", start, end, collect_daily_returns=True)
     fast = fast_fn._run_single(genome, start, end)
@@ -656,7 +506,6 @@ def test_taker_genome_matches_nt_with_no_fallback(
     assert fallbacks.summary() == {"total": 0, "by_reason": {}}
     assert nt["total_trades"] > 0
     assert nt_fills == fast_fills
-    assert {m: nt[m] for m in METRICS} == {m: fast[m] for m in METRICS}
     assert fast.keys() == nt.keys()
     for key in fast:
         if key == "mtm_daily_returns":
@@ -685,7 +534,6 @@ def test_three_taker_genomes_read_the_archive_once(
     never be re-read.
     """
     import sqlite3
-    from datetime import UTC, datetime
 
     from vibe_quant.data.archive import RawDataArchive
     from vibe_quant.discovery.operators import (
@@ -741,11 +589,6 @@ def test_three_taker_genomes_read_the_archive_once(
     assert len(aux_data._TAKER_KLINES) == 1
     assert fallbacks.summary() == {"total": 0, "by_reason": {}}
     aux_data._TAKER_KLINES.clear()
-
-
-# ---------------------------------------------------------------------------
-# The as-of path refuses malformed compute output instead of inventing values.
-# ---------------------------------------------------------------------------
 
 
 def test_asof_context_columns_rejects_malformed_compute_output() -> None:

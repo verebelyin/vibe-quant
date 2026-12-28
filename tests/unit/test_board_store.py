@@ -48,26 +48,21 @@ def _raw(
     channel: str,
     text: str,
     *,
-    re: str | None = None,
-    reply_to: str | None = None,
     labels: dict[str, str] | None = None,
-    profile: str | None = "w",
-    created: str = "2026-11-20T10:00:00.000Z",
-    deleted: bool = False,
 ) -> dict[str, object]:
     return {
         "id": mid,
         "channel": channel,
         "text": text,
-        "re": re,
-        "replyTo": reply_to,
+        "re": None,
+        "replyTo": None,
         "labels": labels or {},
-        "createdAt": created,
-        "deleted": deleted,
+        "createdAt": "2026-11-20T10:00:00.000Z",
+        "deleted": False,
         "by": {
-            "actor": f"local:user:me+{profile}",
+            "actor": "local:user:me+w",
             "principal": "local:user:me",
-            "profile": profile,
+            "profile": "w",
         },
     }
 
@@ -90,14 +85,9 @@ def _msg(**kw: object) -> dict[str, object]:
 
 def _plan(
     msg: dict[str, object],
-    job: str | None = None,
-    to_global: bool = False,
-    lookup: dict[str, dict[str, object]] | None = None,
-    ns: str = "",
+    lookup: dict[str, dict[str, object]],
 ) -> dict[str, object]:
-    return dict(
-        bs.plan_write(msg, job=job, to_global=to_global, lookup=lookup or {}, ns=ns)._asdict()
-    )
+    return dict(bs.plan_write(msg, job=None, to_global=False, lookup=lookup)._asdict())
 
 
 def test_write_retire_and_supersede_labels_and_side_effects() -> None:
@@ -109,14 +99,14 @@ def test_write_retire_and_supersede_labels_and_side_effects() -> None:
         reason="wrong\nafter " + "x" * 300,
         body="retired L-7: wrong",
     )
-    plan = _plan(retire, None, lookup={"L-7": target})
+    plan = _plan(retire, {"L-7": target})
     assert (plan["re"], plan["labels"]) == ("7", {"retires": "7"})
     effects = bs.side_effects(retire, "99", {"L-7": target})
     assert effects == [
         ("7", {"state": "retired", "reason": ("wrong after " + "x" * 300)[:200]}, None)
     ]
     sup = _msg(topic="gotchas", supersedes="L-7")
-    assert _plan(sup, None, lookup={"L-7": target})["labels"] == {
+    assert _plan(sup, {"L-7": target})["labels"] == {
         "state": "live",
         "supersedes": "7",
     }

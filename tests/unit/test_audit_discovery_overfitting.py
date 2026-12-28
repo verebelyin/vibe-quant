@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_overfitting_mtm_dsr import _screen
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.overfitting.dsr import DeflatedSharpeRatio, deannualize_sharpe
 from vibe_quant.overfitting.pipeline import OverfittingPipeline
 from vibe_quant.overfitting.types import FilterConfig
 from vibe_quant.overfitting.wfa import WalkForwardAnalysis, WFAConfig
 from vibe_quant.screening.grid import compute_pareto_front, filter_by_metrics, rank_by_sharpe
-from vibe_quant.screening.pipeline import ScreeningPipeline
 from vibe_quant.screening.types import BacktestMetrics, MetricFilters
 from vibe_quant.sizing_settings import SizingSettings
 
@@ -133,22 +133,6 @@ def _metrics(sr: float, trades: int = 100) -> BacktestMetrics:
         m.mtm_sharpe_daily = deannualize_sharpe(sr)
         m.mtm_skewness, m.mtm_kurtosis, m.mtm_days = 0.0, 3.0, 365
     return m
-
-
-def _screen(
-    results: list[BacktestMetrics], start: str = "2024-01-01", end: str = "2024-12-31"
-) -> Any:
-    from types import SimpleNamespace
-
-    pipe = ScreeningPipeline.__new__(ScreeningPipeline)
-    pipe.dsl = SimpleNamespace(name="x")  # type: ignore[assignment]
-    pipe._max_workers = 1
-    pipe._start_date, pipe._end_date = start, end
-    pipe._param_grid = [{"i": i} for i in range(len(results))]
-    it = iter(results)
-    pipe._runner = lambda params: next(it)  # type: ignore[assignment,misc]
-    pipe._stall_timeout_s = 600
-    return pipe.run(filters=MetricFilters())
 
 
 def test_screening_dsr_applied_to_single_survivor() -> None:
@@ -387,7 +371,9 @@ def test_cv_runner_forwards_each_candidates_params(
 
     cv_runner = NTPurgedKFoldRunner(rid, db, catalog_path=cat)
     p = OverfittingPipeline(db, cv_runner=cv_runner)
-    res = p.run(rid, config=FilterConfig.cv_only(), n_samples=cv_runner.n_samples)
+    res = p.run(
+        rid, config=FilterConfig(enable_dsr=False, enable_wfa=False), n_samples=cv_runner.n_samples
+    )
     p.close()
 
     by_period = {json.loads(c.parameters)["rsi_period"]: c for c in res.candidates}

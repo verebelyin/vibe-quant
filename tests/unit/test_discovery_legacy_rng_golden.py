@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from vibe_quant.discovery.fitness import preserve_global_random
 from vibe_quant.discovery.genome import chromosome_to_serializable
 from vibe_quant.discovery.mock_backtest import mock_backtest
 from vibe_quant.discovery.operators import (
@@ -56,11 +57,8 @@ GOLDEN: dict[str, tuple[str, str]] = {
 @pytest.fixture(autouse=True)
 def _restore_global_random() -> Iterator[None]:
     _ensure_pool()  # lazy pool build must not happen inside a seeded section
-    saved = random.getstate()
-    try:
+    with preserve_global_random():
         yield
-    finally:
-        random.setstate(saved)
 
 
 def _digest(text: str) -> str:

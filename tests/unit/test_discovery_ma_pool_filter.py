@@ -17,6 +17,7 @@ import random
 
 import pytest
 
+from tests.unit.test_discovery_fast_evaluator import _notes
 from tests.unit.test_discovery_pipeline import _make_config, _mock_backtest
 from vibe_quant.discovery import genome, operators
 from vibe_quant.discovery.operators import (
@@ -30,7 +31,7 @@ from vibe_quant.discovery.operators import (
     mutate,
     validate_indicator_pool,
 )
-from vibe_quant.discovery.pipeline import DiscoveryPipeline
+from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult
 
 _ALL_MA_NAMES = ["FRAMA", "KAMA", "VIDYA"]
 
@@ -57,11 +58,11 @@ def _ma_types(population: list[StrategyChromosome]) -> set[str]:
     return {gene.indicator_type for gene in _ma_genes_of(population)}
 
 
-def _evolve(population: list[StrategyChromosome], rounds: int = 20) -> list[StrategyChromosome]:
+def _evolve(population: list[StrategyChromosome]) -> list[StrategyChromosome]:
     """Twenty crossover+mutate rounds at full mutation rate (add/remove included)."""
     random.seed(20261019)
     pop = population
-    for _ in range(rounds):
+    for _ in range(20):
         children: list[StrategyChromosome] = []
         for i in range(0, len(pop) - 1, 2):
             child_a, child_b = crossover(pop[i], pop[i + 1])
@@ -129,29 +130,24 @@ class TestPoolWithoutMaNames:
 
 
 class TestSeedMaListsFiltered:
-    @pytest.mark.parametrize("ma_list", _MA_LISTS)
-    def test_forbidden_ma_gene_dropped_from_each_list_and_seed_admitted(self, ma_list: str) -> None:
+    @pytest.mark.parametrize(
+        "ma_lists",
+        [*[[name] for name in _MA_LISTS], _MA_LISTS],
+        ids=[*_MA_LISTS, "all_four"],
+    )
+    def test_forbidden_ma_gene_dropped_from_each_list_and_seed_admitted(
+        self, ma_lists: list[str]
+    ) -> None:
         random.seed(15)
         _filter_pool(["RSI", "VIDYA"])
 
-        population = initialize_population(4, seed_chromosomes=[_both_seed_with_kama_in([ma_list])])
+        population = initialize_population(4, seed_chromosomes=[_both_seed_with_kama_in(ma_lists)])
 
         seed = population[0]
         assert seed.direction is Direction.BOTH
-        assert getattr(seed, ma_list) == []
-        assert seed.entry_genes[0].indicator_type == "RSI"  # the seed itself was admitted
-
-    def test_seed_with_kama_in_all_four_lists_is_admitted_with_all_dropped(self) -> None:
-        random.seed(16)
-        _filter_pool(["RSI", "VIDYA"])
-
-        population = initialize_population(4, seed_chromosomes=[_both_seed_with_kama_in(_MA_LISTS)])
-
-        seed = population[0]
-        assert seed.direction is Direction.BOTH
-        assert seed.entry_genes[0].indicator_type == "RSI"
-        for name in _MA_LISTS:
+        for name in ma_lists:
             assert getattr(seed, name) == []
+        assert seed.entry_genes[0].indicator_type == "RSI"  # the seed itself was admitted
 
 
 class TestPoolWithVidya:
@@ -189,19 +185,10 @@ class TestPoolValidation:
 
 def test_run_notes_record_an_explicit_pool_and_default_runs_add_no_key() -> None:
     """A harness checks the pool the run recorded (scripts/research/power config_violations)."""
-    from vibe_quant.discovery.pipeline import DiscoveryResult
-    from vibe_quant.discovery.record import provenance_notes
-
     result = DiscoveryResult(
         generations=[], top_strategies=[], total_candidates_evaluated=10, converged=True,
         convergence_generation=1,
     )  # fmt: skip
-    kwargs = dict(
-        use_mock=True, eval_windows_count=1, eval_windows=None, symbol_agg="portfolio",
-        split_ratio=0.0, direction=None, cross_window_months=[], cross_window_min_sharpe=0.5,
-        wfa_oos_step_days=0, wfa_min_consistency=0.75, num_seeds=1, seed=42,
-        bootstrap_min_sharpe=0.0, holdout_min_sharpe=0.0, symbols=["BTCUSDT"],
-    )  # fmt: skip
-    explicit = provenance_notes(result, indicator_pool=["ROC", "RSI"], **kwargs)  # type: ignore[arg-type]
+    explicit = _notes(result, indicator_pool=["ROC", "RSI"])
     assert explicit["indicator_pool"] == ["ROC", "RSI"]
-    assert "indicator_pool" not in provenance_notes(result, **kwargs)  # type: ignore[arg-type]
+    assert "indicator_pool" not in _notes(result)

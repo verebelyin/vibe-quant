@@ -28,59 +28,27 @@ tests with a REAL thread live in ``test_paper_kill_switch_monitor.py``.
 regression: vibe-quant-s40h9
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
 import logging
 import sqlite3
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
-from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_audit_paper_node import _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
+from tests.unit.test_paper_halt_restore import _EmptyCache, _RiskEngine, seeded  # noqa: F401
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.guard import GuardState, HaltReason, TradingGuard, TradingGuardConfig
 from vibe_quant.paper.kill_switch_monitor import KillSwitchMonitor
 from vibe_quant.paper.node import PaperTradingNode
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 #: Leak markers: contain none of the redacted credential names, so a mutant that
 #: drops the class-only rule cannot hide behind them (impl-sb-watchlog-2).
 _LEAK = "ZZLEAK9"
 _CTX_LEAK = "QQLEAK7"
-
-
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run (liquidation off, leverage 5)."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
-
-
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    """Redirect NT's TradingNode to the recording fake (copy of the audit fixture)."""
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
 
 
 # --------------------------------------------------------------- fakes
@@ -194,19 +162,6 @@ class _RecordGuard:
         return True, "resumed"
 
 
-class _EmptyCache:
-    def positions_open(self, *args: Any, **kwargs: Any) -> list[Any]:
-        return []
-
-    def orders_open(self, *args: Any, **kwargs: Any) -> list[Any]:
-        return []
-
-
-class _RiskEngine:
-    def execute(self, command: object) -> None:
-        return None
-
-
 class _RealGuard(TradingGuard):
     """A real :class:`TradingGuard` with an injected cache: an unregistered Actor
     gets ``cache = None`` and ``_flatten`` would crash. Halt priorities here are
@@ -309,9 +264,6 @@ async def test_resume_refused_while_unreadable(seeded: dict[str, Any]) -> None:
         assert guard.calls == []
     finally:
         await node._shutdown()
-
-
-# --------------------------------------------------------------- K8
 
 
 async def test_startup_refuses_when_unreadable(
@@ -482,9 +434,6 @@ async def test_engaged_switch_escalates_fail_closed_halt(seeded: dict[str, Any])
         await node._shutdown()
 
 
-# --------------------------------------------------------------- K16
-
-
 async def test_state_parse_error_counts_as_failure(
     seeded: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -509,9 +458,6 @@ async def test_state_parse_error_counts_as_failure(
         )
     finally:
         await node._shutdown()
-
-
-# --------------------------------------------------------------- M4
 
 
 async def test_second_streak_re_halts_after_operator_resume(seeded: dict[str, Any]) -> None:

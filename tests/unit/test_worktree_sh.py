@@ -140,6 +140,6 @@ def test_records_start_sha_untracked_safe_and_review_range_equals_land_range(
     text = (job_dir / "prompts" / "rev-t1-1.md").read_text(encoding="utf-8")
     assert f"BASE {start}" in text
     task = land.Task("swarm/t1", None, tmp_path / "m.txt")  # type: ignore[attr-defined]
-    fork = land.task_fork(main, "job", task)  # type: ignore[attr-defined]
+    fork = land.task_fork_source(main, "job", task)[0]  # type: ignore[attr-defined]
     assert fork == start
     assert _git(main, "rev-list", f"{fork}..swarm/t1").split() == [own]

@@ -24,19 +24,16 @@ from tests.unit.test_audit_metrics_funding import _archive, empty_archive
 from vibe_quant.metrics import trade_win_rate
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.extraction import extract_results
-from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
+from vibe_quant.validation.funding import FundingCalculator
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
+
 _HOUR_NS = 3_600 * 1_000_000_000
 _BASE_NS = 1_735_689_600_000 * 1_000_000  # 2025-01-01T00:00:00Z
 _BTC = "BTCUSDT-PERP.BINANCE"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_funding_cache() -> None:
-    clear_rate_cache()
 
 
 def _closed(
@@ -44,11 +41,8 @@ def _closed(
     *,
     opened_hour: float = 7.0,
     closed_hour: float = 9.0,
-    qty: float = 0.5,
-    px: float = 10_000.0,
     entry_comm: float = 0.0,
 ) -> FakePosition:
-    """Closed-position stub: the fields both extractors read."""
     return FakePosition(
         id="P-CLOSED",
         instrument_id=_BTC,
@@ -56,9 +50,9 @@ def _closed(
         ts_closed=_BASE_NS + int(closed_hour * _HOUR_NS),
         events=[],
         realized_pnl=realized,
-        avg_px_open=px,
-        avg_px_close=px,
-        peak_qty=qty,
+        avg_px_open=10_000.0,
+        avg_px_close=10_000.0,
+        peak_qty=0.5,
         commission_list=[entry_comm],
     )
 
@@ -112,13 +106,17 @@ def _venue_config() -> SimpleNamespace:
 
 
 def _screening_runner(tmp_path: Path, *, archive: object | None = None) -> NTScreeningRunner:
-    return NTScreeningRunner(
+    runner = NTScreeningRunner(
         dsl_dict={},
         symbols=["BTCUSDT"],
         start_date="2025-01-01",
         end_date="2025-01-02",
         funding_archive_path=str(archive) if archive else str(empty_archive(tmp_path / "none.db")),  # type: ignore[arg-type]
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
+    return runner
 
 
 def _screening(
@@ -181,7 +179,6 @@ def test_funding_turns_realized_winner_into_loss_both_tiers(
     assert validation.trades[0].net_pnl == pytest.approx(-0.5)
     assert screening.win_rate == trade_win_rate([-0.5]) == 0.0
     assert validation.win_rate == 0.0
-    assert screening.win_rate != 1.0  # NT's stub reported the pre-funding winner as a win
 
 
 def test_open_mark_winner_counts_in_both_tiers(tmp_path: Path) -> None:
@@ -205,7 +202,6 @@ def test_open_mark_winner_counts_in_both_tiers(tmp_path: Path) -> None:
     assert validation.trades[0].net_pnl == pytest.approx(4.55)
     assert screening.win_rate == trade_win_rate([4.55]) == 1.0
     assert validation.win_rate == 1.0
-    assert screening.win_rate != 0.0  # NT's stub said 0.0 (an open position was a loser)
 
 
 def test_zero_trades_win_rate_zero_both_tiers(tmp_path: Path) -> None:
@@ -217,7 +213,6 @@ def test_zero_trades_win_rate_zero_both_tiers(tmp_path: Path) -> None:
     assert (screening.total_trades, validation.total_trades) == (0, 0)
     assert screening.win_rate == 0.0
     assert validation.win_rate == 0.0
-    assert validation.win_rate != 0.9
 
 
 def test_two_tiers_agree_on_mixed_closed_trades(tmp_path: Path) -> None:
@@ -236,6 +231,5 @@ def test_two_tiers_agree_on_mixed_closed_trades(tmp_path: Path) -> None:
         run_end_date="2025-01-02",
     )
 
-    assert trade_win_rate(pnls) == 0.5
     assert screening.win_rate == validation.win_rate == 0.5
     assert screening.win_rate == trade_win_rate(t.net_pnl for t in validation.trades)

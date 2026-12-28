@@ -23,73 +23,34 @@ regression: vibe-quant-6wq6w
 
 from __future__ import annotations
 
-import json
-from collections.abc import AsyncIterator  # noqa: TCH003
 from itertools import count
 from pathlib import Path  # noqa: TCH003
-from typing import Any  # noqa: TCH003
+from typing import TYPE_CHECKING, Any  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_discovery_promote import _create_discovery_run_with_results
+from tests.unit.api.test_launch_non_finite import _DISCOVERY_BODY
 from vibe_quant.api import mark_precheck
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.bar_loader import date_to_ns
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+
+if TYPE_CHECKING:
+    from httpx import AsyncClient
+
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
+
+pytestmark = pytest.mark.usefixtures("mark_precheck_calls")
 
 _STRATEGY_SEQ = count()
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(
-    tmp_db: Path,
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager, Path]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr, tmp_db
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
-@pytest.fixture(autouse=True)
-def mark_precheck_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
-    """Record the MARK-coverage precheck calls of a launch.
-
-    Every launch here would otherwise open the real ``data/catalog`` (a symlink
-    into the datasets, and stale MARK data would 422 a mode-on launch). The
-    recorded args are ``(catalog_path, symbols, start_ns, end_ns)``: a mode-on
-    launch must check the request's symbols, a mode-off launch must not check at
-    all.
-    """
-    calls: list[tuple[object, ...]] = []
-
-    def _record(*args: object) -> None:
-        calls.append(args)
-
-    monkeypatch.setattr(mark_precheck, "check_mark_coverage", _record)
-    return calls
+def client(
+    api_client: tuple[AsyncClient, StateManager, BacktestJobManager], tmp_db: Path
+) -> tuple[AsyncClient, StateManager, BacktestJobManager, Path]:
+    return (*api_client, tmp_db)
 
 
 def _launch_body(
@@ -255,14 +216,6 @@ async def test_mode_on_leverage_over_max_is_422(
 # --- E6/E7/E8: discovery launch ---
 
 
-_DISCOVERY_BODY: dict[str, object] = {
-    "symbols": ["BTCUSDT"],
-    "timeframes": ["4h"],
-    "population": 12,
-    "generations": 10,
-}
-
-
 async def test_discovery_default_leaves_params_and_argv_unchanged(
     client: tuple[AsyncClient, StateManager, BacktestJobManager, Path],
     mark_precheck_calls: list[tuple[object, ...]],
@@ -425,38 +378,11 @@ async def test_discovery_alias_equal_is_accepted(
 
 # --- RP1/RP2/RP3: promote & replay inheritance ---
 
-_GENOME_DSL: dict[str, object] = {
-    "name": "ga_liq_1",
-    "strategy_type": "momentum",
-    "entry_conditions": {"long": ["rsi < 30"]},
-    "exit_conditions": {"long": ["rsi > 70"]},
-}
-
 
 def _create_discovery_run(
     state: StateManager, *, notes_extra: dict[str, object] | None = None
 ) -> int:
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={"population": 20, "generations": 10},
-    )
-    state.update_backtest_run_status(run_id, "completed")
-    payload: dict[str, object] = {
-        "top_strategies": [{"dsl": dict(_GENOME_DSL), "score": 1.5, "trades": 42}]
-    }
-    if notes_extra:
-        payload.update(notes_extra)
-    state.conn.execute(
-        "INSERT INTO backtest_results (run_id, notes) VALUES (?, ?)",
-        (run_id, json.dumps(payload)),
-    )
-    state.conn.commit()
-    return run_id
+    return _create_discovery_run_with_results(state, symbols=["BTCUSDT"], notes_extra=notes_extra)
 
 
 _ABSENT = object()  # the notes key is not written at all (vs an explicit null)
@@ -596,11 +522,21 @@ async def test_sweep_response_exposes_optional_liquidation_fields(
         end_date="2025-02-01",
         parameters={"liquidation_mode": "isolated", "leverage": 20.0},
     )
-    state.save_sweep_result(
+    state.save_sweep_results_batch(
         run_id,
-        {"parameters": {"leverage": 20.0}, "liquidation_count": 3, "liquidation_forfeited": 1.5},
+        [
+            {
+                "parameters": {"leverage": 20.0},
+                "liquidation_count": 3,
+                "liquidation_forfeited": 1.5,
+            },
+            {
+                "parameters": {"leverage": 10.0},
+                "liquidation_count": None,
+                "liquidation_forfeited": None,
+            },
+        ],
     )
-    state.save_sweep_result(run_id, {"parameters": {"leverage": 10.0}})
 
     r = await ac.get(f"/api/results/runs/{run_id}/sweeps")
 

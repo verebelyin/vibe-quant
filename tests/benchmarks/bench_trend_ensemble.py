@@ -29,12 +29,7 @@ def _df(close: np.ndarray) -> pd.DataFrame:
 
 
 def bench_compute_fn(iterations: int = 20) -> float:
-    """Return average ms/call for a 2510-bar buffer with max_lookback=250.
-
-    The pandas rolling/shift path measured ~2.2-2.5 ms/call; the scipy
-    channel path brings that to ~0.7 ms, so 1.5 ms is a generous CI-noise
-    margin for the old unit-gate threshold.
-    """
+    """Return average ms/call for a 2510-bar buffer with max_lookback=250."""
     rng = np.random.RandomState(3)
     df = _df(100.0 + np.cumsum(rng.randn(2510)))
     params = {"max_lookback": 250}

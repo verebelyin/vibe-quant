@@ -44,13 +44,6 @@ SLOW = list(
 SIG = [5, 9, 13]
 
 
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
-
-
 def _walk(seed: int, n: int) -> pd.DataFrame:
     rng = np.random.RandomState(seed)
     return pd.DataFrame({"close": 100.0 + np.cumsum(rng.randn(n) * 0.5)})
@@ -98,8 +91,6 @@ def test_macd_port_matches_ta_macd() -> None:
     combos += [(40, 10, 5), (30, 21, 9), (26, 26, 9), (5, 8, 13), (3, 2, 1)]
     for f, s, g in combos:
         for n in sorted({3, s, max(f, s, g) - 1, max(f, s, g), s + g - 1, s + g, 60, 300}):
-            if n < 1:
-                continue
             for df in _frames(n):
                 _check(df, f, s, g)
 

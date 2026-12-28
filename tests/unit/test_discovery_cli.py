@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_discovery_holdout_notes import _create_discovery_run
 from tests.unit.test_run_discovery import drive_run_discovery
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import run as discovery_run
@@ -23,30 +24,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _create_discovery_run(db_path: Path) -> int:
-    state = StateManager(db_path)
-    strategy_id = state.create_strategy(
-        name="__test_discovery_cli__",
-        dsl_config={"type": "discovery"},
-        description="test strategy for discovery CLI",
-        strategy_type="discovery",
-    )
-    run_id = state.create_backtest_run(
-        strategy_id=strategy_id,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2025-01-01",
-        end_date="2025-02-01",
-        parameters={},
-    )
-    state.close()
-    return run_id
-
-
 @pytest.mark.slow(reason="a whole mock discovery run through main(): 1m bars, cross-window re-runs")
 def test_cross_window_metadata_persisted_to_notes(tmp_path: Path, monkeypatch) -> None:
-    """Discovery notes should retain direction and cross-window config."""
     db_path = tmp_path / "state.db"
     run_id = _create_discovery_run(db_path)
 
@@ -262,7 +241,6 @@ def test_walk_forward_efficiency_formula() -> None:
 
 
 def test_walk_forward_efficiency_none_when_no_wfa(tmp_path: Path, monkeypatch) -> None:
-    """WFA column stays NULL when WFA did not run."""
     db_path = tmp_path / "state.db"
     run_id = _create_discovery_run(db_path)
 
@@ -368,7 +346,6 @@ def test_multi_seed_preserves_validation_metadata_per_strategy(tmp_path: Path, m
 
 
 def test_guardrail_flags_default_to_enabled() -> None:
-    """Parser should default to bootstrap CI + DSR enabled, matching prior hardcoded behavior."""
     args = build_parser().parse_args(["--run-id", "1"])
     assert args.require_bootstrap_ci is True
     assert args.require_dsr is True
@@ -433,9 +410,7 @@ def test_main_marks_run_failed_when_every_evaluation_raises(
     db_path = tmp_path / "state.db"
     run_id = _create_discovery_run(db_path)
     monkeypatch.setattr("vibe_quant.discovery.run._mock_backtest", _always_raises)
-    monkeypatch.setattr(
-        "sys.argv", _seed_argv(db_path, run_id, "--seed", "1", "--max-workers", "-1")
-    )
+    monkeypatch.setattr("sys.argv", _seed_argv(db_path, run_id, "--seed", "1"))
     assert main() != 0
     state = StateManager(db_path)
     row = state.conn.execute(
@@ -606,9 +581,7 @@ def test_stale_progress_file_never_shown_for_a_new_run(
     stale.write_text(json.dumps({"generation": 1, "max_generations": 3, "best_fitness": 0.10225}))
     # Fails in generation 1, before the pipeline writes any progress of its own.
     monkeypatch.setattr("vibe_quant.discovery.run._mock_backtest", _always_raises)
-    monkeypatch.setattr(
-        "sys.argv", _seed_argv(db_path, run_id, "--seed", "1", "--max-workers", "-1")
-    )
+    monkeypatch.setattr("sys.argv", _seed_argv(db_path, run_id, "--seed", "1"))
     assert main() != 0
     assert not stale.exists()
 
@@ -704,7 +677,7 @@ def test_seed_from_run_chromosome_reaches_pipeline(
     monkeypatch.setattr(discovery_run, "DiscoveryPipeline", spy_pipeline)
     monkeypatch.setattr(
         "sys.argv",
-        _seed_argv(db_path, run_id, "--seed-from-run", str(seed_run_id), "--max-workers", "-1"),
+        _seed_argv(db_path, run_id, "--seed-from-run", str(seed_run_id)),
     )
 
     assert main() == 0
@@ -741,7 +714,7 @@ def test_seed_from_run_without_champions_fails_run(
     monkeypatch.setattr(discovery_run, "DiscoveryPipeline", _no_pipeline)
     monkeypatch.setattr(
         "sys.argv",
-        _seed_argv(db_path, run_id, "--seed-from-run", str(seed_run_id), "--max-workers", "-1"),
+        _seed_argv(db_path, run_id, "--seed-from-run", str(seed_run_id)),
     )
 
     assert main() == 1
@@ -763,7 +736,6 @@ def test_seed_from_run_without_champions_fails_run(
 
 
 def _port_doc(name: str = "dual_ema", **extra: Any) -> dict[str, Any]:
-    """Dual EMA cross, 2 free params (fast, slow) and one fixed (exit_pct)."""
     doc: dict[str, Any] = {
         "name": name,
         "params": {
@@ -839,18 +811,6 @@ class _PortBacktests:
         raise RuntimeError("the fake adapter runs no NT backtest")
 
 
-def _result_notes(db_path: Path, run_id: int) -> dict[str, Any]:
-    import json
-
-    state = StateManager(db_path)
-    try:
-        result = state.get_backtest_result(run_id)
-    finally:
-        state.close()
-    assert result is not None
-    return json.loads(result["notes"])  # type: ignore[no-any-return]
-
-
 @pytest.mark.parametrize("as_file", [False, True])
 def test_port_run_completes_and_records_the_port(tmp_path: Path, as_file: bool) -> None:
     """A port folder or its port.yaml runs the pipeline; notes carry the port identity."""
@@ -869,7 +829,7 @@ def test_port_run_completes_and_records_the_port(tmp_path: Path, as_file: bool) 
     row = state.get_backtest_run(run_id)
     state.close()
     assert row is not None and row["status"] == "completed"
-    notes = _result_notes(db_path, run_id)
+    notes = _run_notes(db_path, run_id)
     import hashlib
 
     port_note = notes["port"]
@@ -1089,7 +1049,7 @@ def test_warm_start_from_a_port_run_seeds_generation_zero(tmp_path: Path) -> Non
         ).exit_code
         == 0
     )
-    champion = _result_notes(db_path, first)["top_strategies"][0]["chromosome"]["values"]
+    champion = _run_notes(db_path, first)["top_strategies"][0]["chromosome"]["values"]
 
     second = _new_run(db_path)
     seen: list[dict[str, object]] = []

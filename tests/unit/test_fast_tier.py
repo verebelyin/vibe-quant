@@ -17,6 +17,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests.unit.fast_tier_harness import METRICS, capture_nt_positions
+from tests.unit.fast_tier_harness import fills as _fills
 from vibe_quant.discovery.operators import ConditionType as C
 from vibe_quant.discovery.operators import Direction, StrategyChromosome, StrategyGene
 from vibe_quant.fast_tier import FastTierUnsupported
@@ -26,7 +28,6 @@ REPO = Path(__file__).resolve().parents[2]
 CATALOG_BARS = (
     REPO / "data" / "catalog" / "data" / "bar" / "BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL"
 )
-METRICS = ("total_trades", "total_return", "sharpe_ratio", "profit_factor", "max_drawdown")
 START, END = "2026-03-02", "2026-03-04"
 # the memo tests compare runs with each other, not with NT: one day is enough
 MEMO_START, MEMO_END = "2026-03-02", "2026-03-03"
@@ -85,21 +86,6 @@ def _genomes() -> list[StrategyChromosome]:
     ]
 
 
-def _fills(positions: list[Any]) -> list[tuple[Any, ...]]:
-    return [
-        (
-            int(f.ts_event),
-            f.order_side.name,
-            f.order_type.name,
-            str(f.last_qty),
-            str(f.last_px),
-            str(f.commission),
-        )
-        for pos in sorted(positions, key=lambda p: int(p.ts_opened))
-        for f in pos.events
-    ]
-
-
 @pytest.fixture
 def scratch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VIBE_QUANT_LOG_DIR", str(tmp_path / "logs"))
@@ -116,17 +102,8 @@ def test_fast_tier_matches_nt_fill_for_fill(
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
     from vibe_quant.liquidation_settings import LiquidationSettings
-    from vibe_quant.screening import nt_runner
-    from vibe_quant.validation.extraction import all_positions
 
-    captured: dict[str, list[Any]] = {}
-    original = nt_runner.NTScreeningRunner._extract_metrics
-
-    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
-        captured["positions"] = all_positions(engine)
-        return original(self, params, bt_result, engine, *a, **k)
-
-    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
+    captured = capture_nt_positions(monkeypatch)
     kw: dict[str, Any] = {}
     if liquidation != "off":
         kw["liquidation"] = LiquidationSettings(mode="isolated", leverage=10)
@@ -169,21 +146,10 @@ def test_fast_tier_charges_the_default_bnb_rate(
     fast tier must charge the same 0.00018 / 0.00045 rather than the instrument's
     VIP0 rates: the commissions agree fill for fill, and they are not the tier rate.
     """
-    from decimal import Decimal
-
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.fees import FeeSchedule
-    from vibe_quant.screening import nt_runner
-    from vibe_quant.validation.extraction import all_positions
 
-    captured: dict[str, list[Any]] = {}
-    original = nt_runner.NTScreeningRunner._extract_metrics
-
-    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
-        captured["positions"] = all_positions(engine)
-        return original(self, params, bt_result, engine, *a, **k)
-
-    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
+    captured = capture_nt_positions(monkeypatch)
     chromosome = _genomes()[0]
     fast_fills = _fills(_charges_schedule(chromosome))
     NTBacktestFn(["BTCUSDT"], "1m", START, END)._run_single(chromosome, START, END)
@@ -257,18 +223,9 @@ def test_fast_tier_sizes_on_costed_balance(
 
     from vibe_quant.dsl import aux_data
     from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
-    from vibe_quant.screening import nt_runner
     from vibe_quant.validation import funding as funding_module
-    from vibe_quant.validation.extraction import all_positions
 
-    captured: dict[str, list[Any]] = {}
-    original = nt_runner.NTScreeningRunner._extract_metrics
-
-    def grab(self: Any, params: Any, bt_result: Any, engine: Any, *a: Any, **k: Any) -> Any:
-        captured["positions"] = all_positions(engine)
-        return original(self, params, bt_result, engine, *a, **k)
-
-    monkeypatch.setattr(nt_runner.NTScreeningRunner, "_extract_metrics", grab)
+    captured = capture_nt_positions(monkeypatch)
     aux_data.configure(FUNDED_ARCHIVE, REPO / "data" / "catalog")
     try:
         chromosome = _funded_genome()
@@ -449,7 +406,7 @@ def _pool_genomes() -> list[StrategyChromosome]:
         from vibe_quant.discovery.genome import MA_POOL
 
         for name in MA_POOL:
-            fast, slow = operators._random_ma_params(name), operators._random_ma_params(name)
+            fast, slow = operators._random_params(name), operators._random_params(name)
             genomes.append(
                 StrategyChromosome(
                     entry_genes=[StrategyGene("RSI", {"period": 14.0}, C.GT, 50.0)],

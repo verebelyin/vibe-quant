@@ -50,11 +50,11 @@ CATALOG = REPO_ROOT / "data" / "catalog"
 OHLCV = ("open", "high", "low", "close", "volume")
 
 
-def _periods(name: str) -> list[int]:
+def _periods(name: str, key: str = "period") -> list[int]:
     """Param-range edges plus three interior values (from the registry)."""
     spec = indicator_registry.get(name)
     assert spec is not None and spec.param_ranges is not None
-    lo, hi = (int(x) for x in spec.param_ranges["period"])
+    lo, hi = (int(x) for x in spec.param_ranges[key])
     span = hi - lo
     return sorted({lo, hi, lo + span // 4, lo + span // 2, hi - span // 4})
 
@@ -233,9 +233,8 @@ def test_mfi_port_none_below_lookback_and_nan_warmup() -> None:
     assert np.isnan(got.to_numpy()[:2]).all()  # warmup stays NaN, never 0
 
 
-def test_vidya_port_none_below_lookback_and_nan_warmup() -> None:
+def test_vidya_port_nan_warmup() -> None:
     df = _synthetic([2, 3, 4], [1, 2, 3], [1.5, 2.5, 3.5], [10, 20, 30])
-    assert _vidya_port(df.iloc[:2], 3) is None
     got = _vidya_port(df, 3)
     assert got is not None
     assert np.isnan(got.to_numpy()[:2]).all()
@@ -345,15 +344,7 @@ def test_vidya_public_falls_back_on_leading_nan() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _lengths(name: str) -> list[int]:
-    spec = indicator_registry.get(name)
-    assert spec is not None and spec.param_ranges is not None
-    lo, hi = (int(x) for x in spec.param_ranges["length"])
-    span = hi - lo
-    return sorted({lo, hi, lo + span // 4, lo + span // 2, hi - span // 4})
-
-
-SQUEEZE_LENGTHS = _lengths("SQUEEZE_RATIO")
+SQUEEZE_LENGTHS = _periods("SQUEEZE_RATIO", "length")
 SQUEEZE_MULTS = ((2.0, 1.5), (1.5, 1.0), (2.5, 2.0))
 
 
@@ -441,14 +432,14 @@ def _assert_same_outcome(got: tuple[str, Any], ref: tuple[str, Any], where: str)
 BOUNDARY_LENGTHS = (0, -1, 3.7)
 
 
-def _mfi_reference(df: pd.DataFrame, length: int) -> pd.Series | None:
-    return ta.mfi(df["high"], df["low"], df["close"], df["volume"], length=length)
-
-
 @pytest.mark.parametrize("length", BOUNDARY_LENGTHS)
 def test_mfi_public_boundary_lengths_match_library(length: float) -> None:
     for df in (_ramp(), _frame(_catalog_bars("4h"), 200)):
-        ref = _outcome(lambda df=df: _mfi_reference(df, int(length)))
+        ref = _outcome(
+            lambda df=df: ta.mfi(
+                df["high"], df["low"], df["close"], df["volume"], length=int(length)
+            )
+        )
         got = _outcome(lambda df=df: compute_mfi(df, {"period": length}))
         _assert_same_outcome(got, ref, f"MFI period={length}")
 

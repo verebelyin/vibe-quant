@@ -18,11 +18,19 @@ import pytest
 from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 from vibe_quant.dsl.plugins.example_adaptive_rsi import compute_adaptive_rsi
 
-# ---------------------------------------------------------------------------
-# Synthetic plugin — registered in a fixture, torn down after each test.
-# ---------------------------------------------------------------------------
-
 _PLUGIN_NAME = "CITEST_PLUGIN"
+
+
+def _ci_dsl(name: str) -> dict:
+    return {
+        "name": name,
+        "timeframe": "5m",
+        "indicators": {"ci": {"type": _PLUGIN_NAME, "period": 10, "gain": 2.0}},
+        "entry_conditions": {"long": ["ci > 100"]},
+        "exit_conditions": {"long": ["ci < 90"]},
+        "stop_loss": {"type": "fixed_pct", "percent": 1.0},
+        "take_profit": {"type": "fixed_pct", "percent": 2.0},
+    }
 
 
 @pytest.fixture
@@ -60,22 +68,11 @@ def synthetic_plugin():
         indicator_registry._indicators.pop(_PLUGIN_NAME, None)
 
 
-# ---------------------------------------------------------------------------
-# 1. Registry: the plugin is reachable by name and by all_specs().
-# ---------------------------------------------------------------------------
-
-
 def test_contract_registry(synthetic_plugin) -> None:
     spec = indicator_registry.get(_PLUGIN_NAME)
     assert spec is synthetic_plugin
     assert _PLUGIN_NAME in indicator_registry.list_indicators()
     assert any(s.name == _PLUGIN_NAME for s in indicator_registry.all_specs())
-
-
-# ---------------------------------------------------------------------------
-# 2. DSL schema: plugin-declared params (``gain``) flow through
-#    IndicatorConfig via extra='allow' + param_schema validation.
-# ---------------------------------------------------------------------------
 
 
 def test_contract_dsl_schema(synthetic_plugin) -> None:
@@ -86,25 +83,10 @@ def test_contract_dsl_schema(synthetic_plugin) -> None:
     assert cfg.type == _PLUGIN_NAME
     assert (cfg.model_extra or {}).get("gain") == 2.0
 
-    dsl = validate_strategy_dict(
-        {
-            "name": "citest_strategy",
-            "timeframe": "5m",
-            "indicators": {"ci": {"type": _PLUGIN_NAME, "period": 10, "gain": 2.0}},
-            "entry_conditions": {"long": ["ci > 100"]},
-            "exit_conditions": {"long": ["ci < 90"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 1.0},
-            "take_profit": {"type": "fixed_pct", "percent": 2.0},
-        }
-    )
+    dsl = validate_strategy_dict(_ci_dsl("citest_strategy"))
     ind = dsl.indicators["ci"]
     assert ind.type == _PLUGIN_NAME
     assert (ind.model_extra or {}).get("gain") == 2.0
-
-
-# ---------------------------------------------------------------------------
-# 3. GA pool: threshold_range + param_ranges → auto-enrollment.
-# ---------------------------------------------------------------------------
 
 
 def test_contract_ga_pool(synthetic_plugin) -> None:
@@ -117,12 +99,6 @@ def test_contract_ga_pool(synthetic_plugin) -> None:
     entry = pool[_PLUGIN_NAME]
     assert entry.param_ranges == {"period": (5.0, 50.0), "gain": (0.5, 3.0)}
     assert entry.default_threshold_range == (0.0, 1000.0)
-
-
-# ---------------------------------------------------------------------------
-# 4. API catalog: /api/indicators/catalog surfaces the plugin with its
-#    display_name / category / param_ranges.
-# ---------------------------------------------------------------------------
 
 
 def test_contract_api_catalog(synthetic_plugin) -> None:
@@ -165,27 +141,11 @@ def test_contract_api_catalog(synthetic_plugin) -> None:
     assert entry["param_schema"] == {"period": "int", "gain": "float"}
 
 
-# ---------------------------------------------------------------------------
-# 5. Compiler: DSL referencing the plugin compiles to a loadable module
-#    whose generated source calls the registered compute_fn.
-# ---------------------------------------------------------------------------
-
-
 def test_contract_compiler(synthetic_plugin) -> None:
     from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
     from vibe_quant.dsl.parser import validate_strategy_dict
 
-    dsl = validate_strategy_dict(
-        {
-            "name": "citest_compile",
-            "timeframe": "5m",
-            "indicators": {"ci": {"type": _PLUGIN_NAME, "period": 10, "gain": 2.0}},
-            "entry_conditions": {"long": ["ci > 100"]},
-            "exit_conditions": {"long": ["ci < 90"]},
-            "stop_loss": {"type": "fixed_pct", "percent": 1.0},
-            "take_profit": {"type": "fixed_pct", "percent": 2.0},
-        }
-    )
+    dsl = validate_strategy_dict(_ci_dsl("citest_compile"))
     src = StrategyCompiler().compile(dsl)
     # Source must be syntactically valid Python.
     compile(src, "<generated>", "exec")
@@ -207,9 +167,6 @@ def test_contract_compiler(synthetic_plugin) -> None:
     assert hasattr(mod, f"{camel}Config")
 
 
-# ---------------------------------------------------------------------------
-# 6. Contract negative: a plugin that registers with an invalid param
-#    type is rejected at IndicatorConfig validation.
 # ---------------------------------------------------------------------------
 
 

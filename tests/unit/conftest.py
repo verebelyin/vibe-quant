@@ -12,13 +12,73 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from scripts.agents.gate_slots import pid_alive
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
+
+    from vibe_quant.data.archive import RawDataArchive
+    from vibe_quant.db.state_manager import StateManager
+
+
+_GIT_ENV_OVERRIDES = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "gate",
+    "GIT_AUTHOR_EMAIL": "gate@test",
+    "GIT_COMMITTER_NAME": "gate",
+    "GIT_COMMITTER_EMAIL": "gate@test",
+}
+
+
+def git_env() -> dict[str, str]:
+    """The caller's env minus GIT_* pointers and with a hermetic git identity."""
+    drop = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    env.update(_GIT_ENV_OVERRIDES)
+    return env
+
+
+def git(repo: Path, *args: str) -> str:
+    """Run one hermetic git command in ``repo`` and return its stdout."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=git_env(),
+    )
+    return out.stdout
+
+
+def load_script(name: str, path: Path) -> Any:
+    """Load a script by path under ``name`` in ``sys.modules``, reusing it across test modules."""
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> Iterator[RawDataArchive]:
+    """A RawDataArchive on a per-test temp DB, closed at teardown."""
+    from vibe_quant.data.archive import RawDataArchive
+
+    arc = RawDataArchive(tmp_path / "test_archive.db")
+    yield arc
+    arc.close()
 
 
 # ------------------------------------------------------- inherited swarm env guard
@@ -149,16 +209,6 @@ def board_env(xdg: Path, url: str) -> dict[str, str]:
 BOARD_REGISTRY = Path(tempfile.gettempdir()) / "vq-board-fixture"
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def reap_leaked_boards() -> None:
     """Kill each registered `vb serve` whose owning pytest is gone (only a `vb serve` that still
     runs on its recorded dir: a recycled pid is left alone); drop the stale entries."""
@@ -169,7 +219,7 @@ def reap_leaked_boards() -> None:
         except (OSError, ValueError, KeyError, TypeError):
             entry.unlink(missing_ok=True)
             continue
-        if _pid_alive(owner):
+        if pid_alive(owner):
             continue  # another session's live board
         cmd = subprocess.run(
             ["ps", "-p", str(server), "-o", "command="], capture_output=True, text=True, check=False
@@ -339,6 +389,37 @@ def _restore_ga_indicator_pool() -> Iterator[None]:
         yield
 
 
+@pytest.fixture
+def pristine_ga_pool() -> Iterator[None]:
+    """Rebuild the lazily-cached GA pool from the registry for each test.
+
+    Any test in the same worker that runs ``DiscoveryPipeline.run()`` filters the
+    module-global ``operators.INDICATOR_POOL`` IN PLACE (the default pool drops the
+    context specs), and ``_ensure_pool`` never re-populates a non-empty pool. Rebuild
+    it so a test sees the real GA pool, then restore the previous state.
+    """
+    from vibe_quant.discovery import operators as ops
+
+    caches = [
+        ops.INDICATOR_POOL,
+        ops._INDICATOR_NAMES,
+        ops.THRESHOLD_RANGES,
+        ops._INT_PARAMS,
+        ops._PARAM_DEFAULTS,
+    ]
+    saved = [(c, c.copy()) for c in caches]
+    for c in caches:
+        c.clear()
+    ops._ensure_pool()
+    yield
+    for c, snap in saved:
+        c.clear()
+        if isinstance(c, dict):
+            c.update(snap)  # type: ignore[arg-type]
+        else:
+            c.extend(snap)  # type: ignore[arg-type]
+
+
 @contextlib.contextmanager
 def restore_ga_indicator_pool() -> Iterator[None]:
     """Snapshot the GA pools on entry, restore them on exit (see the fixture above)."""
@@ -409,6 +490,24 @@ def _noop_data_precheck(*args: object, **kwargs: object) -> None:
     """Stand-in for a launch data precheck (see ``_stub_launch_data_precheck``)."""
 
 
+@pytest.fixture
+def _isolate_research_registry() -> Iterator[None]:
+    """Clear the research source registry before and after a test that registers sources."""
+    from vibe_quant.research.sources import _reset_for_tests
+
+    _reset_for_tests()
+    yield
+    _reset_for_tests()
+
+
+@pytest.fixture
+def _clear_rate_cache() -> None:
+    """Clear the module-level funding rate cache before a funding-sensitive test module runs."""
+    from vibe_quant.validation.funding import clear_rate_cache
+
+    clear_rate_cache()
+
+
 @pytest.fixture(autouse=True)
 def _stub_launch_data_precheck(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -429,3 +528,300 @@ def _stub_launch_data_precheck(
 
     monkeypatch.setattr(data_precheck, "precheck_discovery_data", _noop_data_precheck)
     monkeypatch.setattr(data_precheck, "precheck_screening_data", _noop_data_precheck)
+
+
+@pytest.fixture()
+async def counting_client(tmp_path: Path) -> AsyncIterator[tuple[Any, ...]]:
+    """A temp-DB app whose job manager's ``start_job`` is a counting fake."""
+    from unittest.mock import MagicMock
+
+    from httpx import ASGITransport, AsyncClient
+
+    from vibe_quant.api.app import create_app
+    from vibe_quant.api.ws.manager import ConnectionManager
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
+
+    db = tmp_path / "test.db"
+    app = create_app()
+    state = StateManager(db_path=db)
+    _ = state.conn
+    jobs = BacktestJobManager(db_path=db)
+    ws = ConnectionManager()
+    await ws.start()
+    start_job = MagicMock(return_value=4242)
+    jobs.start_job = start_job  # type: ignore[method-assign]
+    app.state.state_manager = state
+    app.state.job_manager = jobs
+    app.state.ws_manager = ws
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac, state, start_job
+    await ws.stop()
+    jobs.close()
+    state.close()
+
+
+@pytest.fixture
+def engines() -> Iterator[list[Any]]:
+    """Real NT backtest engines shared by the maker-entry harness tests, disposed on exit."""
+    created: list[Any] = []
+    yield created
+    for engine in created:
+        engine.dispose()
+
+
+class PaperApi:
+    """An ASGI test client with its app, StateManager and BacktestJobManager."""
+
+    def __init__(self, ac: Any, app: Any, state: Any, jobs: Any) -> None:
+        self.ac = ac
+        self.app = app
+        self.state = state
+        self.jobs = jobs
+
+
+@contextlib.asynccontextmanager
+async def open_api(db_path: Path, *, start_job: Any = None) -> AsyncIterator[PaperApi]:
+    """The API app on ``db_path``; ``start_job`` replaces the job launch."""
+    from httpx import ASGITransport, AsyncClient
+
+    from vibe_quant.api.app import create_app
+    from vibe_quant.api.ws.manager import ConnectionManager
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
+
+    app = create_app()
+    state = StateManager(db_path=db_path)
+    _ = state.conn
+    jobs = BacktestJobManager(db_path=db_path)
+    ws = ConnectionManager()
+    await ws.start()
+    app.state.state_manager = state
+    app.state.job_manager = jobs
+    app.state.ws_manager = ws
+    if start_job is not None:
+        jobs.start_job = start_job  # type: ignore[method-assign]
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield PaperApi(ac, app, state, jobs)
+    await ws.stop()
+    jobs.close()
+    state.close()
+
+
+class PaperApiRig:
+    """A paper API app on a tmp DB whose ``start_job`` only records the command."""
+
+    def __init__(self, client: PaperApi, tmp: Path) -> None:
+        self.ac = client.ac
+        self.state = client.state
+        self.jobs = client.jobs
+        self.tmp = tmp
+        self.launched: list[list[str]] = []
+
+
+@pytest.fixture
+def _aux_data() -> Iterator[None]:
+    """Point aux lookups at the repo catalog/archive and restore the globals after."""
+    from vibe_quant.dsl import aux_data
+
+    repo = Path(__file__).resolve().parents[2]
+    aux_data.configure(repo / "data" / "archive" / "raw_data.db", repo / "data" / "catalog")
+    try:
+        yield
+    finally:
+        aux_data.configure(None, None)
+
+
+@pytest.fixture
+def sm(tmp_state_manager: StateManager) -> StateManager:
+    """StateManager on a fresh per-test DB (alias of ``tmp_state_manager``)."""
+    return tmp_state_manager
+
+
+@pytest.fixture
+def clear_fallbacks() -> Iterator[None]:
+    """Clear the fast-tier fallback store before and after a test."""
+    from vibe_quant.fast_tier import fallbacks
+
+    fallbacks.clear()
+    yield
+    fallbacks.clear()
+
+
+@pytest.fixture
+def no_catalog_clamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fakes run no engine, so skip the catalog coverage clamp (data-window clamping/
+    failure is covered by tests/unit/test_audit_metrics_window.py)."""
+    from vibe_quant.validation.runner import ValidationRunner
+
+    monkeypatch.setattr(
+        ValidationRunner, "_clamp_run_window", lambda self, run_config, tf: (run_config, None)
+    )
+
+
+@pytest.fixture
+def temp_db() -> Path:
+    """Create temporary database file."""
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+        return Path(f.name)
+
+
+@pytest.fixture
+def temp_logs() -> Iterator[Path]:
+    """Create temporary logs directory."""
+    with tempfile.TemporaryDirectory() as d:
+        yield Path(d)
+
+
+@pytest.fixture
+def open_at_end_engine() -> Iterator[Any]:
+    """A real engine whose long position is left open at the end (flatten stuck in latency)."""
+    from nautilus_trader.backtest.engine import BacktestEngine
+    from nautilus_trader.backtest.models import FillModel, LatencyModel, MakerTakerFeeModel
+    from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
+    from nautilus_trader.model.enums import AccountType, OmsType
+    from nautilus_trader.model.identifiers import Venue
+    from nautilus_trader.model.objects import Currency, Money
+
+    from tests.unit.test_audit_metrics_costs import _Cfg, _EnterAndFlattenOnStop
+    from tests.unit.test_fee_schedule import BT, _bar
+    from vibe_quant.data.catalog import create_instrument
+
+    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
+    engine.add_venue(
+        venue=Venue("BINANCE"),
+        oms_type=OmsType.NETTING,
+        account_type=AccountType.MARGIN,
+        starting_balances=[Money(1_000, Currency.from_str("USDT"))],
+        default_leverage=Decimal("10"),
+        fill_model=FillModel(prob_fill_on_limit=1.0, prob_slippage=0.0, random_seed=42),
+        latency_model=LatencyModel(base_latency_nanos=60_000_000),
+        fee_model=MakerTakerFeeModel(),
+        bar_execution=True,
+        use_position_ids=True,
+        use_reduce_only=True,
+    )
+    engine.add_instrument(create_instrument("BTCUSDT"))
+    engine.add_data([_bar(p, i) for i, p in enumerate([10000, 10100, 10200, 10300, 10400])])
+    engine.add_strategy(_EnterAndFlattenOnStop(_Cfg(bar_type=BT)))
+    engine.run()
+    yield engine
+    engine.reset()
+    engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def btc_hype_catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """BTC 1m from 2024-01-01 (7 days), HYPE 1m from 2024-01-04 (4 days) via NT."""
+    from nautilus_trader.persistence.catalog import ParquetDataCatalog
+
+    from tests.unit.test_catalog_origin_runners import DAY, DAY0, _bars
+    from vibe_quant.data.catalog import create_instrument
+
+    root = tmp_path_factory.mktemp("origin") / "catalog"
+    cat = ParquetDataCatalog(str(root))
+    cat.write_data([create_instrument("BTCUSDT"), create_instrument("HYPEUSDT")])
+    cat.write_data(_bars("BTCUSDT", DAY0, 7 * 1440, 42_000.0, 20.0, 7))
+    cat.write_data(_bars("HYPEUSDT", DAY0 + 3 * DAY, 4 * 1440, 20.0, 0.01, 11))
+    return root
+
+
+@pytest.fixture
+async def paper_api_rig(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[PaperApiRig]:
+    db = tmp_path / "api.db"
+    monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", db)
+    monkeypatch.setattr(
+        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
+    )
+    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
+    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
+    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
+    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
+
+    rig = PaperApiRig(PaperApi(None, None, None, None), tmp_path)
+
+    def fake_start_job(
+        run_id: int, job_type: str, command: list[str], log_file: str | None = None
+    ) -> int:
+        rig.launched.append(command)
+        return 4242
+
+    async with open_api(db, start_job=fake_start_job) as client:
+        rig.ac = client.ac
+        rig.state = client.state
+        rig.jobs = client.jobs
+        yield rig
+
+
+@pytest.fixture
+def state(tmp_path: Path) -> Iterator[StateManager]:
+    """A fresh StateManager on this test's tmp DB, closed at teardown."""
+    from vibe_quant.db.state_manager import StateManager
+
+    s = StateManager(db_path=tmp_path / "t.db")
+    yield s
+    s.close()
+
+
+@pytest.fixture()
+async def app_api_client(tmp_path: Path) -> AsyncIterator[tuple[Any, Any, Any]]:
+    """``(client, StateManager, BacktestJobManager)`` of an app that also has a catalog manager."""
+    from vibe_quant.data.catalog import CatalogManager
+
+    async with open_api(tmp_path / "test.db") as api:
+        api.app.state.catalog_manager = CatalogManager()
+        yield api.ac, api.state, api.jobs
+
+
+@pytest.fixture
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    delays: list[float] = []
+    monkeypatch.setattr("time.sleep", delays.append)
+    return delays
+
+
+@pytest.fixture
+def capture_runner(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """``NTScreeningRunner``/``ParentFillTicks`` stand-ins capturing each launch."""
+    import vibe_quant.screening.nt_runner as ntr
+    import vibe_quant.screening.pipeline as sp
+    from tests.unit.overfitting_harness import NoTicks
+
+    captured: list[dict[str, object]] = []
+
+    class _CaptureRunner:
+        def __init__(self, **kwargs: object) -> None:
+            captured.append(kwargs)
+
+        def __call__(self, _params: dict[str, object]) -> object:
+            return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
+
+    monkeypatch.setattr(ntr, "NTScreeningRunner", _CaptureRunner)
+    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: NoTicks())
+    return captured
+
+
+@pytest.fixture
+def fee_runner_kwargs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Capture the kwargs every NTScreeningRunner is built with (E2)."""
+    import vibe_quant.screening.nt_runner as ntr
+    import vibe_quant.screening.pipeline as sp
+    from tests.unit.overfitting_harness import NoTicks
+
+    captured: list[dict[str, object]] = []
+
+    def _build(**kwargs: object) -> object:
+        captured.append(kwargs)
+
+        def _run(_params: dict[str, object]) -> object:
+            return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
+
+        return _run
+
+    monkeypatch.setattr(ntr, "NTScreeningRunner", _build)
+    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: NoTicks())
+    return captured

@@ -8,21 +8,13 @@ the scan root out of the policy test itself, so editing a test's scan without it
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
 from pathlib import Path
+
+from tests.unit.conftest import load_script
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "agents" / "swarm_check.py"
-if "swarm_check" in sys.modules:
-    swarm_check = sys.modules["swarm_check"]
-else:
-    _spec = importlib.util.spec_from_file_location("swarm_check", _SCRIPT)
-    assert _spec is not None and _spec.loader is not None
-    swarm_check = importlib.util.module_from_spec(_spec)
-    sys.modules["swarm_check"] = swarm_check
-    _spec.loader.exec_module(swarm_check)
+swarm_check = load_script("swarm_check", _SCRIPT)
 
 
 def test_selection_follows_the_triggers(tmp_path: Path) -> None:

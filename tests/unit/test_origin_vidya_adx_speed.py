@@ -160,10 +160,6 @@ def _bits(a: np.ndarray) -> bytes:
     return np.ascontiguousarray(a, dtype=np.float64).tobytes()
 
 
-def _bit_different(a: np.ndarray, b: np.ndarray) -> int:
-    return int((np.asarray(a).view(np.uint64) != np.asarray(b).view(np.uint64)).sum())
-
-
 def _walk(n: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     close = 100.0 + np.cumsum(rng.normal(0.0, 0.3, n))
@@ -188,7 +184,6 @@ def test_real_btc_1m_origin_history_vidya_and_adx26_are_bit_identical() -> None:
     run = hist["ts_init"][keep] >= RUN_START_NS
     assert int(run.sum()) == 10080
     for name in ("adx", "vidya"):
-        assert _bit_different(old[name][run], new[name][run]) == 0, name
         assert _bits(new[name]) == _bits(old[name]), name
         assert np.isfinite(new[name][run]).all(), name
 

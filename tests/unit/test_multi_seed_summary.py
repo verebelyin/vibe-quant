@@ -113,7 +113,6 @@ def test_inf_champion_ignored_inside_a_seed(
 def test_inf_seed_sharpe_is_non_finite_and_stats_use_finite_only(
     monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """An all-+-inf seed is reported non-finite and excluded from the stats."""
     res, text = _run_summary(
         monkeypatch,
         caplog,

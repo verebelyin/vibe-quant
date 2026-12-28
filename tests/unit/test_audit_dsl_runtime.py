@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import types
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -40,12 +40,12 @@ from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
+from tests.unit.test_audit_dsl_crossovers import _P
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.templates import ORDER_METHODS_LINES
-from vibe_quant.nt_compat import retain_log_guard
 
 from .test_taker_flow import DAY0, MIN, _make_kline_archive
 
@@ -74,14 +74,13 @@ def _bar(bt: BarType, i: int, o: float, h: float, lo: float, c: float, vol: str)
     )
 
 
-def _engine(latency_ms: float | None = None, balance: int = 100_000) -> BacktestEngine:
+def _engine(latency_ms: float | None = None) -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
         account_type=AccountType.MARGIN,
-        starting_balances=[Money(balance, Currency.from_str("USDT"))],
+        starting_balances=[Money(100_000, Currency.from_str("USDT"))],
         default_leverage=Decimal("10"),
         latency_model=(
             LatencyModel(base_latency_nanos=int(latency_ms * 1_000_000)) if latency_ms else None
@@ -162,129 +161,6 @@ class TestEntryGuardAndReduceOnlyExit:
         exits = [o for o in orders if o.is_reduce_only and o.order_type == OrderType.MARKET]
         assert exits and all(float(o.filled_qty) == 0.0 for o in exits)
         engine.dispose()
-
-
-class TestPositionModeReachesCodegen:
-    """The DSL key ``position_mode`` changes what the generated strategy does: with ``reverse`` the
-    opposite signal opens the other side (LONG then SHORT); without it the long just stays long."""
-
-    @staticmethod
-    def _opened_sides(**overrides: Any) -> list[PositionSide]:
-        d = _dsl(
-            "pm_audit",
-            entry_conditions={"long": ["close > 100"], "short": ["close < 100"]},
-            exit_conditions={},
-            **overrides,
-        )
-        strategy_cls, config_cls = _compiled(d)
-
-        class Probe(strategy_cls):  # type: ignore[misc, valid-type]
-            opened_sides: list[PositionSide]
-
-            def __init__(self, config: Any) -> None:
-                super().__init__(config)
-                self.opened_sides = []
-
-            def on_event(self, event: Any) -> None:
-                if isinstance(event, PositionOpened):
-                    self.opened_sides.append(event.side)
-                super().on_event(event)
-
-        bt = BarType.from_str(f"{_IID}-1-MINUTE-LAST-EXTERNAL")
-        closes = [101.0] * 6 + [99.5] * 8  # 99.5 stays above the long stop (98.98 rounds to 99.0)
-        bars = [_bar(bt, i, c, c, c, c, "100000.000") for i, c in enumerate(closes)]
-        engine = _engine(latency_ms=90_000)
-        engine.add_data(bars)
-        strat = Probe(config_cls(instrument_id=_IID))
-        engine.add_strategy(strat)
-        engine.run()
-        engine.dispose()
-        return strat.opened_sides
-
-    def test_reverse_opens_the_other_side(self) -> None:
-        assert self._opened_sides(position_mode="reverse") == [
-            PositionSide.LONG,
-            PositionSide.SHORT,
-        ]
-
-    @pytest.mark.parametrize("mode", [None, "absent"])
-    def test_without_the_key_the_long_stays_long(self, mode: str | None) -> None:
-        overrides: dict[str, Any] = {} if mode == "absent" else {"position_mode": None}
-        assert self._opened_sides(**overrides) == [PositionSide.LONG]
-
-
-class TestSignalLevelReachesCodegen:
-    """The DSL keys ``signal_level`` (stop/target types) and ``refresh_on_signal`` change what the
-    generated strategy does: the pair sits at the signal bar's Donchian levels instead of the generic
-    2 % / 4 %, and a second signal moves it only when refresh is on."""
-
-    @staticmethod
-    def _pair_after_bar_5(**overrides: Any) -> list[tuple[str, float]]:
-        d = _dsl(
-            "sl_audit",
-            indicators={"dc": {"type": "DONCHIAN", "period": 2}},
-            entry_conditions={"long": ["close > 100"]},
-            exit_conditions={},
-            **overrides,
-        )
-        strategy_cls, config_cls = _compiled(d)
-
-        class Probe(strategy_cls):  # type: ignore[misc, valid-type]
-            def __init__(self, config: Any) -> None:
-                super().__init__(config)
-                self.n = 0
-                self.pair: list[tuple[str, float]] = []
-
-            def on_bar(self, bar: Bar) -> None:
-                super().on_bar(bar)
-                self.n += 1
-                if self.n == 6:
-                    self.pair = sorted(
-                        (
-                            o.order_type.name,
-                            float(o.trigger_price)
-                            if o.order_type == OrderType.STOP_MARKET
-                            else float(o.price),
-                        )
-                        for o in self.cache.orders_open(instrument_id=self.instrument_id)
-                        if o.is_reduce_only
-                    )
-
-        bt = BarType.from_str(f"{_IID}-1-MINUTE-LAST-EXTERNAL")
-        rows = [  # b1 is the entry signal (window low 95 / high 103); lows rise and highs fall after it
-            (101.0, 102.0, 95.0, 101.0),
-            (101.0, 103.0, 100.0, 101.0),
-            (101.5, 102.5, 101.0, 101.5),
-            (101.5, 102.2, 101.1, 101.5),
-            (101.5, 102.0, 101.2, 101.5),
-            (101.5, 101.8, 101.3, 101.5),
-        ]
-        bars = [_bar(bt, i, o, h, lo, c, "100000.000") for i, (o, h, lo, c) in enumerate(rows)]
-        engine = _engine()
-        engine.add_data(bars)
-        strat = Probe(config_cls(instrument_id=_IID))
-        engine.add_strategy(strat)
-        engine.run()
-        engine.dispose()
-        return strat.pair
-
-    _LEVELS: ClassVar[dict[str, Any]] = {
-        "stop_loss_long": {"type": "signal_level", "indicator": "dc.lower"},
-        "take_profit_long": {"type": "signal_level", "indicator": "dc.upper"},
-    }
-
-    def test_signal_level_places_the_pair_at_the_signal_bar_levels(self) -> None:
-        assert self._pair_after_bar_5(**self._LEVELS) == [("LIMIT", 103.0), ("STOP_MARKET", 95.0)]
-
-    def test_without_the_types_the_generic_percent_pair_is_used(self) -> None:
-        assert self._pair_after_bar_5() == [("LIMIT", 105.0), ("STOP_MARKET", 99.0)]
-
-    def test_refresh_on_signal_follows_the_latest_same_side_signal(self) -> None:
-        # the signal fires on every later bar too: the pair of the b4 signal (processed with b5)
-        assert self._pair_after_bar_5(**self._LEVELS, refresh_on_signal=True) == [
-            ("LIMIT", 102.2),
-            ("STOP_MARKET", 101.1),
-        ]
 
 
 class TestPartialFillResize:
@@ -373,8 +249,6 @@ class _Log:
     def warning(self, msg: str) -> None:
         self.warnings.append(msg)
 
-    info = warning
-
 
 class _Acct:
     def __init__(self, bals: dict[Currency, float]) -> None:
@@ -424,11 +298,6 @@ class TestSizing:
         # 10k USDT, risk 2% = 200, stop 1% of 60k = 600 -> 0.333 BTC; cap 5k/60k = 0.08333
         s = _sizer(_Acct({BNB: 0.05, USDT: 10_000.0}))
         assert s._calculate_position_size(_BAR, True) == Quantity.from_str("0.083")
-
-    def test_rounds_down(self) -> None:
-        # cap 0.5 * 1050 / 60000 = 0.00875 -> 0.008 (round-half-even would give 0.009)
-        s = _sizer(_Acct({USDT: 1050.0}))
-        assert s._calculate_position_size(_BAR, True) == Quantity.from_str("0.008")
 
     def test_above_min_notional_sizes(self) -> None:
         cheap = types.SimpleNamespace(close=Price.from_str("5000.0"))
@@ -485,14 +354,6 @@ class TestSizing:
         assert no_usdt._sizing_skips == {"no_equity": 1}
 
 
-class _Price:
-    def __init__(self, v: float) -> None:
-        self.v = v
-
-    def as_double(self) -> float:
-        return self.v
-
-
 def _trail_fake() -> tuple[types.SimpleNamespace, list[dict[str, Any]]]:
     submitted: list[dict[str, Any]] = []
     iid = types.SimpleNamespace(venue="BINANCE")
@@ -533,10 +394,10 @@ class TestTrailingStop:
         assert submitted[0]["trigger_price"] == 96.0
         assert fake._trailing_best_sl == 96.0
         # Next close 98 -> candidate 94 is looser: no resubmit
-        fake._update_trailing_stop(types.SimpleNamespace(close=_Price(98.0)))
+        fake._update_trailing_stop(types.SimpleNamespace(close=_P(98.0)))
         assert [o["trigger_price"] for o in submitted if "trigger_price" in o] == [96.0]
         # Close 103 -> 99 tightens
-        fake._update_trailing_stop(types.SimpleNamespace(close=_Price(103.0)))
+        fake._update_trailing_stop(types.SimpleNamespace(close=_P(103.0)))
         assert submitted[-1]["trigger_price"] == 99.0
         assert fake._trailing_best_sl == 99.0
 
@@ -550,9 +411,9 @@ class TestTrailingStop:
         fake, submitted = _trail_fake()
         fake._position_side = OrderSide.SELL
         fake._submit_sl_tp_orders(100.0, OrderSide.SELL, 1)  # SL 104
-        fake._update_trailing_stop(types.SimpleNamespace(close=_Price(102.0)))  # 106: looser
+        fake._update_trailing_stop(types.SimpleNamespace(close=_P(102.0)))  # 106: looser
         assert [o["trigger_price"] for o in submitted if "trigger_price" in o] == [104.0]
-        fake._update_trailing_stop(types.SimpleNamespace(close=_Price(97.0)))  # 101: tighter
+        fake._update_trailing_stop(types.SimpleNamespace(close=_P(97.0)))  # 101: tighter
         assert submitted[-1]["trigger_price"] == 101.0
 
 

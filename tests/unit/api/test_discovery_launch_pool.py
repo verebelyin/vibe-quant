@@ -5,84 +5,27 @@ message BEFORE any backtest_runs row or job exists, through the ONE validator
 ``operators.validate_indicator_pool`` that ``_apply_indicator_pool_filter``
 also calls.
 
-regression: vibe-quant-l42df
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator  # noqa: TCH003
-from pathlib import Path  # noqa: TCH003
+from typing import TYPE_CHECKING
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
+from tests.unit.api.test_backtest_initial_balance import _run_count
 from tests.unit.api.test_liquidation_launch import _PopenPatch
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
 
+pytestmark = pytest.mark.usefixtures("pristine_ga_pool")
 
-@pytest.fixture(autouse=True)
-def _pristine_ga_pool() -> Iterator[None]:
-    """Rebuild the lazily-cached GA pool from the registry for each test.
+if TYPE_CHECKING:
+    from httpx import AsyncClient
 
-    Any test in the same worker that runs ``DiscoveryPipeline.run()`` filters
-    the module-global ``operators.INDICATOR_POOL`` IN PLACE (the default pool
-    drops the context specs), and ``_ensure_pool`` never re-populates a
-    non-empty pool. Rebuild it so this file sees the real GA pool, then
-    restore the previous state.
-    """
-    from vibe_quant.discovery import operators as ops
-
-    caches = [
-        ops.INDICATOR_POOL,
-        ops._INDICATOR_NAMES,
-        ops.THRESHOLD_RANGES,
-        ops._INT_PARAMS,
-        ops._PARAM_DEFAULTS,
-    ]
-    saved = [(c, c.copy()) for c in caches]
-    for c in caches:
-        c.clear()
-    ops._ensure_pool()
-    yield
-    for c, snap in saved:
-        c.clear()
-        if isinstance(c, dict):
-            c.update(snap)  # type: ignore[arg-type]
-        else:
-            c.extend(snap)  # type: ignore[arg-type]
-
-
-@pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(
-    tmp_db: Path,
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
 
 
 _BODY: dict[str, object] = {
@@ -91,10 +34,6 @@ _BODY: dict[str, object] = {
     "population": 12,
     "generations": 10,
 }
-
-
-def _run_count(state: StateManager) -> int:
-    return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
 
 
 def _available_pool_names() -> list[str]:
@@ -182,10 +121,7 @@ async def test_launch_context_indicator_pool_is_accepted(
 async def test_launch_ma_indicator_pool_is_accepted(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
-    """An MA name is a valid pool entry (it enables that MA's genes).
-
-    regression: vibe-quant-nn7i7
-    """
+    """An MA name is a valid pool entry (it enables that MA's genes)."""
     ac, state, job_mgr = client
 
     with _PopenPatch(job_mgr) as popen:
@@ -204,10 +140,7 @@ async def test_launch_ma_indicator_pool_is_accepted(
 async def test_launch_ma_only_pool_is_422_before_any_run(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
-    """MA names alone cannot build the genome's threshold genes.
-
-    regression: vibe-quant-nn7i7
-    """
+    """MA names alone cannot build the genome's threshold genes."""
     ac, state, job_mgr = client
     before = _run_count(state)
 

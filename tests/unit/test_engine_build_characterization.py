@@ -47,7 +47,6 @@ from vibe_quant.validation.runner import ValidationRunner
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-ROOT = Path(__file__).resolve().parents[2]
 GOLDENS = Path(__file__).parent / "goldens"
 DSL_GOLDEN = GOLDENS / "strategy_239_dsl.json"
 
@@ -193,7 +192,6 @@ def _bars(symbol: str, interval: str, count: int) -> list[Any]:
     ]
     return klines_to_bars(
         klines,
-        instrument.id,
         get_bar_type(symbol, interval),
         instrument.size_precision,
         instrument.price_precision,

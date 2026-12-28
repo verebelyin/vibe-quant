@@ -1,5 +1,3 @@
-"""Tests for genetic operators (crowding replacement)."""
-
 from vibe_quant.discovery.operators import (
     ConditionType,
     Direction,
@@ -12,7 +10,6 @@ from vibe_quant.discovery.operators import (
 def _make_chrom(
     indicator: str = "RSI", direction: Direction = Direction.LONG
 ) -> StrategyChromosome:
-    """Helper to make a simple chromosome for testing."""
     gene = StrategyGene(
         indicator_type=indicator,
         parameters=(
@@ -33,10 +30,7 @@ def _make_chrom(
 
 
 class TestCrowdingReplace:
-    """Tests for deterministic crowding replacement."""
-
     def test_weaker_offspring_does_not_replace(self) -> None:
-        """Offspring with lower fitness does NOT replace similar parent."""
         parent_a = _make_chrom("RSI", Direction.LONG)
         parent_b = _make_chrom("CCI", Direction.SHORT)
 
@@ -55,7 +49,6 @@ class TestCrowdingReplace:
         assert result[1].uid == parent_b.uid
 
     def test_correct_matching_offspring_to_parent(self) -> None:
-        """Offspring matched to most-similar parent, not any parent."""
         parent_a = _make_chrom("RSI", Direction.LONG)
         parent_b = _make_chrom("CCI", Direction.SHORT)
 
@@ -76,14 +69,14 @@ class TestCrowdingReplace:
 
 class TestPerturb:
     def test_perturb_zero_with_narrow_bounds(self) -> None:
-        """_perturb(0.0) with narrow bounds should stay within bounds, not use absolute frac."""
+        """_perturb(0.0) with narrow bounds should stay within bounds, not use an absolute step."""
         import random
 
         from vibe_quant.discovery.operators import _perturb
 
         random.seed(42)
         lo, hi = -0.05, 0.05
-        results = [_perturb(0.0, 0.2, lo, hi) for _ in range(200)]
+        results = [_perturb(0.0, lo, hi) for _ in range(200)]
         # All within bounds
         for r in results:
             assert lo <= r <= hi, f"Result {r} outside [{lo}, {hi}]"
@@ -96,13 +89,13 @@ class TestPerturb:
         )
 
     def test_perturb_zero_without_bounds_uses_absolute(self) -> None:
-        """_perturb(0.0) without bounds should still use frac as absolute range."""
+        """_perturb(0.0) without bounds should still use 0.2 as absolute range."""
         import random
 
         from vibe_quant.discovery.operators import _perturb
 
         random.seed(42)
-        results = [_perturb(0.0, 0.2) for _ in range(100)]
+        results = [_perturb(0.0) for _ in range(100)]
         # Should produce values in [-0.2, 0.2]
         assert any(r < -0.05 for r in results), "Should produce values below -0.05 when unbounded"
         assert any(r > 0.05 for r in results), "Should produce values above 0.05 when unbounded"
@@ -110,7 +103,6 @@ class TestPerturb:
 
 class TestRepairChromosome:
     def test_repair_fixes_out_of_range_threshold(self) -> None:
-        """Chromosomes with out-of-range thresholds should be repaired."""
         from vibe_quant.discovery.operators import (
             THRESHOLD_RANGES,
             ConditionType,
@@ -151,7 +143,6 @@ class TestRepairChromosome:
         assert lo <= repaired.entry_genes[0].threshold <= hi
 
     def test_repair_preserves_valid_chromosome(self) -> None:
-        """Valid chromosomes should pass through repair unchanged."""
         from vibe_quant.discovery.operators import (
             ConditionType,
             Direction,
@@ -181,7 +172,6 @@ class TestRepairChromosome:
 
 class TestGen1Viability:
     def test_crossover_produces_valid_offspring(self) -> None:
-        """Crossover + repair should always produce valid chromosomes."""
         import random
 
         from vibe_quant.discovery.operators import (

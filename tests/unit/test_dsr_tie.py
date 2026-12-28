@@ -35,9 +35,7 @@ def _result_at(p_value: float) -> DSRResult:
         p_value=p_value,
         is_significant=p_value < 0.05,
         expected_max_sharpe=0.0,
-        sharpe_variance=1.0,
         observed_sharpe=0.1,
-        num_trials=1,
         num_observations=100,
     )
 
@@ -62,7 +60,6 @@ def test_disagreement_band_edges() -> None:
         (0.0500000000000001, True),
         (0.05000000000000011, False),
     ):
-        assert (p_value < 0.05) is False
         assert dsr.passes_threshold(_result_at(p_value), 0.95) is passes
     assert _norm_sf(LEGACY_NULL_SPREAD) == 0.050000000000000065
 

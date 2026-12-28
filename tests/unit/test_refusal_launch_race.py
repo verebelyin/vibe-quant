@@ -178,7 +178,7 @@ def test_running_update_still_opens_a_pending_run(ctx: audit.Ctx) -> None:
     assert (run["status"], run["pid"]) == ("running", 999)
 
 
-def test_relaunch_of_a_failed_run_is_a_fresh_attempt(ctx: audit.Ctx, tmp_path: Path) -> None:
+def test_relaunch_of_a_failed_run_is_a_fresh_attempt(ctx: audit.Ctx) -> None:
     """A deliberate re-launch (start_job) still reopens a terminal run and clears its error."""
     run_id = _paper_run(ctx.state, "failed", "old failure")
     start = functools.partial(BacktestJobManager.start_job, ctx.jobs)

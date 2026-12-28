@@ -10,7 +10,6 @@ runners compare the real files' (size, mtime) before and after (fail closed).
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import os
 import shutil
 import sqlite3
@@ -20,17 +19,7 @@ from pathlib import Path
 
 import pytest
 
-_AGENTS = Path(__file__).resolve().parents[2] / "scripts" / "agents"
-
-
-def _load(name: str) -> object:
-    spec = importlib.util.spec_from_file_location(name, _AGENTS / f"{name}.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
+from tests.unit.test_exactness_tiers_defaults import _load
 
 mutate = _load("mutate")
 

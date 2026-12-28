@@ -9,9 +9,9 @@ re-arm the latch only when an entry for that symbol passes the margin limit agai
 
 Fixtures reused: ``_trace_node``/``_Trace`` and ``seeded`` come from
 ``tests/unit/test_paper_halt_restore.py`` (the same pair
-``test_paper_guard_margin.py::test_margin_alert_once_per_symbol`` uses) and ``_denied`` is
-copied from ``test_paper_guard_margin.py``; ``_guard``/``_Cache``/``_Order`` come from
-``test_paper_guard_margin.py`` for the guard-level reason-literal pin.
+``test_paper_guard_margin.py::test_margin_alert_once_per_symbol`` uses) and
+``_denied``/``_guard``/``_Cache``/``_Order`` come from ``test_paper_guard_margin.py``
+for the guard-level reason-literal pin.
 
 regression: vibe-quant-muk2e
 regression: vibe-quant-ii8et
@@ -20,13 +20,12 @@ regression: vibe-quant-ii8et
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.unit.test_audit_paper_node import _config
-from tests.unit.test_paper_guard_margin import ETH
+from tests.unit.test_paper_guard_margin import ETH, _denied
 from tests.unit.test_paper_halt_restore import _trace_node
 from tests.unit.test_paper_halt_restore import seeded as _restore_seeded
 from vibe_quant.logging.events import EventType
@@ -50,18 +49,8 @@ def seeded(tmp_path: Path) -> dict[str, Any]:
     return _restore_seeded.__wrapped__(tmp_path)  # type: ignore[attr-defined,no-any-return]
 
 
-def _denied(symbol: str, reason: str) -> Any:
-    return SimpleNamespace(
-        client_order_id="C-1",
-        instrument_id=symbol,
-        strategy_id="S-1",
-        reason=reason,
-        ts_init=1_700_000_000_000_000_000,
-    )
-
-
-def _entry_check_reason(class_name: str = "RuntimeError") -> str:
-    return f"{_PREFIX_LITERAL}{class_name}); order denied"
+def _entry_check_reason() -> str:
+    return f"{_PREFIX_LITERAL}RuntimeError); order denied"
 
 
 def _alerts(trace: Any) -> list[Any]:

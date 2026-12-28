@@ -27,7 +27,6 @@ from vibe_quant.screening.nt_runner import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-_DAY = 86_400_000
 _DAY0 = 1_704_067_200_000  # 2024-01-01T00:00Z
 
 
@@ -61,7 +60,6 @@ def test_dsl_with_1d_additional_timeframe_validates_and_compiles() -> None:
 
 
 def test_1d_smoke_on_catalog_without_1d(tmp_path: Path) -> None:
-    """A catalog holding only 4h bars: the 1d requirement fails loudly."""
     inst = create_instrument("BTCUSDT")
     cm = CatalogManager(tmp_path)
     cm.write_instrument(inst)
@@ -88,7 +86,6 @@ def _minute_bars(inst: Any, interval: str, n: int) -> list[Any]:
     ]
     return klines_to_bars(
         klines,
-        inst.id,
         get_bar_type("BTCUSDT", interval),
         inst.size_precision,
         inst.price_precision,

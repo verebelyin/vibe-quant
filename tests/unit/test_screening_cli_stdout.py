@@ -49,8 +49,8 @@ def _dsl() -> Any:
     return parse_strategy_string(_MINIMAL_YAML)
 
 
-def _run(tmp_path: Path, parameters: dict[str, object]) -> tuple[int, list[str], dict[str, Any]]:
-    """Drive ``cmd_run`` on a one-run DB; return (rc, stdout lines, run row)."""
+def _run(tmp_path: Path, parameters: dict[str, object]) -> tuple[int, dict[str, Any]]:
+    """Drive ``cmd_run`` on a one-run DB; return (rc, run row)."""
     db = tmp_path / "cli_stdout.db"
     state = StateManager(db)
     try:
@@ -76,7 +76,7 @@ def _run(tmp_path: Path, parameters: dict[str, object]) -> tuple[int, list[str],
     finally:
         state.close()
     assert run is not None
-    return rc, [], run
+    return rc, run
 
 
 def _mock_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,7 +102,7 @@ def test_screening_cli_prints_the_canonical_field_order(
 ) -> None:
     """A complete run: the five field lines in balance, liquidation, sizing, fee order."""
     _mock_pipeline(monkeypatch)
-    rc, _, run = _run(
+    rc, run = _run(
         tmp_path,
         {
             "initial_balance": 10000,
@@ -130,7 +130,7 @@ def test_screening_cli_bad_balance_wins_over_a_bad_fee(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Two bad fields: balance is parsed before the fee, so its error is the one shown."""
-    rc, _, run = _run(tmp_path, {"initial_balance": 0, "fee_tier": "VIP99"})
+    rc, run = _run(tmp_path, {"initial_balance": 0, "fee_tier": "VIP99"})
     lines = capsys.readouterr().out.splitlines()
 
     assert rc == 1
@@ -146,7 +146,7 @@ def test_screening_cli_bad_sizing_wins_over_a_bad_fee(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Two bad fields: sizing is parsed before the fee, leaving 3 lines then its error."""
-    rc, _, run = _run(tmp_path, {"max_position_pct": -1, "fee_tier": "VIP99"})
+    rc, run = _run(tmp_path, {"max_position_pct": -1, "fee_tier": "VIP99"})
     lines = capsys.readouterr().out.splitlines()
 
     assert rc == 1

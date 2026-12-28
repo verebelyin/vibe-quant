@@ -89,8 +89,8 @@ def _ns(day: str) -> int:
 
 
 @cache
-def _compile(timeframe: str, indicators_key: str) -> tuple[type, type]:
-    indicators = _IND_1M if indicators_key == "1m" else _IND_15M
+def _compile(timeframe: str) -> tuple[type, type]:
+    indicators = _IND_1M if timeframe == "1m" else _IND_15M
     dsl = validate_strategy_dict(
         {
             "name": "warm_parity",
@@ -203,7 +203,7 @@ def _reference() -> dict[int, Row]:
     bars = _bars("15m")
     last = max(_index_at(bars, day) for day in _T_STARTS) + _LIVE_BARS
     replay = bars[: last + 1]
-    base, config_cls = _compile("15m", "15m")
+    base, config_cls = _compile("15m")
     strategy = _probe(base)(config=config_cls(**_params()))
     pre = _precompute(strategy, replay, "15m")
     _run(strategy, replay, "15m", pre)
@@ -295,7 +295,7 @@ def _assert_parity(
 def test_warm_paper_matches_validation_after_seed(start: str) -> None:
     """R1: seed 8,000 catalog bars ending at T, then live bars T+1..T+200."""
     seed, live = _window("15m", start)
-    base, config_cls = _compile("15m", "15m")
+    base, config_cls = _compile("15m")
     paper = _probe(base)(config=config_cls(**_params()))
     paper._warm_from(_seed_of(seed))
     assert paper._warm_wm == {seed[0].bar_type: int(seed[-1].ts_event)}
@@ -321,7 +321,7 @@ def test_warm_per_bar_cost_within_10ms_of_cold() -> None:
     feeds the same compute_fn buffers by hand and adds one dict lookup per bar.
     """
     seed, live = _window("1m", _T_P2)
-    base, config_cls = _compile("1m", "1m")
+    base, config_cls = _compile("1m")
     probe = _probe(base, timed=True)
 
     warm = probe(config=config_cls(**_params()))

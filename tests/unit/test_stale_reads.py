@@ -70,7 +70,7 @@ def _commands(tmp_path: Path, commands: list[str], agent: str = _AGENT) -> Path:
 
 def _stale(commands: list[str], tmp_path: Path, agent: str = _AGENT) -> list[str]:
     db = _commands(tmp_path, commands, agent)
-    return stale_reads.stale_commands(db, agent, WT, MAIN)
+    return stale_reads.stale_report(db, agent, WT, MAIN)[0]
 
 
 class TestStaleCommands:
@@ -102,12 +102,12 @@ class TestStaleCommands:
 
 
 class TestCli:
-    def _run(self, tmp_path: Path, *argv: str) -> int:
+    def _run(self, *argv: str) -> int:
         return stale_reads.main([*argv])
 
     def test_missing_db_exits_2(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         rc = self._run(
-            tmp_path, "--agent", _AGENT, "--worktree", str(WT),
+            "--agent", _AGENT, "--worktree", str(WT),
             "--db", str(tmp_path / "nope.sqlite"),
         )  # fmt: skip
         assert rc == 2

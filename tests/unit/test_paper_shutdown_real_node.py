@@ -15,25 +15,20 @@ regression: vibe-quant-yejfx
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from nautilus_trader.live.factories import LiveExecClientFactory
 
-from tests.unit.test_audit_paper_node import DSL, _config
+from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_margin_refusal_real_node import (
     _FastNodeConfig,
     _StubDataFactory,
     _StubExecClient,
 )
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.nt_compat import retain_log_guard
+from tests.unit.test_paper_startup_and_estimate import _Alerts as _Sent
+from tests.unit.test_paper_startup_and_estimate import seeded  # noqa: F401  (fixture)
 from vibe_quant.paper.node import PaperTradingNode
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from vibe_quant.paper.journal import Alert
 
 _TRANSIENT = "transient_error: venue connection lost"
 
@@ -62,33 +57,6 @@ class _GatedExecFactory(LiveExecClientFactory):
         client = _GatedExecClient(loop, msgbus, cache, clock)
         _GatedExecFactory.created.append(client)
         return client
-
-
-class _Sent:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, bool]] = []
-
-    def __call__(self, alert: Alert) -> None:
-        self.calls.append((alert.kind, alert.message, alert.critical))
-
-
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
 
 
 async def _wait(predicate: Any, what: str, timeout: float = 5.0) -> None:
@@ -123,7 +91,7 @@ class _Venue:
 
 
 @pytest.fixture()
-async def venue(seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+async def venue(seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
     import nautilus_trader.adapters.binance.factories as binance_factories
 
     monkeypatch.setattr(binance_factories, "BinanceLiveExecClientFactory", _GatedExecFactory)
@@ -159,7 +127,6 @@ async def venue(seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
         await asyncio.gather(v.run_task, return_exceptions=True)
         v.node._shutdown_event.set()
         await asyncio.wait_for(v.node._shutdown(), timeout=10.0)
-        retain_log_guard(v.trading_node)
 
 
 def _lost(v: _Venue) -> None:
@@ -169,7 +136,6 @@ def _lost(v: _Venue) -> None:
 
 
 async def test_disconnect_then_stop_still_alerts(venue: _Venue) -> None:
-    """(a) venue lost while running, operator stops before the next check: alert."""
     _lost(venue)
     await venue.begin_stop()
     venue.node._check_connectivity()
@@ -179,7 +145,6 @@ async def test_disconnect_then_stop_still_alerts(venue: _Venue) -> None:
 
 
 async def test_stop_teardown_disconnect_is_silent(venue: _Venue) -> None:
-    """(b) stop begins with the venue up; the teardown disconnect is not a failure."""
     await venue.begin_stop()
     venue.node._check_connectivity()  # observed connected after the stop began
     assert venue.node._connected is True

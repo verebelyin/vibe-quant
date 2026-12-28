@@ -9,63 +9,36 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pta_stream_harness import (  # noqa: E402
+    bits,
     compile_indicators,
     memo_env,
     random_walk_bars,
     run_stream,
+    schedule,
 )
 
+from tests.unit.test_plugins.test_adx_exactness import _walk  # noqa: E402
 from vibe_quant.dsl import prefix_memo  # noqa: E402
-from vibe_quant.dsl.compute_builtins import (  # noqa: E402
+from vibe_quant.dsl.compute_builtins import (
     _adx_pandas,
     _rma_np,
     _wilder_np,
     _wilder_start,
     compute_adx,
 )
-from vibe_quant.dsl.prefix_memo import MEMO, RecurrenceMemo  # noqa: E402
-
-
-def _bits(a: np.ndarray) -> np.ndarray:
-    return np.asarray(a, dtype=np.float64).view(np.uint64)
+from vibe_quant.dsl.prefix_memo import MEMO, RecurrenceMemo
 
 
 def _ohlc(n: int, seed: int = 3) -> pd.DataFrame:
-    rng = np.random.RandomState(seed)
-    close = 100.0 + np.cumsum(rng.randn(n) * 0.5)
-    high = close + np.abs(rng.randn(n)) * 0.4
-    low = close - np.abs(rng.randn(n)) * 0.4
-    return pd.DataFrame({"high": high, "low": low, "close": close})
-
-
-def _schedule(n: int, cap: int, lookback: int, prefill: int = 0) -> Iterator[tuple[int, int]]:
-    """Yield the buffer window after each bar: grow to cap+cap//4+1, cut to last cap.
-
-    ``prefill`` starts the stream at the steady state -- a buffer already holding
-    ``prefill`` rows, exactly as right after a trim -- instead of from an empty
-    one; the two ``prefill=0`` parametrizations keep the empty-start growth
-    (window 12 -> cap) covered.
-    """
-    start = 0
-    if prefill:  # steady state: a buffer already holding ``prefill`` rows
-        yield start, prefill
-    for end in range(prefill + 1, n + 1):
-        if end - start > cap + cap // 4:
-            start = end - cap
-        if end - start >= lookback:
-            yield start, end
+    return _walk(seed, n)
 
 
 #: Every frame is computed (the memo must see the whole schedule); the pandas reference,
@@ -79,7 +52,7 @@ def _assert_stream_matches_pandas(df: pd.DataFrame, period: int, cap: int, prefi
     compared = 0
     last_start = -1
     with memo_env(True):
-        for s, e in _schedule(len(df), cap, period, prefill):
+        for s, e in schedule(len(df), cap, period, prefill):
             win = df.iloc[s:e].reset_index(drop=True)
             got = compute_adx(win, {"period": period}).to_numpy()
             frames += 1
@@ -89,7 +62,7 @@ def _assert_stream_matches_pandas(df: pd.DataFrame, period: int, cap: int, prefi
                 continue
             ref = _adx_pandas(win, period).to_numpy()
             assert got.shape == ref.shape
-            assert np.array_equal(_bits(got), _bits(ref)), f"end={e}"
+            assert np.array_equal(bits(got), bits(ref)), f"end={e}"
             compared += 1
         assert MEMO.hits > frames  # the extend path really ran (4 rma calls per frame)
     assert compared >= frames // COMPARE_STRIDE
@@ -130,8 +103,7 @@ def test_dm_below_eps_is_zeroed_at_tiny_scale() -> None:
     port must blank them too. 3e-16 keeps a few DMs above eps (finite ADX values)
     while the rest are below: an unguarded ``pos`` carries those tiny nonzero DMs into
     the Wilder seed and every ADX bit differs from the reference."""
-    frames = _assert_stream_matches_pandas(_ohlc(100) * 3e-16, 12, 60, 60)
-    assert frames > 0
+    _assert_stream_matches_pandas(_ohlc(100) * 3e-16, 12, 60, 60)
 
 
 def test_leading_nan_buffer_stream() -> None:
@@ -156,14 +128,12 @@ def test_slots_keys_bytes_bounded() -> None:
     for k in range(100):
         for j in range(20):
             memo.store(("k", k), (x + j,), x, None)
-        assert memo.n_slots(("k", k)) <= 16
-        assert memo.n_keys <= 32
+        assert len(memo._d.get(("k", k), ())) <= 16
+        assert len(memo._d) <= 32
         assert memo.bytes <= 40_000
     assert memo.bytes == sum(
         sum(a.nbytes for a in e[0]) + e[1].nbytes for lst in memo._d.values() for e in lst
     )
-    assert prefix_memo.MAX_KEYS == 32
-    assert prefix_memo.SLOTS_PER_KEY == 16
 
 
 def test_stored_input_is_a_copy() -> None:
@@ -171,14 +141,12 @@ def test_stored_input_is_a_copy() -> None:
     x = np.random.RandomState(2).randn(40)
     with memo_env(True):
         _rma_np(x, 12)
-        x2 = np.append(x, 1.0)
         x[5] += 1.0  # stale prefix no longer matches -> must miss, not hit
         before = MEMO.hits
         got = _rma_np(np.append(x, 1.0), 12)
         assert MEMO.hits == before
     ref = _rma_np_reference(np.append(x, 1.0), 12)
-    assert np.array_equal(_bits(got), _bits(ref))
-    assert len(x2) == 41
+    assert np.array_equal(bits(got), bits(ref))
 
 
 def _rma_np_reference(x: np.ndarray, length: int) -> np.ndarray:
@@ -191,7 +159,7 @@ def test_kill_switch_disables_memo() -> None:
     with memo_env(False):
         for n in range(15, 50):
             _rma_np(x[:n], 12)
-        assert MEMO.n_keys == 0
+        assert len(MEMO._d) == 0
         assert MEMO.hits == 0
         assert MEMO.misses == 0
 
@@ -210,7 +178,7 @@ def test_rma_seeds_at_first_valid_value() -> None:
             got = _rma_np(x[:n], 12)
             ref = ta.rma(pd.Series(x[:n]), length=12)
             ref_arr = np.full(n, np.nan) if ref is None else ref.to_numpy()
-            assert np.array_equal(_bits(got), _bits(ref_arr)), n
+            assert np.array_equal(bits(got), bits(ref_arr)), n
         assert MEMO.hits > 150
 
 
@@ -231,7 +199,7 @@ def test_wilder_matches_library_wilder_smooth(length: int) -> None:
             for n in range(1, 160):
                 got = _wilder_np(x[:n], length)
                 ref = wilder_smooth(pd.Series(x[:n]), length).to_numpy()
-                assert np.array_equal(_bits(got), _bits(ref)), (lead, n)
+                assert np.array_equal(bits(got), bits(ref)), (lead, n)
             assert MEMO.hits > 100
 
 
@@ -252,7 +220,7 @@ def test_wilder_seed_skips_index_zero(length: int) -> None:
         for n in range(1, 160):
             got = _wilder_np(x[:n], length)
             ref = wilder_smooth(pd.Series(x[:n]), length).to_numpy()
-            assert np.array_equal(_bits(got), _bits(ref)), n
+            assert np.array_equal(bits(got), bits(ref)), n
         assert MEMO.hits > 100
 
 
@@ -286,13 +254,6 @@ def test_two_timeframe_adx_value_stream_identical_memo_on_off() -> None:
             assert np.float64(a[k]).view(np.uint64) == np.float64(b[k]).view(np.uint64)
 
 
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
-
-
 @pytest.mark.timing
 def test_thrash_more_series_than_slots_is_exact_and_not_slower() -> None:
     """More interleaved same-length series than slots: exact results, miss path ~ unmemoized."""
@@ -309,7 +270,7 @@ def test_thrash_more_series_than_slots_is_exact_and_not_slower() -> None:
                 got = _rma_np(x[:n], 14)
                 if n in (1000, 1009):
                     ref = ta.rma(pd.Series(x[:n]), length=14).to_numpy()
-                    assert np.array_equal(_bits(got), _bits(ref))
+                    assert np.array_equal(bits(got), bits(ref))
         assert MEMO.hits == 0  # thrashing: every LRU slot is evicted before reuse
 
     def cost(enabled: bool) -> float:

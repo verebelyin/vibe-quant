@@ -26,7 +26,6 @@ from vibe_quant.research.config import (
     RedditConfig,
 )
 from vibe_quant.research.sources.reddit import (
-    API_HOST,
     MAX_RETRIES,
     MIN_REQUEST_INTERVAL_S,
     RATE_LIMIT_BUFFER_S,
@@ -70,9 +69,8 @@ def _post(
     author: str | None = "u/x",
     num_comments: int = 1,
     permalink: str | None = None,
-    **extra: Any,
 ) -> dict[str, Any]:
-    data: dict[str, Any] = {
+    return {
         "id": sid,
         "title": title,
         "selftext": selftext,
@@ -82,8 +80,6 @@ def _post(
         "author": author,
         "permalink": permalink if permalink is not None else f"/r/algotrading/comments/{sid}/",
     }
-    data.update(extra)
-    return data
 
 
 def _comment(
@@ -114,21 +110,16 @@ def _no_sleep(_: float) -> None:
     return None
 
 
-def _fixed_clock() -> float:
-    return FIXED_NOW
-
-
 def _source(
     handler: Callable[[httpx.Request], httpx.Response],
     *,
     subreddits: tuple[str, ...] = ("algotrading",),
-    clock: Callable[[], float] = _fixed_clock,
 ) -> RedditSource:
     return RedditSource(
         config=RedditConfig(user_agent=UA, using_default=False),
         subreddits=list(subreddits),
         client=_make_client(handler),
-        clock=clock,
+        clock=lambda: FIXED_NOW,
     )
 
 
@@ -140,8 +131,8 @@ class _FakeClock:
     look unelapsed and adds phantom waits (18df4caa007e5b78-0773).
     """
 
-    def __init__(self, start: float = 1_000.0) -> None:
-        self.now = start
+    def __init__(self) -> None:
+        self.now = 1_000.0
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
@@ -175,7 +166,7 @@ def test_posts_request_uses_settle_delay_desc_sort_and_clamps_limit(ua_env: None
 
     assert [i.external_id for i in items] == ["a"]
     posts_req = next(r for r in seen if r.url.path == "/api/posts/search")
-    assert posts_req.url.host == API_HOST == "arctic-shift.photon-reddit.com"
+    assert posts_req.url.host == "arctic-shift.photon-reddit.com"
     assert posts_req.url.params["subreddit"] == "algotrading"
     assert posts_req.url.params["before"] == str(int(FIXED_NOW - SETTLE_DELAY_S))
     assert posts_req.url.params["sort"] == "desc"
@@ -203,7 +194,7 @@ def test_comments_request_uses_link_id_and_limit_100(ua_env: None) -> None:
 
     assert len(items) == 1
     creq = seen["/api/comments/search"]
-    assert creq.url.host == API_HOST
+    assert creq.url.host == "arctic-shift.photon-reddit.com"
     assert creq.url.params["link_id"] == "t3_abc"
     assert creq.url.params["limit"] == "100"
 
@@ -690,26 +681,18 @@ def test_all_subreddits_failing_raises(ua_env: None) -> None:
 
 
 def test_rate_limit_floor_enforced_between_requests(ua_env: None) -> None:
-    fake_now = [1000.0]
-    sleeps: list[float] = []
-
-    def fake_monotonic() -> float:
-        return fake_now[0]
-
-    def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        fake_now[0] += seconds
+    clock = _FakeClock()
 
     def handler(req: httpx.Request) -> httpx.Response:
-        fake_now[0] += 0.01  # request "duration"
+        clock.now += 0.01  # request "duration"
         if req.url.path == "/api/posts/search":
             return httpx.Response(200, json=_api([_post(sid="rl1", num_comments=1)]))
         return httpx.Response(200, json=_api([]))
 
-    with patch("time.monotonic", fake_monotonic), patch("time.sleep", fake_sleep):
+    with clock.install():
         list(_source(handler).fetch(since=None, limit=1))
 
-    rate_limit_sleeps = [s for s in sleeps if s >= MIN_REQUEST_INTERVAL_S - 0.1]
+    rate_limit_sleeps = [s for s in clock.sleeps if s >= MIN_REQUEST_INTERVAL_S - 0.1]
     assert len(rate_limit_sleeps) >= 1
     assert MIN_REQUEST_INTERVAL_S == 1.5
 
@@ -717,7 +700,7 @@ def test_rate_limit_floor_enforced_between_requests(ua_env: None) -> None:
 # ---------- Image URL extraction ----------
 
 
-def _fetch_one(post: dict[str, Any], ua_env: None) -> Any:  # noqa: ARG001
+def _fetch_one(post: dict[str, Any]) -> Any:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/api/posts/search":
             return httpx.Response(200, json=_api([post]))
@@ -732,11 +715,11 @@ def _fetch_one(post: dict[str, Any], ua_env: None) -> Any:  # noqa: ARG001
 def test_direct_image_link_captured_and_non_image_ignored(ua_env: None) -> None:
     direct = _post(sid="d1", num_comments=0)
     direct["url"] = "https://i.redd.it/abc123.png"
-    assert _fetch_one(direct, ua_env).extras["image_urls"] == ["https://i.redd.it/abc123.png"]
+    assert _fetch_one(direct).extras["image_urls"] == ["https://i.redd.it/abc123.png"]
 
     article = _post(sid="d2", num_comments=0)
     article["url"] = "https://example.com/article.html"
-    assert "image_urls" not in _fetch_one(article, ua_env).extras
+    assert "image_urls" not in _fetch_one(article).extras
 
 
 def test_preview_and_gallery_urls_html_unescaped(ua_env: None) -> None:
@@ -750,7 +733,7 @@ def test_preview_and_gallery_urls_html_unescaped(ua_env: None) -> None:
             }
         ]
     }
-    assert _fetch_one(preview, ua_env).extras["image_urls"] == [
+    assert _fetch_one(preview).extras["image_urls"] == [
         "https://preview.redd.it/x.png?width=640&crop=smart&s=deadbeef"
     ]
 
@@ -759,7 +742,7 @@ def test_preview_and_gallery_urls_html_unescaped(ua_env: None) -> None:
         "m1": {"s": {"u": "https://preview.redd.it/one.jpg?s=aaa&amp;w=1"}},
         "m2": {"s": {"gif": "https://preview.redd.it/two.gif?s=bbb"}},
     }
-    assert _fetch_one(gallery, ua_env).extras["image_urls"] == [
+    assert _fetch_one(gallery).extras["image_urls"] == [
         "https://preview.redd.it/one.jpg?s=aaa&w=1",
         "https://preview.redd.it/two.gif?s=bbb",
     ]
@@ -770,11 +753,11 @@ def test_image_urls_capped_and_deduplicated(ua_env: None) -> None:
     gallery["media_metadata"] = {
         f"m{i}": {"s": {"u": f"https://preview.redd.it/{i}.png"}} for i in range(10)
     }
-    assert len(_fetch_one(gallery, ua_env).extras["image_urls"]) == 4
+    assert len(_fetch_one(gallery).extras["image_urls"]) == 4
 
     dup = _post(sid="dup", num_comments=0)
     dup["url"] = "https://i.redd.it/same.png"
     dup["preview"] = {"images": [{"source": {"url": "https://i.redd.it/same.png"}}]}
-    assert _fetch_one(dup, ua_env).extras["image_urls"] == ["https://i.redd.it/same.png"]
+    assert _fetch_one(dup).extras["image_urls"] == ["https://i.redd.it/same.png"]
 
-    assert "image_urls" not in _fetch_one(_post(sid="none", num_comments=0), ua_env).extras
+    assert "image_urls" not in _fetch_one(_post(sid="none", num_comments=0)).extras

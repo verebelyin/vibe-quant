@@ -117,17 +117,6 @@ def _bars(
 
 
 @pytest.fixture(scope="module")
-def catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """BTC 1m from 2024-01-01 (7 days), HYPE 1m from 2024-01-04 (4 days)."""
-    root = tmp_path_factory.mktemp("origin") / "catalog"
-    cat = ParquetDataCatalog(str(root))
-    cat.write_data([create_instrument("BTCUSDT"), create_instrument("HYPEUSDT")])
-    cat.write_data(_bars("BTCUSDT", DAY0, 7 * 1440, 42_000.0, 20.0, 7))
-    cat.write_data(_bars("HYPEUSDT", DAY0 + 3 * DAY, 4 * 1440, 20.0, 0.01, 11))
-    return root
-
-
-@pytest.fixture(scope="module")
 def sparse_catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """BTC 1m bars every 10 minutes from 2024-01-01 (5 days): a cheap live per-bar path."""
     root = tmp_path_factory.mktemp("origin_sparse") / "catalog"
@@ -181,7 +170,7 @@ def recording() -> Iterator[Rows]:
 
 
 def screen(
-    catalog: Path,
+    btc_hype_catalog: Path,
     symbols: list[str],
     start: str,
     dsl: dict[str, Any] | None = None,
@@ -193,7 +182,7 @@ def screen(
         symbols,
         start,
         end,
-        catalog_path=str(catalog),
+        catalog_path=str(btc_hype_catalog),
         funding_archive_path=str(ARCHIVE),
     )
     with recording() as rows:
@@ -203,7 +192,7 @@ def screen(
 
 
 def validate(
-    catalog: Path,
+    btc_hype_catalog: Path,
     tmp_path: Path,
     symbols: list[str],
     start: str,
@@ -225,7 +214,7 @@ def validate(
     runner = ValidationRunner(
         db_path=db,
         logs_path=tmp_path / "logs",
-        catalog_path=catalog,
+        catalog_path=btc_hype_catalog,
         funding_archive_path=ARCHIVE,
     )
     try:
@@ -258,12 +247,12 @@ def row(instrument: str, origin_ns: int, prefill: int) -> dict[str, object]:
 
 
 @pytest.mark.slow(reason="eight NT runs (six screening, two validation) on a temp catalog, ~6 s")
-def test_catalog_origin_start_independent(catalog: Path, tmp_path: Path) -> None:
+def test_catalog_origin_start_independent(btc_hype_catalog: Path, tmp_path: Path) -> None:
     """Runs from S and S+k (k in 1, 7, 37, 101, 1000 bars): one origin, bit-equal values."""
-    base_runner, base = screen(catalog, ["BTCUSDT"], "2024-01-05")
+    base_runner, base = screen(btc_hype_catalog, ["BTCUSDT"], "2024-01-05")
     for k in (1, 7, 37, 101, 1000):
         start = f"2024-01-05T{k // 60:02d}:{k % 60:02d}"
-        runner, rows = screen(catalog, ["BTCUSDT"], start)
+        runner, rows = screen(btc_hype_catalog, ["BTCUSDT"], start)
         assert min(rows[BTC]) == DAY0 + (5760 + k) * MIN + INIT
         assert_same_at_shared(base[BTC], rows[BTC], ready=False)
         assert runner.last_pta_origin == [row(BTC, BTC_ORIGIN, 5760 + k)], k
@@ -272,19 +261,19 @@ def test_catalog_origin_start_independent(catalog: Path, tmp_path: Path) -> None
     assert base_runner.last_pta_origin == [row(BTC, BTC_ORIGIN, 5760)]
 
     for start, prefill in (("2024-01-05", 5760), ("2024-01-06", 7200)):  # validation: whole days
-        vrunner, result, vrows, _, _ = validate(catalog, tmp_path, ["BTCUSDT"], start)
+        vrunner, result, vrows, _, _ = validate(btc_hype_catalog, tmp_path, ["BTCUSDT"], start)
         assert vrunner.last_pta_origin == [row(BTC, BTC_ORIGIN, prefill)]
         assert result.notes["pta_origin"] == {BTC: {"1m": "2024-01-01T00:00:59.999000+00:00"}}
         assert_same_at_shared(base[BTC], vrows[BTC])
 
 
 @pytest.mark.slow(reason="three NT runs on two symbols, one clamped by validation, ~4 s")
-def test_tier_parity_across_clamp(catalog: Path, tmp_path: Path) -> None:
+def test_tier_parity_across_clamp(btc_hype_catalog: Path, tmp_path: Path) -> None:
     """HYPE lists on 01-04: validation clamps 01-02 to 01-04; BTC's origin stays BTC's own."""
     symbols = ["BTCUSDT", "HYPEUSDT"]
-    requested_runner, requested = screen(catalog, symbols, "2024-01-02")
-    clamped_runner, clamped = screen(catalog, symbols, "2024-01-04")
-    vrunner, result, vrows, _, _ = validate(catalog, tmp_path, symbols, "2024-01-02")
+    requested_runner, requested = screen(btc_hype_catalog, symbols, "2024-01-02")
+    clamped_runner, clamped = screen(btc_hype_catalog, symbols, "2024-01-04")
+    vrunner, result, vrows, _, _ = validate(btc_hype_catalog, tmp_path, symbols, "2024-01-02")
 
     assert result.notes["data_window"]["effective_start"] == "2024-01-04"
     assert sorted(requested_runner.last_pta_origin, key=lambda r: str(r["instrument"])) == [
@@ -327,18 +316,26 @@ def test_origin_precompute_off_equals_on(
 
 
 @pytest.mark.slow(reason="four NT screening runs on a temp catalog, ~3 s")
-def test_origin_follows_effective_params(catalog: Path) -> None:
+def test_origin_follows_effective_params(btc_hype_catalog: Path) -> None:
     """A sweep override of ADX's period selects the origin like the stored DSL: 16 no, 17 yes."""
     start = "2024-01-05"
-    r16, _ = screen(catalog, ["BTCUSDT"], start, dsl=adx_dsl(14), params={"adx_period": 16})
+    r16, _ = screen(
+        btc_hype_catalog, ["BTCUSDT"], start, dsl=adx_dsl(14), params={"adx_period": 16}
+    )
     assert r16.last_pta_origin == []
-    r17, swept = screen(catalog, ["BTCUSDT"], start, dsl=adx_dsl(14), params={"adx_period": 17})
+    r17, swept = screen(
+        btc_hype_catalog, ["BTCUSDT"], start, dsl=adx_dsl(14), params={"adx_period": 17}
+    )
     assert r17.last_pta_origin == [row(BTC, BTC_ORIGIN, 5760)]
-    stored_runner, stored = screen(catalog, ["BTCUSDT"], start, dsl=adx_dsl(17))
+    stored_runner, stored = screen(btc_hype_catalog, ["BTCUSDT"], start, dsl=adx_dsl(17))
     assert stored_runner.last_pta_origin == r17.last_pta_origin
     assert swept[BTC] == stored[BTC]
     shifted_runner, shifted = screen(
-        catalog, ["BTCUSDT"], "2024-01-05T01:41", dsl=adx_dsl(14), params={"adx_period": 17}
+        btc_hype_catalog,
+        ["BTCUSDT"],
+        "2024-01-05T01:41",
+        dsl=adx_dsl(14),
+        params={"adx_period": 17},
     )
     assert shifted_runner.last_pta_origin == [row(BTC, BTC_ORIGIN, 5861)]
     assert_same_at_shared(swept[BTC], shifted[BTC], keys=("adx",))
@@ -368,9 +365,20 @@ _UNREADABLE = (
 )
 
 
+def _failed_run(tmp_path: Path) -> tuple[str, str | None, int]:
+    (db,) = tmp_path.glob("state-*.db")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        status, error = con.execute("select status, error_message from backtest_runs").fetchone()
+        results = con.execute("select count(*) from backtest_results").fetchone()[0]
+    finally:
+        con.close()
+    return status, error, results
+
+
 @pytest.mark.parametrize(("how", "message"), [("close", _MISMATCH), ("raise", _UNREADABLE)])
 def test_origin_mismatch_fails_run(
-    catalog: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, message: str
+    btc_hype_catalog: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, message: str
 ) -> None:
     """Both tiers fail before any metric: screening raises (never a -inf row), validation fails."""
     _break_origin(monkeypatch, how)
@@ -379,7 +387,7 @@ def test_origin_mismatch_fails_run(
         ["BTCUSDT"],
         "2024-01-05",
         END,
-        catalog_path=str(catalog),
+        catalog_path=str(btc_hype_catalog),
         funding_archive_path=str(ARCHIVE),
     )
     with pytest.raises(DataUnavailableError, match=message):
@@ -387,20 +395,18 @@ def test_origin_mismatch_fails_run(
     assert runner.last_pta_origin == []
 
     with pytest.raises(ValidationRunnerError, match=message):
-        validate(catalog, tmp_path, ["BTCUSDT"], "2024-01-05")
-    (db,) = tmp_path.glob("state-*.db")
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        status, error = con.execute("select status, error_message from backtest_runs").fetchone()
-        results = con.execute("select count(*) from backtest_results").fetchone()[0]
-    finally:
-        con.close()
+        validate(btc_hype_catalog, tmp_path, ["BTCUSDT"], "2024-01-05")
+    status, error, results = _failed_run(tmp_path)
     assert status == "failed" and message in error
     assert results == 0
 
 
 def _fast_tier_values(
-    runner: NTScreeningRunner, bars: list[Bar], *, merged: bool
+    runner: NTScreeningRunner,
+    bars: list[Bar],
+    *,
+    merged: bool,
+    extra_bars: dict[str, list[Bar]] | None = None,
 ) -> list[dict[str, float]]:
     """``_pta_values`` after every bar of the fast-tier replay (legacy 1m loop or merged path)."""
     runner._ensure_compiled()
@@ -425,17 +431,23 @@ def _fast_tier_values(
     strategy._indicators_ready = record
     types = {"arsi": "ADAPTIVE_RSI", "vidya": "VIDYA", "adx": "ADX"}
     fast_signals.compute_signals(
-        strategy, indicators, bars, types, timeframe="1m", record=("arsi",) if merged else ()
+        strategy,
+        indicators,
+        bars,
+        types,
+        extra_bars=extra_bars,
+        timeframe="1m",
+        record=("arsi",) if merged else (),
     )
     return seen
 
 
-def test_fast_tier_matches_nt_with_origin(catalog: Path) -> None:
+def test_fast_tier_matches_nt_with_origin(btc_hype_catalog: Path) -> None:
     """Legacy 1m loop and merged path write NT's origin values at every bar."""
     start = "2024-01-05T00:37"
-    runner, nt_rows = screen(catalog, ["BTCUSDT"], start)
+    runner, nt_rows = screen(btc_hype_catalog, ["BTCUSDT"], start)
     bars = fast_signals.load_bars(
-        str(catalog.resolve()), f"{BTC}-1-MINUTE-LAST-EXTERNAL", start, END
+        str(btc_hype_catalog.resolve()), f"{BTC}-1-MINUTE-LAST-EXTERNAL", start, END
     )
     nt = [nt_rows[BTC][int(b.ts_init)] for b in bars]
     assert all("vidya" in v for v in nt)
@@ -578,9 +590,9 @@ def origin_loads() -> Iterator[list[tuple[str, str | None]]]:
         yield loads
 
 
-def fresh_query(catalog: Path, bar_type: str, end: str) -> dict[str, np.ndarray]:
+def fresh_query(btc_hype_catalog: Path, bar_type: str, end: str) -> dict[str, np.ndarray]:
     """The origin query straight from NT (no cache): first catalog bar to ``end``."""
-    bars = ParquetDataCatalog(str(catalog)).bars(bar_types=[bar_type], end=end)
+    bars = ParquetDataCatalog(str(btc_hype_catalog)).bars(bar_types=[bar_type], end=end)
     return {
         "ts_init": np.array([b.ts_init for b in bars], dtype=np.int64),
         **{c: np.array([float(getattr(b, c)) for b in bars]) for c in _COLUMNS[1:]},
@@ -594,14 +606,14 @@ def assert_bit_equal(got: dict[str, np.ndarray], want: dict[str, np.ndarray]) ->
 
 
 @pytest.mark.slow(reason="three NT screening runs and one validation run on a temp catalog, ~5 s")
-def test_origin_history_loads_once_across_backtests(catalog: Path, tmp_path: Path) -> None:
+def test_origin_history_loads_once_across_backtests(btc_hype_catalog: Path, tmp_path: Path) -> None:
     """Two screenings and a validation in one process, three different ends: ONE origin load;
     the later, shorter run equals the same run on fresh caches and never sees a later bar."""
     with origin_loads() as loads:
-        screen(catalog, ["BTCUSDT"], "2024-01-05")  # end 2024-01-07
-        short_runner, short = screen(catalog, ["BTCUSDT"], "2024-01-05", end="2024-01-06")
+        screen(btc_hype_catalog, ["BTCUSDT"], "2024-01-05")  # end 2024-01-07
+        short_runner, short = screen(btc_hype_catalog, ["BTCUSDT"], "2024-01-05", end="2024-01-06")
         vrunner, _, vrows, _, _ = validate(
-            catalog, tmp_path, ["BTCUSDT"], "2024-01-04", "2024-01-06"
+            btc_hype_catalog, tmp_path, ["BTCUSDT"], "2024-01-04", "2024-01-06"
         )
         assert len(loads) == 1
     # the last bar opens 2024-01-05 23:59; the 2024-01-06 00:00 bar (ts_init 00:00:59.999) is past
@@ -609,7 +621,7 @@ def test_origin_history_loads_once_across_backtests(catalog: Path, tmp_path: Pat
     assert short_runner.last_pta_origin == [row(BTC, BTC_ORIGIN, 5760)]
     assert vrunner.last_pta_origin == [row(BTC, BTC_ORIGIN, 4320)]
     with origin_loads() as fresh_loads:
-        fresh_runner, fresh = screen(catalog, ["BTCUSDT"], "2024-01-05", end="2024-01-06")
+        fresh_runner, fresh = screen(btc_hype_catalog, ["BTCUSDT"], "2024-01-05", end="2024-01-06")
     assert fresh_loads == [(BTC_1M, None)]  # loaded to the catalog end, sliced to the run's
     assert fresh[BTC] == short[BTC]
     assert_same_at_shared(fresh[BTC], vrows[BTC])
@@ -625,16 +637,18 @@ def test_origin_history_loads_once_across_backtests(catalog: Path, tmp_path: Pat
         ("2030-01-01", DAY0 + 7 * DAY - MIN + INIT),  # past the catalog end: every bar
     ],
 )
-def test_origin_history_slices_to_the_run_end(catalog: Path, end: str, last_ts: int) -> None:
+def test_origin_history_slices_to_the_run_end(
+    btc_hype_catalog: Path, end: str, last_ts: int
+) -> None:
     """A history cached to a later end serves an earlier end bit-equal to NT's own query,
     with no bar after the end (look-ahead), from the one load."""
     with origin_loads() as loads:
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)
-        got = nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, end)
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), BTC_1M, None, END)
+        got = nt_runner._pta_bar_arrays(str(btc_hype_catalog), BTC_1M, None, end)
         assert len(loads) == 1
     assert int(got["ts_init"][-1]) == last_ts
     assert int(got["ts_init"][0]) == BTC_ORIGIN
-    assert_bit_equal(got, fresh_query(catalog, BTC_1M, end))
+    assert_bit_equal(got, fresh_query(btc_hype_catalog, BTC_1M, end))
     with pytest.raises(ValueError, match="read-only"):
         got["close"][0] = 0.0  # a caller cannot corrupt the shared history
 
@@ -659,35 +673,45 @@ def test_origin_history_reloads_after_a_catalog_update(tmp_path: Path) -> None:
     assert_bit_equal(after, fresh_query(root, BTC_1M, END))
 
 
-def test_origin_history_memory_is_bounded(catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_origin_history_memory_is_bounded(
+    btc_hype_catalog: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Least-recently-used histories leave once the byte cap is reached; one over the cap
     is served uncached."""
     btc_bytes = 7 * 1440 * 6 * 8
     hype_bytes = 4 * 1440 * 6 * 8
     with origin_loads() as loads:
         monkeypatch.setattr(nt_runner, "_ORIGIN_HISTORY_MAX_BYTES", btc_bytes, raising=False)
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)
-        nt_runner._pta_bar_arrays(str(catalog), HYPE_1M, None, END)  # evicts BTC
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), BTC_1M, None, END)
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), HYPE_1M, None, END)  # evicts BTC
         assert [key[1] for key in nt_runner._ORIGIN_HISTORY] == [HYPE_1M]
-        nt_runner._pta_bar_arrays(str(catalog), HYPE_1M, None, END)  # hit
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)  # reload, evicts HYPE
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), HYPE_1M, None, END)  # hit
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), BTC_1M, None, END)  # reload, evicts HYPE
         assert [key[1] for key in nt_runner._ORIGIN_HISTORY] == [BTC_1M]
         assert len(loads) == 3
         monkeypatch.setattr(nt_runner, "_ORIGIN_HISTORY_MAX_BYTES", hype_bytes, raising=False)
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, "2024-01-02")  # cached: a hit
+        nt_runner._pta_bar_arrays(
+            str(btc_hype_catalog), BTC_1M, None, "2024-01-02"
+        )  # cached: a hit
         assert len(loads) == 3
-        nt_runner._pta_bar_arrays(str(catalog), HYPE_1M, None, END)
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)  # over the cap: uncached
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), HYPE_1M, None, END)
+        nt_runner._pta_bar_arrays(
+            str(btc_hype_catalog), BTC_1M, None, END
+        )  # over the cap: uncached
         assert [key[1] for key in nt_runner._ORIGIN_HISTORY] == [HYPE_1M]
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), BTC_1M, None, END)
         assert len(loads) == 6
         monkeypatch.setattr(nt_runner, "_ORIGIN_HISTORY_MAX_BYTES", btc_bytes + hype_bytes)
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)  # exactly at the cap: both stay
+        nt_runner._pta_bar_arrays(
+            str(btc_hype_catalog), BTC_1M, None, END
+        )  # exactly at the cap: both stay
         assert [key[1] for key in nt_runner._ORIGIN_HISTORY] == [HYPE_1M, BTC_1M]
         monkeypatch.setattr(nt_runner, "_ORIGIN_HISTORY_MAX_BYTES", btc_bytes + hype_bytes - 1)
         nt_runner._ORIGIN_HISTORY.clear()
-        nt_runner._pta_bar_arrays(str(catalog), HYPE_1M, None, END)
-        nt_runner._pta_bar_arrays(str(catalog), BTC_1M, None, END)  # one byte over: HYPE leaves
+        nt_runner._pta_bar_arrays(str(btc_hype_catalog), HYPE_1M, None, END)
+        nt_runner._pta_bar_arrays(
+            str(btc_hype_catalog), BTC_1M, None, END
+        )  # one byte over: HYPE leaves
         assert [key[1] for key in nt_runner._ORIGIN_HISTORY] == [BTC_1M]
 
 
@@ -878,34 +902,7 @@ def test_fast_tier_seeds_a_slower_origin_timeframe_before_its_first_bar(tmp_path
         assert bool(columns[name][index[ts]]) == value, (name, ts)
 
     # the values the checks read: the merged replay's _pta_values at every ready call
-    strategy, indicators, _ = fast_signals.build_strategy(
-        runner._module_path,
-        runner._strategy_cls_name,
-        runner._config_cls_name,
-        {
-            "instrument_id": BTC,
-            **resolve_strategy_params({}, runner._config_fields()),
-            "execution_delay_probability": 1.0,
-        },
-        run.instrument,
-        any_timeframe=True,
-    )
-    seen: list[dict[str, float]] = []
-    fast_ready = strategy._indicators_ready
-
-    def record() -> bool:
-        seen.append(dict(strategy._pta_values))
-        return bool(fast_ready())
-
-    strategy._indicators_ready = record
-    fast_signals.compute_signals(
-        strategy,
-        indicators,
-        run.bars["1m"],
-        {"arsi": "ADAPTIVE_RSI", "vidya": "VIDYA", "adx": "ADX"},
-        extra_bars={"5m": run.bars["5m"]},
-        timeframe="1m",
-    )
+    seen = _fast_tier_values(runner, run.bars["1m"], merged=True, extra_bars={"5m": run.bars["5m"]})
     assert seen == [ready[t][1] for t in times]
 
 
@@ -980,13 +977,7 @@ def test_a_bar_file_swapped_after_prepare_fails_both_tiers(tmp_path: Path) -> No
         pytest.raises(ValidationRunnerError, match=_CHANGED),
     ):
         validate(root, tmp_path, ["BTCUSDT"], start, end)
-    (db,) = tmp_path.glob("state-*.db")
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        status, error = con.execute("select status, error_message from backtest_runs").fetchone()
-        results = con.execute("select count(*) from backtest_results").fetchone()[0]
-    finally:
-        con.close()
+    status, error, results = _failed_run(tmp_path)
     assert status == "failed" and _CHANGED in error
     assert results == 0
 
@@ -1058,13 +1049,7 @@ def test_a_bar_file_vanishing_mid_run_fails_both_tiers_cleanly(tmp_path: Path, w
 
     with bar_file_vanishes(when), pytest.raises(ValidationRunnerError, match=_CHANGED):
         validate(root, tmp_path, ["BTCUSDT"], start, end)
-    (db,) = tmp_path.glob("state-*.db")
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        status, error = con.execute("select status, error_message from backtest_runs").fetchone()
-        results = con.execute("select count(*) from backtest_results").fetchone()[0]
-    finally:
-        con.close()
+    status, error, results = _failed_run(tmp_path)
     assert status == "failed" and _CHANGED in error
     assert results == 0
 

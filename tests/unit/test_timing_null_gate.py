@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import random
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -20,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
+from tests.unit.test_timing_null import _ns
 from vibe_quant.discovery import record
 from vibe_quant.discovery import timing_null as tn
 from vibe_quant.discovery.backtest_fn import CapturedRun
@@ -63,10 +63,6 @@ HELD = StrategyChromosome(
 )  # fmt: skip
 HELD_FRAC = 0.001 * 50001.8 / 1000.0  # entry notional / equity at entry (flat account)
 HELD_SPAN = tn.TradeSpan(side=1, frac=HELD_FRAC, entry_bar=260, hold_bars=286, carried=True)
-
-
-def _ns(iso: str) -> int:
-    return int(datetime.fromisoformat(iso).replace(tzinfo=UTC).timestamp()) * 10**9
 
 
 def _held_dsl() -> dict[str, Any]:
@@ -642,8 +638,6 @@ def test_rows_carry_the_record_after_later_rejections_and_the_cap(
 ) -> None:
     """B16: a null passer that fails the holdout, a capped survivor and a null rejection all
     carry ``timing_null``; only the null rejection counts as kind ``Timing null``."""
-    import vibe_quant.discovery.buyhold as bh
-
     monkeypatch.setattr(tn, "NULL_DRAWS", 8)
     chroms = [_chrom(10 * i) for i in range(4)]
     tape = _tape("BTCUSDT", _walk(60, 7))
@@ -656,10 +650,7 @@ def test_rows_carry_the_record_after_later_rejections_and_the_cap(
         )
         cands[DiscoveryPipeline._dsl_key(c)] = (cand, cap)
 
-    def fake_bh(*a: Any, **kw: Any) -> tuple[bool, dict[str, int], list[str]]:
-        return (False, {"bh": 1}, ["Buy-hold: MTM Sharpe 0.10 <= benchmark 0.50"])
-
-    monkeypatch.setattr(bh, "buy_hold_gate", fake_bh)
+    _fake_buy_hold(monkeypatch, False)
     real_decision = tn.timing_null_decision
     monkeypatch.setattr(  # every null draw passes; the fallback keeps the real rule
         tn,

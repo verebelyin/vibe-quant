@@ -12,25 +12,19 @@ from __future__ import annotations
 
 import math
 import random
-from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import pytest
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import AccountType, OmsType
-from nautilus_trader.model.identifiers import Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import Price, Quantity
 
-from vibe_quant.data.catalog import create_instrument
+from tests.unit.test_audit_dsl_crossovers import _engine
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.derived import compute_natr_hourly
 from vibe_quant.dsl.indicators import indicator_registry
 from vibe_quant.dsl.nt_indicators import WilderAverageTrueRange
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 
 _IID = "BTCUSDT-PERP.BINANCE"
 _CATALOG = Path(__file__).resolve().parents[2] / "data" / "catalog"
@@ -84,18 +78,7 @@ def test_compiled_natr_matches_reference(timeframe: str, spec: str, minutes: int
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit": {"type": "fixed_pct", "percent": 4.0},
     }
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(1_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        bar_execution=True,
-    )
-    engine.add_instrument(create_instrument("BTCUSDT"))
-    engine.add_data(bars)
+    engine = _engine(bars)
     module = StrategyCompiler().compile_to_module(validate_strategy_dict(dsl))
     cn = _to_class_name(dsl["name"])
     strat = getattr(module, f"{cn}Strategy")(getattr(module, f"{cn}Config")(instrument_id=_IID))
@@ -113,12 +96,10 @@ def test_compiled_natr_matches_reference(timeframe: str, spec: str, minutes: int
 
 @pytest.mark.skipif(not _CATALOG.exists(), reason="needs data/catalog with BTC/ETH/SOL bars")
 @pytest.mark.parametrize("symbol", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
-@pytest.mark.parametrize(("tf", "minutes"), [("1-HOUR", 60)])
-def test_random_natr_gene_fires_5_to_95_pct_on_real_data(
-    symbol: str, tf: str, minutes: int
-) -> None:
+def test_random_natr_gene_fires_5_to_95_pct_on_real_data(symbol: str) -> None:
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
+    tf, minutes = "1-HOUR", 60
     bars = ParquetDataCatalog(str(_CATALOG)).bars(
         bar_types=[f"{symbol}-PERP.BINANCE-{tf}-LAST-EXTERNAL"],
         start="2024-01-01",
@@ -143,5 +124,4 @@ def test_random_natr_gene_fires_5_to_95_pct_on_real_data(
                     vals.append(compute_natr_hourly(atr, float(b.close), minutes))
             series[period] = np.array(vals)
         above = float((series[period] > thr).mean())
-        for frac in (above, 1.0 - above):  # natr > thr  and  natr < thr
-            assert 0.05 <= frac <= 0.95, (symbol, tf, period, thr, frac)
+        assert 0.05 <= above <= 0.95, (symbol, tf, period, thr, above)

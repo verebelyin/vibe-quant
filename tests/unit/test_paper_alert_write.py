@@ -58,9 +58,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import vibe_quant.paper.node as node_module
-from tests.unit.test_audit_paper_node import DSL, _config, fake_tradingnode  # noqa: F401
+from tests.unit.test_audit_paper_node import _config, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import _UnitGuard
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_paper_startup_and_estimate import seeded as _startup_seeded  # noqa: F401
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper.errors import ErrorCategory, ErrorContext
 from vibe_quant.paper.guard import CloseAllResult, GuardState, HaltReason
@@ -70,7 +70,6 @@ from vibe_quant.paper.persistence import PaperCommand, StatePersistence
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 #: Leak marker: contains none of the redacted credential names, so a mutant that
 #: drops a name cannot hide it (impl-sb-watchlog-2).
@@ -82,23 +81,8 @@ _DENIED_TS = datetime.fromtimestamp(1_700_000_000, tz=UTC)
 
 
 @pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run (liquidation off, leverage 5)."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
+def seeded(request: pytest.FixtureRequest) -> dict[str, Any]:
+    return request.getfixturevalue("_startup_seeded")
 
 
 def _node(seeded: dict[str, Any]) -> PaperTradingNode:

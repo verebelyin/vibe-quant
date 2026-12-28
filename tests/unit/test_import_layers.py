@@ -16,7 +16,7 @@ _PACKAGE = Path(__file__).resolve().parents[2] / "vibe_quant"
 #: Lowest first. Root modules (``metrics.py``, ``bar_loader.py``, ...) are the shared
 #: floor: every package may import them, and they should import no package.
 _LAYERS: tuple[frozenset[str], ...] = (
-    frozenset({"alerts", "data", "db", "dsl", "jobs", "logging", "risk", "strategies"}),
+    frozenset({"alerts", "data", "db", "dsl", "jobs", "logging", "strategies"}),
     frozenset({"liquidation", "overfitting", "screening", "validation"}),
     frozenset(
         {
@@ -41,7 +41,6 @@ KNOWN: frozenset[tuple[str, str]] = frozenset(
         # dsl bytes are in the compiler hash: change these with the next compiler change.
         ("dsl/aux_data.py", "validation"),
         ("dsl/plugins/positioning.py", "validation"),
-        ("dsl/plugins/taker.py", "validation"),
         ("engine_run.py", "data"),
         ("engine_run.py", "validation"),
         ("modeled_costs.py", "screening"),

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_discovery_liquidation import MarkDataMissing
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.errors import LiquidationIntegrityError
 from vibe_quant.liquidation_settings import LiquidationSettings
@@ -70,6 +71,7 @@ def _metrics(**over: Any) -> SimpleNamespace:
         "trade_returns": (),
         "total_fees": 1.0,
         "gross_pnl": 10.0,
+        "cost_edge": None,
         "liquidation_count": 7,
         "liquidation_forfeited": 3.0,
     }
@@ -279,10 +281,6 @@ def test_setting_reaches_the_runner_and_venue_leverage() -> None:
 
 
 # --------------------------------------------------------------------------- I9
-
-
-class MarkDataMissing(Exception):
-    """Shaped like the real MARK-bar failure the integrity wrap names."""
 
 
 def test_integrity_error_fails_run_sequential(monkeypatch: pytest.MonkeyPatch) -> None:

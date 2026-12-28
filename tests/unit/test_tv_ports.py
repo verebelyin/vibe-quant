@@ -17,8 +17,6 @@ Ports are DISCOVERED: adding a folder with a ``port.yaml`` adds its cases.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,13 +24,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from vibe_quant.data.catalog import (
-    CatalogManager,
-    aggregate_bars,
-    create_instrument,
-    get_bar_type,
-    klines_to_bars,
-)
 from vibe_quant.discovery.port import load_port
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.screening.nt_runner import NTScreeningRunner
@@ -59,9 +50,8 @@ LAUNCH = LaunchSettings(starting_balance=10_000)
 
 
 def _port_dirs() -> list[Path]:
-    """Every port folder on disk; the red-first sentinel is the first port of the task."""
-    dirs = sorted(path.parent for path in TV_DIR.glob("*/port.yaml"))
-    return dirs or [TV_DIR / "03_supertrend"]
+    """Every port folder on disk."""
+    return sorted(path.parent for path in TV_DIR.glob("*/port.yaml"))
 
 
 PORT_DIRS = _port_dirs()
@@ -70,16 +60,9 @@ PORT_IDS = [path.name for path in PORT_DIRS]
 
 def _load_fixture(folder: Path) -> ModuleType:
     """Import ``<folder>/pine_fixture.py`` by path (vibe_quant never imports scripts/research)."""
-    name = f"tv_port_fixture_{folder.name}"
-    module = sys.modules.get(name)
-    if module is not None:
-        return module
-    spec = importlib.util.spec_from_file_location(name, folder / "pine_fixture.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    from tests.unit.test_tv_emulator import _load_module
+
+    return _load_module(f"tv_port_fixture_{folder.name}", folder / "pine_fixture.py")
 
 
 def _render(folder: Path) -> dict[str, Any]:
@@ -114,9 +97,6 @@ def _write_catalog(root: Path, bars: Mapping[str, Any], timeframes: Sequence[str
     bars are aggregated from the same 1m path, so a port that reads a higher timeframe finds it
     in the catalog exactly as a real ingest would produce it.
     """
-    manager = CatalogManager(root)
-    instrument = create_instrument(SYMBOL)
-    manager.write_instrument(instrument)
     opens = bars["open"].tolist()
     highs = bars["high"].tolist()
     lows = bars["low"].tolist()
@@ -139,25 +119,13 @@ def _write_catalog(root: Path, bars: Mapping[str, Any], timeframes: Sequence[str
                 }
             )
             prev = close
-    bars_1m = klines_to_bars(
+    from tests.unit.test_tv_emulator import _write_1m_catalog
+
+    return _write_1m_catalog(
+        root,
         klines,
-        instrument.id,
-        get_bar_type(SYMBOL, "1m"),
-        instrument.size_precision,
-        instrument.price_precision,
+        [(TIMEFRAME, TF_MINUTES[TIMEFRAME])] + [(tf, TF_MINUTES[tf]) for tf in timeframes],
     )
-    manager.write_bars(bars_1m)
-    for tf in (TIMEFRAME, *timeframes):
-        manager.write_bars(
-            aggregate_bars(
-                bars_1m,
-                get_bar_type(SYMBOL, tf),
-                TF_MINUTES[tf],
-                instrument.size_precision,
-                instrument.price_precision,
-            )
-        )
-    return root
 
 
 @pytest.fixture(scope="module")

@@ -15,6 +15,7 @@ start; the full ``_initialize`` path keeps the tests whose outcome IS the start
 regression: vibe-quant-3fqw9
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import logging
@@ -27,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.paper_venue_harness import venue_pass
-from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
+from tests.unit.test_audit_paper_node import _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import (
     _EmptyCache,
     _FakeClock,
@@ -44,11 +45,11 @@ from vibe_quant.paper.guard import (
     TradingGuard,
 )
 from vibe_quant.paper.journal import FakeJournal
+from vibe_quant.paper.lineage import inherited_halt_message
 from vibe_quant.paper.node import (
     VENUE_CHECK_PENDING,
     NodeState,
     PaperTradingNode,
-    inherited_halt_message,
 )
 from vibe_quant.paper.persistence import StateCheckpoint, StatePersistence
 
@@ -63,15 +64,6 @@ LIMITS_NOTE = "limits re-baselined at current equity"
 
 
 # ------------------------------------------------------------------ fixtures
-
-
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
 
 
 # ------------------------------------------------------------------ helpers
@@ -134,7 +126,6 @@ def _latest(db: Path, trader_id: str) -> StateCheckpoint:
 
 
 def _node(
-    monkeypatch: pytest.MonkeyPatch,
     seeded: dict[str, Any],  # noqa: F811
     *,
     trader: str = "PAPER-007",
@@ -157,7 +148,6 @@ def _node(
 
 
 def _restore_only(
-    monkeypatch: pytest.MonkeyPatch,
     seeded: dict[str, Any],  # noqa: F811
     *,
     trader: str = "PAPER-007",
@@ -165,9 +155,7 @@ def _restore_only(
     start_fresh: bool = False,
 ) -> tuple[PaperTradingNode, list[tuple[Any, ...]]]:
     """The node's restore edge alone: ``_restore_from_checkpoint``, no node start."""
-    node, events = _node(
-        monkeypatch, seeded, trader=trader, testnet=testnet, start_fresh=start_fresh
-    )
+    node, events = _node(seeded, trader=trader, testnet=testnet, start_fresh=start_fresh)
     node._persistence = StatePersistence(seeded["db"], trader_id=trader)
     try:
         node._restore_from_checkpoint()
@@ -557,11 +545,9 @@ def test_restore_branch_rows(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every R4-R14e / P-R7 branch through the node's restore edge."""
     row.seed(seeded["db"])
 
     node, events = _restore_only(
-        monkeypatch,
         seeded,
         trader=row.trader,
         testnet=row.testnet,
@@ -596,8 +582,7 @@ async def test_every_checkpoint_carries_account(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Initial, immediate and final checkpoints all record the account."""
-    node, _events = _node(monkeypatch, seeded)
+    node, _events = _node(seeded)
     await node._initialize()
     assert _latest(seeded["db"], "PAPER-007").node_status["account"] == ACCOUNT_A
     _sql(seeded["db"], "DELETE FROM paper_trading_checkpoints")
@@ -616,8 +601,7 @@ async def test_no_prior_session_starts_fresh_and_warns(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An empty table -> no restore event, one warning, start event audit keys."""
-    node, events = _node(monkeypatch, seeded)
+    node, events = _node(seeded)
     with caplog.at_level(logging.WARNING):
         await node._initialize()
     try:
@@ -646,8 +630,7 @@ async def test_start_event_records_start_fresh_and_account(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The start event carries start_fresh (bool) and the account."""
-    node, events = _node(monkeypatch, seeded, start_fresh=True)
+    node, events = _node(seeded, start_fresh=True)
     await node._initialize()
     try:
         [start] = [e for e in _payloads(events) if e.get("action") == "start"]
@@ -697,8 +680,6 @@ async def test_inherited_hwm_retrips_drawdown(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The node's own guard carries the inherited peak 10000: RUNNING at
-    8501, MAX_DRAWDOWN at 8500 (15%), with the inherited-limits hint in the message."""
     _put(
         seeded["db"],
         "PAPER-041",
@@ -710,12 +691,12 @@ async def test_inherited_hwm_retrips_drawdown(
             last_equity="10000",
         ),
     )
-    node, _events = _node(monkeypatch, seeded)
+    node, _events = _node(seeded)
     await node._initialize()
     try:
         guard = node._guard
         assert guard is not None
-        assert guard.risk_state is node._restored_risk
+        assert guard._risk is node._restored_risk
         venue_pass(node, monkeypatch)  # 68m53: entries open once the venue is verified
         portfolio = _wire_guard(monkeypatch, "8501")
         guard.evaluate_risk()
@@ -752,7 +733,7 @@ async def test_inherited_streak_halts_with_hint_and_own_streak_does_not(
     )
     expected = "10 consecutive losing positions >= limit 10"
     _put(seeded["db"], "PAPER-041", risk=streak)
-    node, _events = _node(monkeypatch, seeded)
+    node, _events = _node(seeded)
     await node._initialize()
     try:
         assert node._guard is not None
@@ -764,7 +745,7 @@ async def test_inherited_streak_halts_with_hint_and_own_streak_does_not(
         await node._shutdown()
     _sql(seeded["db"], "DELETE FROM paper_trading_checkpoints")
     _put(seeded["db"], "PAPER-007", risk=streak)
-    own, _events2 = _node(monkeypatch, seeded)
+    own, _events2 = _node(seeded)
     await own._initialize()
     try:
         assert own._guard is not None
@@ -781,9 +762,8 @@ async def test_inherited_risk_logs_warning_naming_source(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """P-R8: inheriting from another trader is a WARNING naming the source."""
     _put(seeded["db"], "PAPER-041", risk=_risk())
-    node, _events = _node(monkeypatch, seeded)
+    node, _events = _node(seeded)
     with caplog.at_level(logging.INFO):
         await node._initialize()
     await node._shutdown()
@@ -809,7 +789,7 @@ async def test_same_trader_other_environment_carries_nothing(
     """P-R7: trader X on testnet, then trader X on live (same key): no risk, no halt,
     and the ignored row is named for the operator."""
     _put(seeded["db"], "PAPER-007", risk=_risk(), halt="manual", message="M", state="halted")
-    node, events = _node(monkeypatch, seeded, testnet=False)
+    node, events = _node(seeded, testnet=False)
     with caplog.at_level(logging.WARNING):
         await node._initialize()
     try:
@@ -832,9 +812,8 @@ async def test_two_restarts_chain(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """008 inherits 041; 008 again uses its own row; a new 009 inherits from 008."""
     _put(seeded["db"], "PAPER-041", risk=_risk())
-    first, _e1 = _node(monkeypatch, seeded, trader="PAPER-008")
+    first, _e1 = _node(seeded, trader="PAPER-008")
     await first._initialize()
     try:
         assert first._restored_risk is not None
@@ -849,7 +828,7 @@ async def test_two_restarts_chain(
     finally:
         await first._shutdown()
 
-    again, events_again = _node(monkeypatch, seeded, trader="PAPER-008")
+    again, events_again = _node(seeded, trader="PAPER-008")
     await again._initialize()
     try:
         assert again._restored_risk is not None
@@ -858,7 +837,7 @@ async def test_two_restarts_chain(
     finally:
         await again._shutdown()
 
-    third, events_third = _node(monkeypatch, seeded, trader="PAPER-009")
+    third, events_third = _node(seeded, trader="PAPER-009")
     await third._initialize()
     try:
         assert third._restored_risk is not None
@@ -881,7 +860,7 @@ async def test_failure_checkpoint_then_new_session(
         "garbage",
         row,
     )
-    first, _e1 = _node(monkeypatch, seeded, trader="PAPER-008")
+    first, _e1 = _node(seeded, trader="PAPER-008")
     await first._initialize()
     await first._shutdown()
     failure = _latest(seeded["db"], "PAPER-008").node_status
@@ -894,7 +873,7 @@ async def test_failure_checkpoint_then_new_session(
     # the garbage row is the second session's problem no more: drop it
     _sql(seeded["db"], "DELETE FROM paper_trading_checkpoints WHERE id = ?", row)
 
-    second, _e2 = _node(monkeypatch, seeded, trader="PAPER-009")
+    second, _e2 = _node(seeded, trader="PAPER-009")
     await second._initialize()
     try:
         assert second.status.state == NodeState.HALTED

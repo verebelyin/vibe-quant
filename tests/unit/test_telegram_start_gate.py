@@ -10,6 +10,7 @@ Contract rows T1..T21 of the design file (data/swarm/20261017-power-paper).
 regression: vibe-quant-u2r9r
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
@@ -18,14 +19,19 @@ import json
 import logging
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
 
 import vibe_quant.api.routers.paper_trading as paper_router
-from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode
+from tests.unit.test_audit_paper_api import Ctx, _paper_run_count, ctx, tmp_db  # noqa: F401
+from tests.unit.test_audit_paper_node import (
+    _config,
+    _FakeTradingNode,
+    fake_tradingnode,  # noqa: F401  # fixture
+)
+from tests.unit.test_paper_recovery_alert_delivery import seeded  # noqa: F401  # fixture
 from vibe_quant.alerts import telegram as telegram_mod
 from vibe_quant.alerts.telegram import (
     ENV_TELEGRAM_BOT_TOKEN,
@@ -37,16 +43,8 @@ from vibe_quant.alerts.telegram import (
     require_working_telegram,
     verify_telegram,
 )
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.paper.config import BinanceTestnetConfig, ConfigurationError
 from vibe_quant.paper.node import PaperTradingNode
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
 
 TOKEN = "123:ZZTOKEN9"
 CHAT = "42"
@@ -58,111 +56,13 @@ _401_BODY = {"ok": False, "error_code": 401, "description": "Unauthorized"}
 # ------------------------------------------------------------------ fixtures
 
 
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run (shape shared with the node tests)."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
+def paper_runs(api: Ctx) -> int:
+    return _paper_run_count(api.state)
 
 
 @pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    """Redirect NT's ``TradingNode`` to the recording fake (copy of the audit fixture)."""
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
-
-
-class _Api:
-    """Minimal /api/paper harness (shape copied from ``test_audit_paper_api``)."""
-
-    def __init__(
-        self, ac: AsyncClient, state: StateManager, jobs: BacktestJobManager, tmp: Path
-    ) -> None:
-        self.ac = ac
-        self.state = state
-        self.jobs = jobs
-        self.tmp = tmp
-        self.launched: list[list[str]] = []
-        self.strategy_id = state.create_strategy("test_strategy", DSL)
-        self.validation_run = state.create_backtest_run(
-            strategy_id=self.strategy_id,
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={"rsi_14_period": 21},
-        )
-        state.update_backtest_run_status(self.validation_run, "completed")
-
-    def paper_runs(self) -> int:
-        return self.state.conn.execute(
-            "SELECT COUNT(*) FROM backtest_runs WHERE run_mode = 'paper'"
-        ).fetchone()[0]
-
-    def activate(self, run_id: int) -> None:
-        self.jobs.conn.execute(
-            """INSERT OR REPLACE INTO background_jobs
-               (run_id, pid, job_type, status, started_at, heartbeat_at)
-               VALUES (?, 4242, 'paper', 'running', datetime('now'), datetime('now'))""",
-            (run_id,),
-        )
-        self.jobs.conn.commit()
-
-
-@pytest.fixture()
-async def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Api]:
-    db = tmp_path / "api.db"
-    monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", db)
-    monkeypatch.setattr(
-        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
-    )
-    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
-    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
-
-    app = create_app()
-    state = StateManager(db_path=db)
-    _ = state.conn
-    jobs = BacktestJobManager(db_path=db)
-    ws = ConnectionManager()
-    await ws.start()
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        ctx = _Api(ac, state, jobs, tmp_path)
-
-        def fake_start_job(
-            run_id: int, job_type: str, command: list[str], log_file: str | None = None
-        ) -> int:
-            ctx.launched.append(command)
-            ctx.activate(run_id)
-            return 4242
-
-        monkeypatch.setattr(jobs, "start_job", fake_start_job)
-        yield ctx
-    await ws.stop()
-    jobs.close()
-    state.close()
+def api(ctx: Ctx) -> Ctx:
+    return ctx
 
 
 # ------------------------------------------------------------------- helpers
@@ -171,6 +71,22 @@ async def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 def _configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ENV_TELEGRAM_BOT_TOKEN, TOKEN)
     monkeypatch.setenv(ENV_TELEGRAM_CHAT_ID, CHAT)
+
+
+def _write_restore_config(api: Ctx) -> None:
+    cfg_dir = api.tmp / "paper_configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "paper_1.json").write_text(
+        json.dumps(
+            {
+                "trader_id": "PAPER-042",
+                "strategy_id": api.strategy_id,
+                "validation_run_id": api.validation_run,
+                "binance": {"testnet": True},
+                "symbols": ["BTCUSDT"],
+            }
+        )
+    )
 
 
 def _install_probe(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.AsyncClient]:
@@ -431,7 +347,7 @@ async def test_probe_client_closed(handler: Any, monkeypatch: pytest.MonkeyPatch
 async def test_unconfigured_starts_as_today(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
-    api: _Api,
+    api: Ctx,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -495,7 +411,7 @@ async def test_half_configured_refuses(
     var: str,
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
-    api: _Api,
+    api: Ctx,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """T2/T3: one var set -> HALF_MSG on both paths, 0 HTTP requests, no run row."""
@@ -517,11 +433,11 @@ async def test_half_configured_refuses(
     finally:
         await node._shutdown()
 
-    runs_before = api.paper_runs()
+    runs_before = paper_runs(api)
     res = await api.ac.post("/api/paper/start", json={"validation_run_id": api.validation_run})
     assert res.status_code == 503, res.text
     assert res.json()["detail"] == expected
-    assert api.paper_runs() == runs_before
+    assert paper_runs(api) == runs_before
     assert api.launched == []
     assert clients == [], "a half-configured Telegram must not probe"
     assert fake_tradingnode.instances == []
@@ -588,7 +504,7 @@ async def test_live_refuses_too(
 async def test_no_token_in_any_sink(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
-    api: _Api,
+    api: Ctx,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -604,16 +520,15 @@ async def test_no_token_in_any_sink(
         assert exc.__suppress_context__
         log_text = (seeded["tmp"] / "logs" / "PAPER-007.jsonl").read_text()
         status = node.status
-        status.error_message = str(exc)
         for sink in (str(exc), repr(exc), caplog.text, log_text, status.error_message or ""):
             assert TOKEN not in sink and LEAK not in sink
     finally:
         await node._shutdown()
 
-    runs_before = api.paper_runs()
+    runs_before = paper_runs(api)
     res = await api.ac.post("/api/paper/start", json={"validation_run_id": api.validation_run})
     assert res.status_code == 503, res.text
-    assert api.paper_runs() == runs_before
+    assert paper_runs(api) == runs_before
     assert TOKEN not in res.text and LEAK not in res.text
     assert TOKEN not in json.dumps(api.state.get_backtest_run(api.validation_run))
 
@@ -621,21 +536,9 @@ async def test_no_token_in_any_sink(
 # -------------------------------------------------------------------- T16
 
 
-async def test_restore_precheck(api: _Api, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_restore_precheck(api: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     """T16: /restore under a broken Telegram -> 503 and no job launched."""
-    cfg_dir = api.tmp / "paper_configs"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "paper_1.json").write_text(
-        json.dumps(
-            {
-                "trader_id": "PAPER-042",
-                "strategy_id": api.strategy_id,
-                "validation_run_id": api.validation_run,
-                "binance": {"testnet": True},
-                "symbols": ["BTCUSDT"],
-            }
-        )
-    )
+    _write_restore_config(api)
     _configured(monkeypatch)
     _install_probe(monkeypatch, _expired)
 
@@ -644,13 +547,13 @@ async def test_restore_precheck(api: _Api, monkeypatch: pytest.MonkeyPatch) -> N
     assert res.status_code == 503, res.text
     assert res.json()["detail"] == FAIL_MSG.format(reason="HTTP 401 Unauthorized")
     assert api.launched == []
-    assert api.paper_runs() == 0
+    assert paper_runs(api) == 0
 
 
 # -------------------------------------------------------------------- T17
 
 
-async def test_api_precedence(api: _Api, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_api_precedence(api: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     """T17: kill switch -> 423, missing creds -> 400, both BEFORE the Telegram probe."""
     calls: list[int] = []
 
@@ -664,7 +567,7 @@ async def test_api_precedence(api: _Api, monkeypatch: pytest.MonkeyPatch) -> Non
     res = await api.ac.post("/api/paper/start", json=body)
     assert res.status_code == 400 and "BINANCE_TESTNET_API_KEY" in res.text
     assert calls == [], "the credentials check runs before the probe"
-    assert api.paper_runs() == 0
+    assert paper_runs(api) == 0
 
     monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
 
@@ -676,20 +579,20 @@ async def test_api_precedence(api: _Api, monkeypatch: pytest.MonkeyPatch) -> Non
     res = await api.ac.post("/api/paper/start", json=body)
     assert res.status_code == 503
     assert calls == [1]
-    assert api.paper_runs() == 0, "the probe runs before create_backtest_run"
+    assert paper_runs(api) == 0, "the probe runs before create_backtest_run"
 
     api.state.set_kill_switch("precedence test")
     res = await api.ac.post("/api/paper/start", json=body)
     assert res.status_code == 423, res.text
     assert calls == [1], "the kill switch is read before the probe"
-    assert api.paper_runs() == 0
+    assert paper_runs(api) == 0
 
 
 # -------------------------------------------------------------------- T20
 
 
 async def _run_concurrently(
-    api: _Api, monkeypatch: pytest.MonkeyPatch, posts: list[Any]
+    monkeypatch: pytest.MonkeyPatch, posts: list[Any]
 ) -> list[httpx.Response]:
     """Fire every call whose probe blocks until all of them are inside the window."""
     gate = asyncio.Event()
@@ -710,10 +613,9 @@ async def _run_concurrently(
     return list(await asyncio.gather(*tasks))
 
 
-async def test_concurrent_start_one_wins(api: _Api, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_concurrent_start_one_wins(api: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     """T20: the probe await must not let two /start requests both create a run."""
     r1, r2 = await _run_concurrently(
-        api,
         monkeypatch,
         [
             lambda: api.ac.post("/api/paper/start", json={"validation_run_id": api.validation_run})
@@ -728,27 +630,14 @@ async def test_concurrent_start_one_wins(api: _Api, monkeypatch: pytest.MonkeyPa
     assert loser.json()["detail"] == (
         f"Paper session already running (run_id={winner.json()['run_id']}); stop it first"
     )
-    assert api.paper_runs() == 1
+    assert paper_runs(api) == 1
     assert len(api.launched) == 1
 
 
-async def test_concurrent_restore_one_wins(api: _Api, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_concurrent_restore_one_wins(api: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     """T20: same race fix for two concurrent /restore of one trader_id."""
-    cfg_dir = api.tmp / "paper_configs"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "paper_1.json").write_text(
-        json.dumps(
-            {
-                "trader_id": "PAPER-042",
-                "strategy_id": api.strategy_id,
-                "validation_run_id": api.validation_run,
-                "binance": {"testnet": True},
-                "symbols": ["BTCUSDT"],
-            }
-        )
-    )
+    _write_restore_config(api)
     r1, r2 = await _run_concurrently(
-        api,
         monkeypatch,
         [
             lambda: api.ac.post("/api/paper/restore", json={"trader_id": "PAPER-042"})
@@ -763,5 +652,5 @@ async def test_concurrent_restore_one_wins(api: _Api, monkeypatch: pytest.Monkey
     assert loser.json()["detail"] == (
         f"Paper session already running (run_id={winner.json()['run_id']}); stop it first"
     )
-    assert api.paper_runs() == 1
+    assert paper_runs(api) == 1
     assert len(api.launched) == 1

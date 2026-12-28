@@ -42,7 +42,6 @@ from tests.unit.test_paper_wire_gate import (
 from tests.unit.test_paper_wire_gate import (  # autouse: requests reach the fake transport
     _real_send_to_fake_transport as _real_send_to_fake_transport,  # noqa: F401
 )
-from vibe_quant.paper.ownership import OwnershipLedger
 from vibe_quant.paper.protection import (
     NOT_OWNED,
     PENDING,
@@ -119,16 +118,12 @@ async def _owned(
     side: OrderSide = OrderSide.BUY,
     qty: str = "0.400",
     px: str = "10000.0",
-    setup: Callable[[_Live], object] | None = None,
 ) -> AsyncIterator[_Live]:
-    """The strategy starts on an adopted position (NT reconciled it, ``setup`` adds its
-    resting legs); its own start-up re-arm is refused before the venue check, then the
-    check agrees (writes pass from here)."""
+    """The strategy starts on an adopted position (NT reconciled it); its own start-up
+    re-arm is refused before the venue check, then the check agrees (writes pass from here)."""
 
     async def adopt(live: _Live) -> None:
         await _fill(live, side, qty, px)
-        if setup is not None:
-            setup(live)
 
     async with _live(strategy=strategy, verified=False, before_start=adopt) as live:
         await live.drain()
@@ -437,9 +432,7 @@ def _bars(live: _Live, closes: list[str], start: int = 1) -> None:
 
 
 async def test_atr_not_ready_waits_then_repairs_on_a_ready_bar() -> None:
-    """R54: the ATR stop's level is not ready: nothing is sent, the report says retry; once
-    the strategy's indicators are ready the next repair sends the stop at entry - 2 ATR
-    (high-low 100 each bar: ATR 100 -> 10000 - 200)."""
+    """R54: each bar's high-low is 100, so ATR 100 and the stop is 10000 - 2*100 = 9800.0."""
     async with _owned(_compiled(sl=_ATR), OrderSide.BUY, "0.400", "10000.0") as live:
         _healthy_venue(live)
         memo = RepairMemo()
@@ -456,7 +449,6 @@ async def test_atr_not_ready_waits_then_repairs_on_a_ready_bar() -> None:
 
 
 async def test_atr_not_ready_with_nothing_else_missing_is_retry() -> None:
-    """R54: the only missing leg is the ATR stop: retry, 0 writes."""
     async with _owned(_compiled(sl=_ATR), OrderSide.BUY, "0.400", "10000.0") as live:
         _leg(live, "tp", "0.400", "10500.0")
         report = await _repair(live, RepairMemo(), "0.400")
@@ -570,8 +562,6 @@ async def test_rejected_repair_leg_is_reported_and_not_resent() -> None:
 
 @pytest.mark.parametrize("owned", ["0", "0.200", "-0.400"])
 async def test_position_not_in_the_bots_record_gets_nothing(owned: str) -> None:
-    """Q8/P2: NT's long 0.400 is not the bot's own record (a hand position, or partly
-    hand): nothing is sent."""
     async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
         report = await _repair(live, RepairMemo(), owned)
         writes = live.transport.writes()
@@ -580,10 +570,6 @@ async def test_position_not_in_the_bots_record_gets_nothing(owned: str) -> None:
 
 
 # -------------------------------------------------- R57: through the restart adoption path
-
-
-def _owning(paper: Any, amount: str) -> None:
-    paper._ownership = OwnershipLedger({"BTCUSDT": Decimal(amount)}, note=None)
 
 
 async def _adopted(live: _Live) -> None:
@@ -640,7 +626,6 @@ async def test_restart_adoption_repairs_through_the_node(
     one critical alert for a stop Binance refuses as already crossed (R53, -2021)."""
     alerts: list[Any] = []
     async with _restarted(seeded, adopted, strategy=_compiled()) as (paper, live):
-        _owning(paper, "0.400")
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
         assert live.transport.writes() == [], "nothing reaches Binance before the check"
         assert _agree(paper) is True
@@ -669,7 +654,6 @@ async def test_restart_adoption_rejected_leg_alerts_once(
         await _fill(live, OrderSide.BUY, "0.400", "10000.0")
 
     async with _restarted(seeded, adopted, strategy=_compiled()) as (paper, live):
-        _owning(paper, "0.400")
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
         assert _agree(paper) is True
         await _settle(live, paper)
@@ -754,7 +738,6 @@ async def test_atr_rearm_places_no_leg_on_the_bar_whose_exit_fires(
 
     strategy = _compiled(sl=_ATR, tp=_RR, exit_above="10100")
     async with _restarted(seeded, adopted, strategy=strategy) as (paper, live):
-        _owning(paper, "0.400")
         assert _agree(paper) is True
         await _spin(live)
         before = live.transport.writes()
@@ -803,7 +786,6 @@ async def test_atr_stop_is_still_placed_when_the_take_profit_was_rejected(
         await _fill(live, OrderSide.BUY, "0.400", "10000.0")  # the fake rejects every write
 
     async with _restarted(seeded, adopted, strategy=_compiled(sl=_ATR)) as (paper, live):
-        _owning(paper, "0.400")
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
         assert _agree(paper) is True
         await _spin(live)
@@ -843,7 +825,6 @@ async def test_refused_stop_is_not_resent_or_realerted_after_a_hold_clears(
         paper,
         live,
     ):
-        _owning(paper, "0.400")
         now = [0.0]
         monkeypatch.setattr(paper, "_venue_now", lambda: now[0])
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
@@ -914,9 +895,6 @@ async def test_recoverable_hold_ends_a_waiting_atr_retry_until_the_next_pass(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """S1: the ATR stop waits for its level (retry) when an expired hold begins; the
-    indicators get ready during the hold: no stop is even submitted while held. The next
-    pass starts the repair again and the stop goes out once (entry - 2 ATR = 9800.0)."""
     import vibe_quant.paper.node as node_module
 
     monkeypatch.setattr(node_module, "REARM_POLL_S", 0.01)
@@ -924,7 +902,6 @@ async def test_recoverable_hold_ends_a_waiting_atr_retry_until_the_next_pass(
         paper,
         live,
     ):
-        _owning(paper, "0.400")
         now = [0.0]
         monkeypatch.setattr(paper, "_venue_now", lambda: now[0])
         assert _agree(paper) is True

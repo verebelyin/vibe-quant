@@ -19,6 +19,8 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.discovery_harness import create_discovery_run as _create_discovery_run
+from tests.unit.discovery_harness import run_count as _run_count
 from tests.unit.test_dsr_cumulative_n import _chrom, _fit, _mock_cfg, _series
 from tests.unit.test_multi_seed_grouping import _distant_chrom
 from tests.unit.test_run_discovery import drive_run_discovery
@@ -122,21 +124,6 @@ R52_MESSAGE = (
 R53_MESSAGE = "use either the bankroll grid or --liquidation-mode/--leverage/--max-margin-pct"
 
 
-def _create_discovery_run(db_path: Path) -> int:
-    state = StateManager(db_path)
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={},
-    )
-    state.close()
-    return run_id
-
-
 def _run_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str]
 ) -> tuple[int, dict[str, Any]]:
@@ -228,10 +215,6 @@ _GRID_BODY: dict[str, Any] = {
 }
 
 
-def _run_count(state: StateManager, table: str = "backtest_runs") -> int:
-    return int(state.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-
-
 async def _launch(ac: AsyncClient, body: dict[str, Any]) -> tuple[Any, list[str] | None]:
     """POST a launch, capturing the exact argv the subprocess would get."""
     with (
@@ -289,7 +272,7 @@ async def test_api_grid_launch_forwards_and_stores(
 ) -> None:
     """A valid grid reaches the CLI as the three flags, is stored, and MARK data is checked."""
     seen: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(mark_precheck, "precheck_discovery", lambda *a: seen.append(a))
+    monkeypatch.setattr(mark_precheck, "precheck_screening", lambda *a: seen.append(a))
     async with _api(tmp_path / "api.db", fake_start=False) as (ac, state):
         r, argv = await _launch(ac, {**_LAUNCH, "bankroll_grid": _GRID_BODY})
         assert r.status_code == 201, r.text
@@ -320,9 +303,6 @@ class _TaggedFn:
         self.cell = cell
         self.role = role
 
-    def __call__(self, chrom: Any) -> dict[str, float | int]:  # pragma: no cover
-        return {}
-
 
 def _fns_for(cell: BankrollCell) -> Any:
     return pooling._CellFns(
@@ -332,9 +312,7 @@ def _fns_for(cell: BankrollCell) -> Any:
     )
 
 
-def _patch_run(
-    monkeypatch: pytest.MonkeyPatch, evaluated: int = 30, record: list[Any] | None = None
-) -> None:
+def _patch_run(monkeypatch: pytest.MonkeyPatch, record: list[Any] | None = None) -> None:
     def fake_run(self: Any) -> DiscoveryResult:
         cell = self._backtest_fn.cell
         if record is not None:
@@ -351,7 +329,7 @@ def _patch_run(
             _fit(sharpe_ratio=2.0 + idx, mtm_daily_returns=_series(5.0, seed=idx + 1)),
         )  # noqa: E501
         return DiscoveryResult(
-            generations=[], top_strategies=[champ], total_candidates_evaluated=evaluated,
+            generations=[], top_strategies=[champ], total_candidates_evaluated=30,
             converged=False, convergence_generation=None,
             holdout_results=[HoldoutResult(
                 sharpe_ratio=float(idx), max_drawdown=0.1, profit_factor=1.5,
@@ -393,7 +371,7 @@ def test_pooled_n_counts_every_cell(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_grid_times_seeds(monkeypatch: pytest.MonkeyPatch) -> None:
     """2 cells x 3 seeds = 6 pipelines, N = sum over all of them."""
     record: list[Any] = []
-    _patch_run(monkeypatch, evaluated=30, record=record)
+    _patch_run(monkeypatch, record=record)
     cells = ALL_CELLS[:2]
     cfg = _mock_cfg(prior_trials_fn=lambda s, e: 30, top_k=8)
     res, _ = pooling._run_bankroll_grid(cells, 3, cfg, _fns_for, "/tmp/vq_bg_progress.json")

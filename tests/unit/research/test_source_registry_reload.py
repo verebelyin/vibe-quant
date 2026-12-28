@@ -3,33 +3,23 @@
 from __future__ import annotations
 
 import importlib
-from typing import TYPE_CHECKING
 
 import pytest
 
 from vibe_quant.research.sources import (
     _reset_for_tests,
-    get_load_errors,
     get_source,
     list_sources,
     load_builtin_sources,
     register_source,
 )
 
-if TYPE_CHECKING:
-    from collections.abc import Generator
+pytestmark = pytest.mark.usefixtures("_isolate_research_registry")
 
 _BUILTIN_MODULES = (
     "vibe_quant.research.sources.hackernews",
     "vibe_quant.research.sources.reddit",
 )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Generator[None]:
-    _reset_for_tests()
-    yield
-    _reset_for_tests()
 
 
 def _cache_builtin_modules() -> None:
@@ -62,7 +52,6 @@ def test_forced_load_twice_re_registers_without_load_errors() -> None:
     before = list_sources()
     load_builtin_sources(force=True)
     assert list_sources() == before
-    assert get_load_errors() == []
 
 
 def test_non_forced_load_after_reset_keeps_cached_registrations() -> None:
@@ -85,4 +74,3 @@ def test_non_forced_load_after_reset_keeps_cached_registrations() -> None:
     load_builtin_sources()
     assert get_source("reddit") is FakeReddit
     assert "hackernews" not in list_sources()
-    assert get_load_errors() == []

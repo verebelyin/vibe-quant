@@ -127,7 +127,6 @@ def test_reddit_403_retries_with_browser_user_agent(tmp_path: Path) -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         ua = req.headers.get("user-agent")
         seen_uas.append(ua)
-        # First attempt (no/other UA) → 403; browser-UA retry → 200.
         if ua == BROWSER_USER_AGENT:
             return httpx.Response(200, content=_png(), headers={"content-type": "image/png"})
         return httpx.Response(403, text="blocked")

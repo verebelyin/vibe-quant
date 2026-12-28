@@ -180,9 +180,7 @@ def test_computed_output_on_pta_path_matches_derived_helper(
     assert stub._prev_values[f"ind_{output}"] == expected
 
 
-def test_donchian_forced_by_prev_output_reads_real_position(
-    pta_variant: Callable[[str], IndicatorSpec],  # noqa: ARG001
-) -> None:
+def test_donchian_forced_by_prev_output_reads_real_position() -> None:
     """The real (non-variant) forced path: ``upper_prev`` is not NT-supplied."""
     spec = indicator_registry.get("DONCHIAN")
     assert spec is not None

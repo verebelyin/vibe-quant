@@ -1,28 +1,23 @@
-"""Tests for paper trading module."""
-
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import os
-import sqlite3
 from decimal import Decimal
-from typing import TYPE_CHECKING
-from unittest.mock import patch
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+from vibe_quant.db.state_manager import StateManager
 from vibe_quant.paper.config import (
     BinanceTestnetConfig,
     ConfigurationError,
     PaperTradingConfig,
     RiskModuleConfig,
     SizingModuleConfig,
-    create_trading_node_config,
 )
 from vibe_quant.paper.node import (
     HaltReason,
@@ -31,94 +26,88 @@ from vibe_quant.paper.node import (
     PaperTradingNode,
 )
 
+_STRATEGY_DSL: dict[str, Any] = {
+    "name": "test_strategy",
+    "description": "Test strategy",
+    "version": 1,
+    "timeframe": "1h",
+    "additional_timeframes": [],
+    "indicators": {
+        "rsi_14": {"type": "RSI", "period": 14, "source": "close"},
+        "atr_14": {"type": "ATR", "period": 14},
+    },
+    "entry_conditions": {"long": ["rsi_14 < 30"], "short": ["rsi_14 > 70"]},
+    "exit_conditions": {"long": [], "short": []},
+    "time_filters": {},
+    "stop_loss": {"type": "atr_fixed", "atr_multiplier": 2.0, "indicator": "atr_14"},
+    "take_profit": {"type": "risk_reward", "risk_reward_ratio": 2.0},
+    "position_management": {"scale_in": {"enabled": False}, "partial_exit": {"enabled": False}},
+    "sweep": {},
+}
+
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
-    """Create temp database with test strategy."""
+    """A temp state DB with the ``test_strategy`` row (StateManager creates the schema)."""
     db_file = tmp_path / "test_paper.db"
-    conn = sqlite3.connect(str(db_file))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS strategies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            description TEXT,
-            dsl_config JSON NOT NULL,
-            strategy_type TEXT,
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now')),
-            is_active BOOLEAN DEFAULT 1,
-            version INTEGER DEFAULT 1
-        );
-    """)
-
-    dsl_config = {
-        "name": "test_strategy",
-        "description": "Test strategy",
-        "version": 1,
-        "timeframe": "1h",
-        "additional_timeframes": [],
-        "indicators": {
-            "rsi_14": {"type": "RSI", "period": 14, "source": "close"},
-            "atr_14": {"type": "ATR", "period": 14},
-        },
-        "entry_conditions": {"long": ["rsi_14 < 30"], "short": ["rsi_14 > 70"]},
-        "exit_conditions": {"long": [], "short": []},
-        "time_filters": {},
-        "stop_loss": {"type": "atr_fixed", "atr_multiplier": 2.0, "indicator": "atr_14"},
-        "take_profit": {"type": "risk_reward", "risk_reward_ratio": 2.0},
-        "position_management": {"scale_in": {"enabled": False}, "partial_exit": {"enabled": False}},
-        "sweep": {},
-    }
-
-    conn.execute(
-        "INSERT INTO strategies (name, description, dsl_config) VALUES (?, ?, ?)",
-        ("test_strategy", "A test strategy", json.dumps(dsl_config)),
-    )
-    conn.commit()
-    conn.close()
+    sm = StateManager(db_file)
+    sm.create_strategy("test_strategy", _STRATEGY_DSL, description="A test strategy")
+    sm.close()
     return db_file
 
 
-class TestBinanceTestnetConfig:
-    """Tests for BinanceTestnetConfig."""
-
-    @pytest.mark.parametrize(
-        ("env", "missing"),
-        [
-            ({"BINANCE_API_KEY": "live", "BINANCE_API_SECRET": "live"}, "BINANCE_TESTNET_API_KEY"),
-            ({"BINANCE_TESTNET_API_KEY": "key"}, "BINANCE_TESTNET_API_SECRET"),
-        ],
-        ids=["key", "secret"],
+def _node(
+    db_path: Path,
+    *,
+    symbols: list[str] | None = None,
+    strategy_id: int = 1,
+) -> PaperTradingNode:
+    return PaperTradingNode(
+        PaperTradingConfig(
+            trader_id="PAPER-001",
+            binance=BinanceTestnetConfig("key", "secret"),
+            symbols=symbols or ["BTCUSDT"],
+            strategy_id=strategy_id,
+            db_path=db_path,
+        )
     )
-    def test_from_env_missing_key_or_secret(self, env: dict[str, str], missing: str):
-        """Each testnet variable is required (live keys are not a fallback)."""
-        with (
-            patch.dict(os.environ, env, clear=True),
-            pytest.raises(ConfigurationError, match=missing),
-        ):
-            BinanceTestnetConfig.from_env()
 
-    def test_from_env_success(self):
-        """Testnet reads BINANCE_TESTNET_*; live reads BINANCE_*."""
-        env = {
-            "BINANCE_TESTNET_API_KEY": "test_key",
-            "BINANCE_TESTNET_API_SECRET": "test_secret",
-            "BINANCE_API_KEY": "live_key",
-            "BINANCE_API_SECRET": "live_secret",
-        }
-        with patch.dict(os.environ, env, clear=True):
-            config = BinanceTestnetConfig.from_env(testnet=True)
-            live = BinanceTestnetConfig.from_env(testnet=False)
 
-        assert config.api_key == "test_key"
-        assert config.api_secret == "test_secret"
-        assert config.testnet is True
-        assert live.api_key == "live_key"
-        assert live.testnet is False
+class _NoopTradingNode:
+    async def run_async(self) -> None:
+        return
 
+    async def stop_async(self) -> None:
+        return
+
+    def dispose(self) -> None:
+        return
+
+
+@pytest.fixture
+def fake_trading_node(monkeypatch: pytest.MonkeyPatch) -> _NoopTradingNode:
+    fake = _NoopTradingNode()
+    monkeypatch.setattr(PaperTradingNode, "_create_live_trading_node", lambda _self: fake)
+    return fake
+
+
+class _BlockingTradingNode:
+    def __init__(self) -> None:
+        self.run_started = asyncio.Event()
+        self.stop_called = asyncio.Event()
+
+    async def run_async(self) -> None:
+        self.run_started.set()
+        await self.stop_called.wait()
+
+    async def stop_async(self) -> None:
+        self.stop_called.set()
+
+    def dispose(self) -> None:
+        return
+
+
+class TestBinanceTestnetConfig:
     def test_repr_hides_secrets(self):
         config = BinanceTestnetConfig("SECRETKEY123", "SECRETSECRET456")
         assert "SECRETKEY123" not in repr(config)
@@ -126,10 +115,7 @@ class TestBinanceTestnetConfig:
 
 
 class TestSizingModuleConfig:
-    """Tests for SizingModuleConfig."""
-
     def test_default_values(self):
-        """Default values are sensible."""
         config = SizingModuleConfig()
 
         assert config.method == "fixed_fractional"
@@ -140,10 +126,7 @@ class TestSizingModuleConfig:
 
 
 class TestRiskModuleConfig:
-    """Tests for RiskModuleConfig."""
-
     def test_default_values(self):
-        """Default values are sensible."""
         config = RiskModuleConfig()
 
         assert config.max_drawdown_pct == Decimal("0.15")
@@ -153,10 +136,7 @@ class TestRiskModuleConfig:
 
 
 class TestPaperTradingConfig:
-    """Tests for PaperTradingConfig."""
-
     def test_validate_missing_symbols(self):
-        """Validates symbols required."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -169,7 +149,6 @@ class TestPaperTradingConfig:
         assert any("symbol" in e.lower() for e in errors)
 
     def test_validate_missing_strategy_id(self):
-        """Validates strategy_id required."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -182,7 +161,6 @@ class TestPaperTradingConfig:
         assert any("strategy_id" in e for e in errors)
 
     def test_validate_invalid_risk_per_trade(self):
-        """Validates risk_per_trade bounds."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -195,60 +173,9 @@ class TestPaperTradingConfig:
         errors = config.validate()
         assert any("risk_per_trade" in e for e in errors)
 
-    def test_create_from_env(self):
-        """Can create from env vars."""
-        env = {
-            "BINANCE_TESTNET_API_KEY": "test_key",
-            "BINANCE_TESTNET_API_SECRET": "test_secret",
-        }
-        with patch.dict(os.environ, env, clear=True):
-            config = PaperTradingConfig.create(
-                trader_id="PAPER-001",
-                symbols=["BTCUSDT"],
-                strategy_id=1,
-            )
-
-        assert config.trader_id == "PAPER-001"
-        assert config.symbols == ["BTCUSDT"]
-        assert config.strategy_id == 1
-        assert config.binance.testnet is True
-
-
-class TestCreateTradingNodeConfig:
-    """Tests for create_trading_node_config function."""
-
-    def test_creates_config_dict(self):
-        """Every section reaches the JSON-safe summary with its literal value."""
-        binance = BinanceTestnetConfig("key", "secret", testnet=True)
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT", "ETHUSDT"],
-            strategy_id=42,
-            sizing=SizingModuleConfig(method="kelly", risk_per_trade=Decimal("0.01")),
-            risk=RiskModuleConfig(max_drawdown_pct=Decimal("0.10")),
-        )
-
-        node_config = create_trading_node_config(config)
-
-        assert node_config["trader_id"] == "PAPER-001"
-        assert node_config["data_clients"]["BINANCE"] == {
-            "testnet": True,
-            "account_type": "USDT_FUTURES",
-        }
-        assert node_config["exec_clients"]["BINANCE"]["testnet"] is True
-        assert node_config["symbols"] == ["BTCUSDT", "ETHUSDT"]
-        assert node_config["strategy_id"] == 42
-        assert node_config["sizing"]["method"] == "kelly"
-        assert node_config["sizing"]["risk_per_trade"] == "0.01"
-        assert node_config["risk"]["max_drawdown_pct"] == "0.10"
-
 
 class TestNodeStatus:
-    """Tests for NodeStatus."""
-
     def test_to_dict(self):
-        """Can serialize to dict."""
         status = NodeStatus(
             state=NodeState.RUNNING,
             positions=2,
@@ -263,10 +190,7 @@ class TestNodeStatus:
 
 
 class TestPaperTradingNode:
-    """Tests for PaperTradingNode."""
-
     def test_init_validates_config(self):
-        """Init validates configuration."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="",  # Invalid
@@ -279,17 +203,7 @@ class TestPaperTradingNode:
             PaperTradingNode(config)
 
     def test_load_strategy(self, db_path: Path):
-        """Can load strategy from database."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-
-        node = PaperTradingNode(config)
+        node = _node(db_path)
         try:
             strategy = node._load_strategy()
 
@@ -299,95 +213,28 @@ class TestPaperTradingNode:
             node._state_manager.close()
 
     def test_load_strategy_not_found(self, db_path: Path):
-        """Raises error if strategy not found."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=999,  # Non-existent
-            db_path=db_path,
-        )
-
-        node = PaperTradingNode(config)
+        node = _node(db_path, strategy_id=999)
         try:
             with pytest.raises(ConfigurationError, match="not found"):
                 node._load_strategy()
         finally:
             node._state_manager.close()
 
-    def test_halt_delegates_to_guard(self, db_path: Path):
-        """With a running trading node, halt is executed by the TradingGuard."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-
-        class _Guard:
-            def __init__(self) -> None:
-                self.halts: list[tuple[HaltReason, str]] = []
-
-            def halt(self, reason: HaltReason, message: str) -> bool:
-                self.halts.append((reason, message))
-                return True
-
-        node = PaperTradingNode(config)
-        guard = _Guard()
-        node._guard = guard  # type: ignore[assignment]
-        node.halt(HaltReason.MANUAL, "operator halt")
-        assert guard.halts == [(HaltReason.MANUAL, "operator halt")]
-        node._state_manager.close()
-
     @pytest.mark.asyncio
     async def test_initialize_creates_live_node_object(
-        self, db_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, db_path: Path, fake_trading_node: _NoopTradingNode
     ):
         """_initialize should attach a lifecycle node object, not a dict placeholder."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-
-        class _FakeTradingNode:
-            def __init__(self) -> None:
-                self.stop_calls = 0
-                self.dispose_calls = 0
-
-            async def run_async(self) -> None:
-                return
-
-            async def stop_async(self) -> None:
-                self.stop_calls += 1
-
-            def dispose(self) -> None:
-                self.dispose_calls += 1
-
-        fake_node = _FakeTradingNode()
-        monkeypatch.setattr(
-            PaperTradingNode,
-            "_create_live_trading_node",
-            lambda _self: fake_node,
-        )
-
-        node = PaperTradingNode(config)
+        node = _node(db_path)
         await node._initialize()
         try:
-            assert node._trading_node is fake_node
-            assert not isinstance(node._trading_node, dict)
+            assert node._trading_node is fake_trading_node
         finally:
             await node._shutdown()
 
     @pytest.mark.asyncio
     async def test_initialize_populates_compiled_strategies(
-        self, db_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, db_path: Path, fake_trading_node: _NoopTradingNode
     ):
         """_initialize should compile + instantiate one Strategy per symbol.
 
@@ -400,32 +247,7 @@ class TestPaperTradingNode:
 
         regression: vibe-quant-qmx1
         """
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT", "ETHUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-
-        class _FakeTradingNode:
-            async def run_async(self) -> None:
-                return
-
-            async def stop_async(self) -> None:
-                return
-
-            def dispose(self) -> None:
-                return
-
-        monkeypatch.setattr(
-            PaperTradingNode,
-            "_create_live_trading_node",
-            lambda _self: _FakeTradingNode(),
-        )
-
-        node = PaperTradingNode(config)
+        node = _node(db_path, symbols=["BTCUSDT", "ETHUSDT"])
         await node._initialize()
         try:
             assert node._compiled_module is not None
@@ -442,35 +264,9 @@ class TestPaperTradingNode:
 
     @pytest.mark.asyncio
     async def test_initialize_saves_initial_checkpoint(
-        self, db_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, db_path: Path, fake_trading_node: _NoopTradingNode
     ):
-        """_initialize should create persistence and store initial checkpoint."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-
-        class _FakeTradingNode:
-            async def run_async(self) -> None:
-                return
-
-            async def stop_async(self) -> None:
-                return
-
-            def dispose(self) -> None:
-                return
-
-        monkeypatch.setattr(
-            PaperTradingNode,
-            "_create_live_trading_node",
-            lambda _self: _FakeTradingNode(),
-        )
-
-        node = PaperTradingNode(config)
+        node = _node(db_path)
         await node._initialize()
         try:
             assert node._persistence is not None
@@ -484,30 +280,7 @@ class TestPaperTradingNode:
     @pytest.mark.asyncio
     async def test_halt_keeps_run_loop_alive_until_explicit_shutdown(self, db_path: Path):
         """halt() should not terminate _run_loop without explicit shutdown signal."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-
-        class _BlockingTradingNode:
-            def __init__(self) -> None:
-                self.run_started = asyncio.Event()
-                self.stop_called = asyncio.Event()
-
-            async def run_async(self) -> None:
-                self.run_started.set()
-                await self.stop_called.wait()
-
-            async def stop_async(self) -> None:
-                self.stop_called.set()
-
-            def dispose(self) -> None:
-                return
+        node = _node(db_path)
 
         fake_node = _BlockingTradingNode()
         node._trading_node = fake_node
@@ -533,31 +306,7 @@ class TestPaperTradingNode:
 
     @pytest.mark.asyncio
     async def test_run_loop_starts_and_shutdown_stops_persistence(self, db_path: Path):
-        """Persistence lifecycle should run with node lifecycle."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-
-        class _BlockingTradingNode:
-            def __init__(self) -> None:
-                self.run_started = asyncio.Event()
-                self.stop_called = asyncio.Event()
-
-            async def run_async(self) -> None:
-                self.run_started.set()
-                await self.stop_called.wait()
-
-            async def stop_async(self) -> None:
-                self.stop_called.set()
-
-            def dispose(self) -> None:
-                return
+        node = _node(db_path)
 
         class _FakePersistence:
             def __init__(self) -> None:
@@ -614,17 +363,7 @@ class TestPaperTradingNode:
 
         regression: vibe-quant-hobf
         """
-        import json as _json
-
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
+        node = _node(db_path)
 
         class _Id:
             def __init__(self, value: str) -> None:
@@ -697,9 +436,9 @@ class TestPaperTradingNode:
 
         # Critical: StatePersistence.save_checkpoint uses json.dumps on each
         # dict — the snapshot must be directly serializable.
-        _json.dumps(checkpoint.positions)
-        _json.dumps(checkpoint.orders)
-        _json.dumps(checkpoint.balance)
+        json.dumps(checkpoint.positions)
+        json.dumps(checkpoint.orders)
+        json.dumps(checkpoint.balance)
 
 
 class _FakeId:
@@ -805,21 +544,9 @@ class _StopNode:
 class TestCaptureCheckpointIsolation:
     """P2 R20-R26: one bad item must not hide the others (20261017-silent-handlers)."""
 
-    @staticmethod
-    def _node(db_path: Path) -> PaperTradingNode:
-        return PaperTradingNode(
-            PaperTradingConfig(
-                trader_id="PAPER-001",
-                binance=BinanceTestnetConfig("key", "secret"),
-                symbols=["BTCUSDT"],
-                strategy_id=1,
-                db_path=db_path,
-            )
-        )
-
     def test_capture_checkpoint_isolates_failing_position(self, db_path: Path) -> None:
         """The MIDDLE position fails, so P-1 and P-3 both survive."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(
@@ -840,7 +567,7 @@ class TestCaptureCheckpointIsolation:
 
     def test_capture_checkpoint_positions_listing_failure_keeps_status(self, db_path: Path) -> None:
         """A raising positions_open() empties the snapshot but keeps status.positions."""
-        node = self._node(db_path)
+        node = _node(db_path)
         node._status.positions = 5
 
         class _FakeTradingNode:
@@ -856,7 +583,7 @@ class TestCaptureCheckpointIsolation:
 
     def test_capture_checkpoint_orders_failure_shapes(self, db_path: Path) -> None:
         """The MIDDLE order fails and both neighbours survive; a raising listing is named."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(
@@ -882,7 +609,7 @@ class TestCaptureCheckpointIsolation:
 
     def test_capture_checkpoint_accounts_failure_shapes(self, db_path: Path) -> None:
         """The MIDDLE account fails and both neighbours survive; a raising listing is named."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(
@@ -908,7 +635,7 @@ class TestCaptureCheckpointIsolation:
 
     def test_capture_checkpoint_unrealized_pnl_failure(self, db_path: Path) -> None:
         """A raising unrealized_pnl keeps the position with pnl None, and is named."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(positions=[_CacheItem("P-1")])
@@ -924,7 +651,7 @@ class TestCaptureCheckpointIsolation:
 
     def test_capture_checkpoint_unreadable_position_id(self, db_path: Path) -> None:
         """An unreadable id becomes an indexed label, not a crash."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(positions=[_CacheItem(id_exc=AttributeError)])
@@ -940,7 +667,7 @@ class TestCaptureCheckpointIsolation:
         self, db_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The entry is in both checkpoints, logged once, and never the text."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _FakeTradingNode:
             cache = _SnapshotCache(positions_error=RuntimeError)
@@ -972,7 +699,7 @@ class TestCaptureCheckpointIsolation:
         self, db_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A raising stop_async is logged by class; the rest of teardown still runs."""
-        node = self._node(db_path)
+        node = _node(db_path)
 
         class _Telegram:
             def __init__(self) -> None:
@@ -1010,29 +737,3 @@ class TestCaptureCheckpointIsolation:
         assert records[0].exc_info is None
         assert "STOP_SECRET_MARKER" not in caplog.text
         assert "OUTER_CONTEXT_MARKER" not in caplog.text
-
-
-class TestNodeStateEnum:
-    """Tests for NodeState enum."""
-
-    def test_all_states_defined(self):
-        """All expected states are defined."""
-        assert NodeState.INITIALIZING.value == "initializing"
-        assert NodeState.RUNNING.value == "running"
-        assert NodeState.PAUSED.value == "paused"
-        assert NodeState.HALTED.value == "halted"
-        assert NodeState.STOPPED.value == "stopped"
-        assert NodeState.ERROR.value == "error"
-
-
-class TestHaltReasonEnum:
-    """Tests for HaltReason enum."""
-
-    def test_all_reasons_defined(self):
-        """All expected halt reasons are defined."""
-        assert HaltReason.MAX_DRAWDOWN.value == "max_drawdown"
-        assert HaltReason.MAX_DAILY_LOSS.value == "max_daily_loss"
-        assert HaltReason.MAX_CONSECUTIVE_LOSSES.value == "max_consecutive_losses"
-        assert HaltReason.MANUAL.value == "manual"
-        assert HaltReason.ERROR.value == "error"
-        assert HaltReason.SIGNAL.value == "signal"

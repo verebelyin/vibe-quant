@@ -132,6 +132,49 @@ def _window_bt(
     return {**gen.bt, "trade_pnls": tuple(t.pnl for t in gen.trades)}
 
 
+def _pooled_screen(
+    monkeypatch: pytest.MonkeyPatch,
+    cfg: Any,
+    plan: Any,
+    hs: str,
+    he: str,
+    fake_run: Any,
+    closes: dict[str, dict[int, float]],
+) -> tuple[Any, NTBacktestFn, NTBacktestFn, GateChain]:
+    pcfg = replace(
+        cfg,
+        symbols=SYMS,
+        symbol_agg="pooled",
+        dsr_rule="q95",
+        cross_window_months=[],
+        wfa_oos_step_days=0,
+    )
+    train_fn = NTBacktestFn(
+        SYMS,
+        cfg.timeframe,
+        cfg.start_date,
+        cfg.end_date,
+        windows=list(plan.eval_windows),
+        min_trades=cfg.min_trades,
+        symbol_agg="pooled",
+    )
+    holdout_fn = NTBacktestFn(
+        SYMS, cfg.timeframe, hs, he, min_trades=cfg.min_trades, symbol_agg="pooled"
+    )
+    monkeypatch.setattr(train_fn, "_run_single", fake_run)
+    monkeypatch.setattr(holdout_fn, "_run_single", fake_run)
+    chain = GateChain(
+        pcfg,
+        GateEvidence(
+            train_fn,
+            True,
+            holdout_backtest_fn=holdout_fn,
+            buy_hold_closes_fn=lambda symbols: {s: closes[s] for s in symbols},
+        ),
+    )
+    return pcfg, train_fn, holdout_fn, chain
+
+
 def test_pooled_null_path_matches_a_direct_production_pooled_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -179,20 +222,9 @@ def test_pooled_null_path_matches_a_direct_production_pooled_screen(
         assert symbols is not None and len(symbols) == 1
         return dict(table[(chrom.uid, symbols[0], ws, we)])
 
-    train_fn = NTBacktestFn(
-        SYMS,
-        cfg.timeframe,
-        cfg.start_date,
-        cfg.end_date,
-        windows=list(plan.eval_windows),
-        min_trades=cfg.min_trades,
-        symbol_agg="pooled",
+    _, train_fn, holdout_fn, chain = _pooled_screen(
+        monkeypatch, cfg, plan, hs, he, fake_run, closes
     )
-    holdout_fn = NTBacktestFn(
-        SYMS, cfg.timeframe, hs, he, min_trades=cfg.min_trades, symbol_agg="pooled"
-    )
-    monkeypatch.setattr(train_fn, "_run_single", fake_run)
-    monkeypatch.setattr(holdout_fn, "_run_single", fake_run)
     fits = {
         name: _evaluate_single(chroms[name], train_fn, None, cfg.min_trades, cfg.timeframe)
         for name in means
@@ -211,23 +243,6 @@ def test_pooled_null_path_matches_a_direct_production_pooled_screen(
         for key in ("total_return", "sharpe_ratio", "total_trades"):
             assert entry.holdout_bt[key] == direct_holdout[key]
 
-    pcfg = replace(
-        cfg,
-        symbols=SYMS,
-        symbol_agg="pooled",
-        dsr_rule="q95",
-        cross_window_months=[],
-        wfa_oos_step_days=0,
-    )
-    chain = GateChain(
-        pcfg,
-        GateEvidence(
-            train_fn,
-            True,
-            holdout_backtest_fn=holdout_fn,
-            buy_hold_closes_fn=lambda symbols: {s: closes[s] for s in symbols},
-        ),
-    )
     ranked = sorted(fits.items(), key=lambda kv: kv[1].adjusted_score, reverse=True)
     picks = [(chroms[n], f) for n, f in ranked if passes_train_gate(f, cfg.min_trades)]
     budget = TrialBudget(3, {f"{i:06d}": fits[n] for i, n in enumerate(means)})
@@ -300,25 +315,8 @@ def test_the_buy_and_hold_gate_decides_a_candidate_that_passes_every_other_gate(
         assert symbols is not None and len(symbols) == 1
         return dict(table[(symbols[0], ws)])
 
-    pcfg = replace(
-        cfg,
-        symbols=SYMS,
-        symbol_agg="pooled",
-        dsr_rule="q95",
-        cross_window_months=[],
-        wfa_oos_step_days=0,
-    )
-    train_fn = NTBacktestFn(
-        SYMS,
-        cfg.timeframe,
-        cfg.start_date,
-        cfg.end_date,
-        windows=list(plan.eval_windows),
-        min_trades=cfg.min_trades,
-        symbol_agg="pooled",
-    )
-    holdout_fn = NTBacktestFn(
-        SYMS, cfg.timeframe, hs, he, min_trades=cfg.min_trades, symbol_agg="pooled"
+    pcfg, train_fn, holdout_fn, chain = _pooled_screen(
+        monkeypatch, cfg, plan, hs, he, fake_run, closes
     )
 
     # the fixture's premises: every gate BEFORE buy-hold lets it through, holdout included
@@ -338,17 +336,6 @@ def test_the_buy_and_hold_gate_decides_a_candidate_that_passes_every_other_gate(
 
     # the direct production chain rejects at the same stage with the benchmark reason, so the
     # harness's verdict is the production one, and it is buy-hold that decides it
-    monkeypatch.setattr(train_fn, "_run_single", fake_run)
-    monkeypatch.setattr(holdout_fn, "_run_single", fake_run)
-    chain = GateChain(
-        pcfg,
-        GateEvidence(
-            train_fn,
-            True,
-            holdout_backtest_fn=holdout_fn,
-            buy_hold_closes_fn=lambda symbols: {s: closes[s] for s in symbols},
-        ),
-    )
     picks = layer1.pick_pool([(chrom, entry.fitness)], "all")
     outcome = chain.validate(chain.screen(picks, TrialBudget(1, {"000000": entry.fitness})))
     assert outcome.survivors == []

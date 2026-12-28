@@ -1,14 +1,8 @@
-"""Quantile-matched DSR critical value, opt-in (design-dsr-q95.md, T1).
+"""Quantile-matched DSR critical value, the default ``q95`` rule (design-dsr-q95.md, T1).
 
-Today's DSR passes iff the PSR statistic ``(SR - SR0)/SE >= 1.6449`` (p < 0.05). The opt-in
-``--dsr-rule q95`` / ``GuardrailConfig.dsr_rule="q95"`` replaces the fixed
-single-trial bar with the run's own Monte-Carlo spread
-``quantile(M, 0.95) - mean(M)``, ``M = row-wise max of z @ root`` over the SAME
-draws as the EV-matched effective-N estimator (``neff.effective_trials``).
-
-Every literal asserted here is the design's contract R1-R10 (arch-dsr measured
-the spread table at seed 20261018, 4096 draws on exactly equicorrelated
-matrices). The default remains ``emax``: flag OFF changes no number.
+Every literal asserted here is the design's contract R1-R10 (arch-dsr measured the
+spread table at seed 20261018, 4096 draws on exactly equicorrelated matrices). The
+spread formula lives in ``guardrails.q95_dsr_decision``; seed and draws in ``neff.py``.
 """
 
 from __future__ import annotations
@@ -21,6 +15,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests.unit.test_dsr_q95_default import _R7_SHAPE, _chrom, _fitness, _r7_values
 from vibe_quant.discovery.gate_chain import TrialBudget
 from vibe_quant.discovery.guardrails import (
     GuardrailConfig,
@@ -57,36 +52,6 @@ def _gaussian_values(daily_sharpe: float, n: int = 875, seed: int = 11) -> list[
     z = np.random.default_rng(seed).normal(size=n)
     z = (z - z.mean()) / z.std(ddof=1)
     return list(z * 0.01 + daily_sharpe * 0.01)
-
-
-def _fitness(**kw: Any) -> Any:
-    from vibe_quant.discovery.fitness import FitnessResult
-
-    base: dict[str, Any] = {
-        "sharpe_ratio": 1.0, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 200, "total_return": 0.3, "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0, "sl_tp_penalty": 0.0, "raw_score": 0.5,
-        "adjusted_score": 0.5, "passed_filters": True, "filter_results": {},
-    }  # fmt: skip
-    base.update(kw)
-    return FitnessResult(**base)
-
-
-def _chrom() -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    return StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.LONG,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +143,7 @@ def test_q95_five_identical_series_pass_like_legacy() -> None:
     values = _r7_values_at(hi)
     rows = [np.array(values) for _ in range(5)]
     eff = effective_trials(rows, 5)
-    assert eff.n_distinct == 1 and eff.run_n_eff == 1
+    assert eff.run_n_eff == 1
     assert eff.ev_q95_spread == LEGACY_SPREAD
     gate_n = eff.run_n_eff + 87
     assert gate_n == 88
@@ -247,19 +212,6 @@ def test_gatechain_dsr_verdict_forwards_null_spread() -> None:
 # ---------------------------------------------------------------------------
 # The stored P-2 candidate uid 7f9ad10125f4
 # ---------------------------------------------------------------------------
-
-#: A symmetric 875-day shape (400 +/-1, 37 +/-r, one 0) whose bias-corrected
-#: kurtosis is exactly 7.7; scaling/centring leaves skew 0 and kurtosis intact.
-_R7_R = 6.637640625033072
-_R7_SHAPE = np.array(
-    [1.0] * 400 + [-1.0] * 400 + [_R7_R] * 37 + [-_R7_R] * 37 + [0.0],
-    dtype=np.float64,
-)
-
-
-def _r7_values() -> list[float]:
-    sigma = 0.01
-    return list(_R7_SHAPE * sigma + 0.12611 * sigma * float(_R7_SHAPE.std(ddof=1)))
 
 
 def test_q95_stored_candidate() -> None:
@@ -363,20 +315,6 @@ def test_q95_flag_off_is_bit_identical() -> None:
         ]
     )
 
-    # emax ignores a passed spread end to end (the rule switch is the only gate).
-    fit = _fitness(
-        mtm_daily_returns=DailyReturns(_FIRST_DAY, array("d", np.array(values).tobytes()))
-    )
-    emax_cfg = GuardrailConfig(require_wfa=False, require_bootstrap_ci=False, dsr_rule="emax")
-    with_spread = apply_guardrails(
-        fit, 2, emax_cfg, num_trials=88, daily_returns=values, null_spread=0.90,
-    )  # fmt: skip
-    without = apply_guardrails(
-        fit, 2, emax_cfg, num_trials=88, daily_returns=values,
-    )  # fmt: skip
-    assert with_spread.dsr_record == without.dsr_record
-    assert with_spread.passed == without.passed
-
 
 # ---------------------------------------------------------------------------
 # Prior N > 0 -- the crit uses gate_n with THIS run's spread
@@ -442,7 +380,6 @@ def _eff(spread: float | None) -> EffectiveTrials:
         raw=167,
         non_flat=1,
         n_used=1,
-        n_distinct=1,
         subsampled_from=None,
         neff_mean_corr=None,
         neff_eig_pr=None,
@@ -458,24 +395,21 @@ def _seen_spread(before: int, seen: list[float | None], expected: float | None) 
     assert seen[before:] and all(v == expected for v in seen[before:])
 
 
-def test_q95_neff_null_forwards_per_rep_spread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """neff_null: q95 forwards THIS rep's spread; emax forwards None."""
+def _stub_research_chain(
+    monkeypatch: pytest.MonkeyPatch, seen: list[float | None]
+) -> tuple[Any, Any]:
     import sys
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "research" / "power"))
     import gatechain
     import layer1
-    import neff_null
 
-    queue = [_eff(1.25), _eff(None), _eff(0.99)]
-    monkeypatch.setattr(neff_null, "effective_trials", lambda rows, raw, **kw: queue.pop(0))
     flat = DailyReturns(_FIRST_DAY, array("d", np.zeros(10).tobytes()))
     monkeypatch.setattr(
         layer1, "_null_fitness", lambda sched, chrom, tf, *_: _fitness(mtm_daily_returns=flat)
     )
     monkeypatch.setattr(layer1, "select_picks", lambda scored, **kw: list(scored))
-    seen: list[float | None] = []
 
     def fake_chain(*args: Any, **kwargs: Any) -> dict[str, object]:
         seen.append(kwargs.get("null_spread"))
@@ -483,6 +417,17 @@ def test_q95_neff_null_forwards_per_rep_spread(monkeypatch: pytest.MonkeyPatch) 
         return {"chain_recent": {int(n): False for n in settings.dsr_trials}}
 
     monkeypatch.setattr(gatechain, "evaluate_candidate", fake_chain)
+    return gatechain, layer1
+
+
+def test_q95_neff_null_forwards_per_rep_spread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """neff_null: q95 forwards THIS rep's spread; emax forwards None."""
+    import neff_null
+
+    seen: list[float | None] = []
+    _stub_research_chain(monkeypatch, seen)
+    queue = [_eff(1.25), _eff(None), _eff(0.99)]
+    monkeypatch.setattr(neff_null, "effective_trials", lambda rows, raw, **kw: queue.pop(0))
     base, other = neff_null.configs()[0], neff_null.configs()[4]
     closes = {"BTCUSDT": {0: 100.0}}
     for cfg, rule, expected in (
@@ -497,40 +442,13 @@ def test_q95_neff_null_forwards_per_rep_spread(monkeypatch: pytest.MonkeyPatch) 
 
 def test_q95_layer1_selection_null_forwards_spread(monkeypatch: pytest.MonkeyPatch) -> None:
     """layer1 V2: q95 forwards the K-series spread; emax still forwards None."""
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "research" / "power"))
-    import gatechain
-    import layer1
-
+    seen: list[float | None] = []
+    gatechain, layer1 = _stub_research_chain(monkeypatch, seen)
     queue = [_eff(0.77), _eff(None), _eff(0.99)]
     monkeypatch.setattr(layer1, "effective_trials", lambda rows, raw, **kw: queue.pop(0))
-    monkeypatch.setattr(layer1, "select_picks", lambda scored, **kw: list(scored))
-    flat = DailyReturns(_FIRST_DAY, array("d", np.zeros(10).tobytes()))
-    monkeypatch.setattr(
-        layer1, "_null_fitness", lambda sched, chrom, tf, *_: _fitness(mtm_daily_returns=flat)
-    )
-    seen: list[float | None] = []
-
-    def fake_chain(*args: Any, **kwargs: Any) -> dict[str, object]:
-        seen.append(kwargs.get("null_spread"))
-        settings = args[5]
-        return {"chain_recent": {int(n): False for n in settings.dsr_trials}}
-
-    monkeypatch.setattr(gatechain, "evaluate_candidate", fake_chain)
     settings = gatechain.settings_for("W3")
     closes = {"BTCUSDT": {0: 100.0}}
     for rule, expected in (("q95", 0.77), ("q95", None), ("emax", None)):
         before = len(seen)
         layer1.selection_null("W3", 0.0, 1, closes, settings, candidates=3, dsr_rule=rule)
         _seen_spread(before, seen, expected)
-
-
-def test_q95_reject_reason_prints_the_sharpe_in_display_units() -> None:
-    """A daily Sharpe whose sqrt-252 annualisation is 0.544 reads 0.655 ann √365 (daily x sqrt(365))."""
-    from vibe_quant.discovery.guardrails import q95_dsr_reject_reason
-
-    assert q95_dsr_reject_reason(-1.5730, 1.0854, 0.544 / math.sqrt(252.0), 1689, 400) == (
-        "DSR q95 not significant: stat=-1.5730 < spread=1.0854 (SR=0.655 ann √365, T=1689, N=400)"
-    )

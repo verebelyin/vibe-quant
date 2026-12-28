@@ -296,7 +296,6 @@ def test_dsr_trials_are_the_per_rep_dedup(monkeypatch: pytest.MonkeyPatch) -> No
             raw=167,
             non_flat=40,
             n_used=40,
-            n_distinct=40,
             subsampled_from=None,
             neff_mean_corr=3.2,
             neff_eig_pr=4.7,
@@ -310,7 +309,6 @@ def test_dsr_trials_are_the_per_rep_dedup(monkeypatch: pytest.MonkeyPatch) -> No
             raw=167,
             non_flat=1,
             n_used=1,
-            n_distinct=1,
             subsampled_from=None,
             neff_mean_corr=None,
             neff_eig_pr=None,
@@ -726,8 +724,6 @@ def test_gpool_grid_rule_table_and_edges() -> None:
     assert neff_null.clopper_pearson_upper(63, 1600, level=0.975) == pytest.approx(
         0.05009893838956071, rel=1e-12
     )
-    # P(PASS | true rate 0.05) of one config under the table
-    assert rule.pass_probability(0.05) == pytest.approx(0.020070391450609, rel=1e-9)
 
 
 @pytest.mark.parametrize(

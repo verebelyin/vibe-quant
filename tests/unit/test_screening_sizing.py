@@ -23,8 +23,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.fake_engine import fake_engine
+from tests.unit.overfitting_harness import NoTicks
+from tests.unit.test_screening_balance import _engine_spec
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.engine_run import SCREENING_ENGINE, EngineSpec
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import DEFAULT_LEVERAGE, LiquidationSettings
 from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
@@ -36,7 +37,6 @@ from vibe_quant.screening.nt_runner import (
 )
 from vibe_quant.screening.pipeline import create_screening_pipeline
 from vibe_quant.sizing_settings import SizingConfigError, SizingSettings
-from vibe_quant.validation.venue import create_venue_config_for_screening
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -96,19 +96,6 @@ def _strategy_config(
     return dict(spec.strategy_configs[0].config)
 
 
-def _engine_spec(tmp_path: Path) -> EngineSpec:
-    """A real spec for a stubbed build (``run_engine`` builds a real run config)."""
-    return EngineSpec(
-        strategy_configs=(),
-        data_configs=(),
-        venue=create_venue_config_for_screening(starting_balance_usdt=1000),
-        start="2024-01-01",
-        end="2024-01-02",
-        policy=SCREENING_ENGINE,
-        cleanup_dirs=(tmp_path,),
-    )
-
-
 def _seed(tmp_path: Path, name: str, *, parameters: dict[str, object]) -> tuple[Path, int]:
     """A minimal state DB: one strategy + one screening run with stored ``parameters``.
 
@@ -159,13 +146,6 @@ def _seed(tmp_path: Path, name: str, *, parameters: dict[str, object]) -> tuple[
     conn.commit()
     conn.close()
     return db, 42
-
-
-class _NoTicks:
-    """``ParentFillTicks`` stand-in: no tick set for any window."""
-
-    def get(self, _start: str, _end: str) -> None:
-        return None
 
 
 # ------------------------------------------------------------------ S14: sweep keys
@@ -270,7 +250,6 @@ def test_screening_logs_refused_entry_count(
         get_result=lambda: SimpleNamespace(total_orders=0, total_events=0),
         trader=SimpleNamespace(strategies=lambda: strategies),
         kernel=SimpleNamespace(
-            get_log_guard=lambda: None,
             cache=SimpleNamespace(),
             portfolio=SimpleNamespace(analyzer=SimpleNamespace(register_statistic=lambda _s: None)),
         ),
@@ -303,6 +282,7 @@ def test_screening_logs_refused_entry_count(
         (SizingSettings(), False),
     ):
         runner = _runner(tmp_path, sizing=sizing)
+        runner._all_timeframes = set()  # noqa: SLF001
         runner._resolved_catalog_path = tmp_path  # noqa: SLF001
         spec = _engine_spec(tmp_path)
         monkeypatch.setattr(runner, "_build_engine_spec", lambda _p, _spec=spec: (_spec, []))
@@ -395,7 +375,7 @@ def test_pipeline_and_overfitting_runners_get_sizing(
             return SimpleNamespace(sharpe_ratio=1.0, total_return=0.1)
 
     monkeypatch.setattr(ntr, "NTScreeningRunner", _Capture)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *_a, **_k: _NoTicks())
+    monkeypatch.setattr(sp, "ParentFillTicks", lambda *_a, **_k: NoTicks())
 
     create_screening_pipeline(
         validate_strategy_dict(_dsl_dict()),

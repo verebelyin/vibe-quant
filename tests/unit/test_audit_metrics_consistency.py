@@ -1,6 +1,6 @@
 """Collapse-check reference row selection.
 
-``find_screening_reference`` took an arbitrary ``LIMIT 1`` sweep row, so
+``lookup_screening_reference`` took an arbitrary ``LIMIT 1`` sweep row, so
 strategies 70/71/72 were compared against (sharpe=-inf, trades=0) and the
 collapse flag could never fire.
 
@@ -14,8 +14,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_consistency_param_aliases import _screening
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -31,25 +32,7 @@ def state(tmp_path: Path) -> StateManager:
 def _screening_run(
     state: StateManager, rows: list[tuple[dict[str, object], float, int]]
 ) -> tuple[int, int]:
-    sid = state.create_strategy("s1", {"name": "s1"})
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={},
-    )
-    state.update_backtest_run_status(run_id, "completed")
-    for params, sharpe, trades in rows:
-        state.conn.execute(
-            "INSERT INTO sweep_results (run_id, parameters, sharpe_ratio, total_trades)"
-            " VALUES (?, ?, ?, ?)",
-            (run_id, json.dumps(params), sharpe, trades),
-        )
-    state.conn.commit()
-    return sid, run_id
+    return _screening(state, rows, name="s1", dsl={"name": "s1"}, timeframe="4h")
 
 
 ROWS = [
@@ -63,9 +46,9 @@ ROWS = [
 def test_picks_row_matching_validated_params(state: StateManager) -> None:
     sid, run_id = _screening_run(state, ROWS)
     # validation params use config underscore keys + run-level knobs
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state, sid, "s1", validated_params={"ema_fast_period": 10, "initial_balance": 1000}
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (2.0, 50)
     assert ref.source == f"screening_run:{run_id}"
@@ -73,7 +56,7 @@ def test_picks_row_matching_validated_params(state: StateManager) -> None:
 
 def test_falls_back_to_best_finite_sharpe_with_trades(state: StateManager) -> None:
     sid, run_id = _screening_run(state, ROWS)
-    ref = find_screening_reference(state, sid, "s1", validated_params={})
+    ref = lookup_screening_reference(state, sid, "s1", validated_params={})[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (3.0, 40)
     assert ref.source == f"screening_run:{run_id}:best"
@@ -82,7 +65,7 @@ def test_falls_back_to_best_finite_sharpe_with_trades(state: StateManager) -> No
 def test_junk_reference_no_longer_masks_collapse(state: StateManager) -> None:
     """Validation Sharpe -1 vs a real screening row now flags the collapse."""
     sid, _ = _screening_run(state, ROWS)
-    ref = find_screening_reference(state, sid, "s1", validated_params={"ema_fast.period": 20})
+    ref = lookup_screening_reference(state, sid, "s1", validated_params={"ema_fast.period": 20})[0]
     assert ref is not None
     report = assess_consistency(ref, val_sharpe=-1.0, val_trades=38)
     assert any("collapse" in f for f in report.flags)
@@ -90,7 +73,7 @@ def test_junk_reference_no_longer_masks_collapse(state: StateManager) -> None:
 
 def test_only_junk_rows_fall_through_to_discovery(state: StateManager) -> None:
     sid, _ = _screening_run(state, [({"x": 1}, float("-inf"), 0), ({"x": 2}, 1.5, 0)])
-    assert find_screening_reference(state, sid, "s1", validated_params={"x": 1}) is None
+    assert lookup_screening_reference(state, sid, "s1", validated_params={"x": 1})[0] is None
 
 
 def test_discovery_reference_prefers_full_range_metrics(state: StateManager) -> None:
@@ -119,7 +102,7 @@ def test_discovery_reference_prefers_full_range_metrics(state: StateManager) -> 
         }
     )
     state.save_backtest_result(disc_id, {"sharpe_ratio": 2.4, "notes": notes})
-    ref = find_screening_reference(state, sid, "genome_abc123")
+    ref = lookup_screening_reference(state, sid, "genome_abc123")[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.1, 88)
 
@@ -158,9 +141,9 @@ def _discovery_run(state: StateManager, name: str) -> int:
 
 def test_holdout_validation_compares_against_champion_holdout(state: StateManager) -> None:
     run_id = _discovery_run(state, "genome_abc123def456")
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state, 999, "genome_abc123def456", val_window=("2025-12-24", "2026-03-07")
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.84, 12)
     assert ref.source == f"discovery_run:{run_id}:holdout"
@@ -168,9 +151,9 @@ def test_holdout_validation_compares_against_champion_holdout(state: StateManage
 
 def test_full_range_reference_carries_its_window(state: StateManager) -> None:
     _discovery_run(state, "genome_abc123def456")
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state, 999, "genome_abc123def456", val_window=("2025-03-07", "2026-03-07")
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (0.29, 205)
     assert (ref.start_date, ref.end_date) == ("2025-03-07", "2026-03-07")

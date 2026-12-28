@@ -49,7 +49,17 @@ _NON_MARKET_ENTRY_ORDERS: list[object] = [
 ]
 
 
-def _run_with_entry_order(seeded: dict[str, Any], entry_order: object) -> int:
+_ABSENT = object()
+
+
+def _run_with_entry_order(seeded: dict[str, Any], entry_order: object = _ABSENT) -> int:
+    parameters: dict[str, Any] = {
+        "rsi_14_period": 21,
+        "take_profit_risk_reward": 3.0,
+        "leverage": 5,
+    }
+    if entry_order is not _ABSENT:
+        parameters["entry_order"] = entry_order
     sm = StateManager(seeded["db"])
     try:
         rid = sm.create_backtest_run(
@@ -59,30 +69,7 @@ def _run_with_entry_order(seeded: dict[str, Any], entry_order: object) -> int:
             timeframe="1h",
             start_date="2024-01-01",
             end_date="2024-12-31",
-            parameters={
-                "rsi_14_period": 21,
-                "take_profit_risk_reward": 3.0,
-                "leverage": 5,
-                "entry_order": entry_order,
-            },
-        )
-        sm.update_backtest_run_status(rid, "completed")
-    finally:
-        sm.close()
-    return rid
-
-
-def _run_without_entry_order(seeded: dict[str, Any]) -> int:
-    sm = StateManager(seeded["db"])
-    try:
-        rid = sm.create_backtest_run(
-            strategy_id=seeded["sid"],
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
+            parameters=parameters,
         )
         sm.update_backtest_run_status(rid, "completed")
     finally:
@@ -113,11 +100,11 @@ async def test_paper_accepts_absent_entry_order(
 ) -> None:
     seeded: dict[str, Any] = request.getfixturevalue("_audit_seeded")
     request.getfixturevalue("_audit_fake_tradingnode")
-    rid = _run_without_entry_order(seeded)
+    rid = _run_with_entry_order(seeded)
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     await node._initialize()
     try:
-        assert node.resolved_config is not None
+        assert node._resolved is not None
     finally:
         await node._shutdown()
 
@@ -131,7 +118,7 @@ async def test_paper_accepts_market_entry_order(
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.symbols == ["BTCUSDT"]
         # A parallel task adds entry_order as a generated config field with
@@ -170,7 +157,7 @@ def _fake_compiled_module(dsl: Any, entry_order: object) -> ModuleType:
     return module
 
 
-async def test_effective_non_market_config_refused_without_validation_run(
+def test_effective_non_market_config_refused_without_validation_run(
     request: pytest.FixtureRequest,
 ) -> None:
     """strategy_id-only launch: no validation branch, guard the effective config."""

@@ -1,7 +1,7 @@
 """Validation parses the run's liquidation settings exactly once (R5(2)).
 
-``run`` and ``run_walk_forward`` resolve ``liquidation_mode`` + ``leverage`` once during setup
-and hand the SAME settings to the venue config and to every window's extraction (a re-parse per
+``run`` resolves ``liquidation_mode`` + ``leverage`` once during setup
+and hands the SAME settings to the venue config and to every extraction (a re-parse per
 caller could one day disagree with the validated value). The real ``_run_backtest`` runs here;
 only the NT node and the result extraction are replaced.
 
@@ -21,11 +21,7 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.launch_settings import PARSE_ORDER, Field
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.validation.results import ValidationResult
-from vibe_quant.validation.runner import (
-    ValidationRunner,
-    ValidationRunnerError,
-    _parse_launch_fields,
-)
+from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -34,11 +30,17 @@ if TYPE_CHECKING:
 _COVERED = (datetime(2024, 1, 1, tzinfo=UTC), datetime(2026, 3, 17, tzinfo=UTC))
 
 
+def date_range(
+    self: CatalogManager, symbol: str, interval: str
+) -> tuple[datetime, datetime] | None:
+    return _COVERED if interval == "1m" else None
+
+
 class _OkNode:
     """A BacktestNode whose run finishes instantly with an empty result."""
 
     def __init__(self, configs: list[Any]) -> None:
-        self._id = configs[0].id
+        pass
 
     def build(self) -> None:
         pass
@@ -59,25 +61,25 @@ class _OkNode:
         pass
 
 
-@pytest.fixture
-def extracted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
-    """Offline validation setup; the kwargs of every ``_extract_results`` call are recorded."""
+def _offline_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, node_cls: type[Any]
+) -> None:
+    """Point validation offline: 1m coverage, tmp catalog, bar preflight, stub extraction."""
     import nautilus_trader.backtest.node as nt_node
 
     import vibe_quant.data.catalog as catalog_mod
     import vibe_quant.validation.extraction as extraction_mod
     from vibe_quant.screening import nt_runner
 
-    def date_range(
-        self: CatalogManager, symbol: str, interval: str
-    ) -> tuple[datetime, datetime] | None:
-        return _COVERED if interval == "1m" else None
-
     monkeypatch.setattr(CatalogManager, "get_bar_date_range", date_range)
     monkeypatch.setattr(catalog_mod, "DEFAULT_CATALOG_PATH", tmp_path / "catalog")
-    monkeypatch.setattr(nt_node, "BacktestNode", _OkNode)
+    monkeypatch.setattr(nt_node, "BacktestNode", node_cls)
     monkeypatch.setattr(nt_runner, "require_bars_in_window", lambda *a, **k: None)
     monkeypatch.setattr(extraction_mod, "maker_entry_stats", lambda *a, **kw: {})
+
+
+def _stub_extract(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Replace ``_extract_results`` with a recording stub that returns 3 trades."""
     calls: list[dict[str, Any]] = []
 
     def fake_extract(self: ValidationRunner, **kw: Any) -> ValidationResult:
@@ -86,6 +88,13 @@ def extracted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str,
 
     monkeypatch.setattr(ValidationRunner, "_extract_results", fake_extract)
     return calls
+
+
+@pytest.fixture
+def extracted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
+    """Offline validation setup; the kwargs of every ``_extract_results`` call are recorded."""
+    _offline_validation(monkeypatch, tmp_path, _OkNode)
+    return _stub_extract(monkeypatch)
 
 
 @pytest.fixture
@@ -125,9 +134,9 @@ def orders(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Field, ...]]:
     return seen
 
 
-def _launch(tmp_path: Path, parameters: dict[str, object]) -> int:
-    dsl = {
-        "name": "parse_once_probe",
+def _launch_dsl(name: str = "parse_once_probe") -> dict[str, object]:
+    return {
+        "name": name,
         "timeframe": "4h",
         "indicators": {"rsi": {"type": "RSI", "period": 14}},
         "entry_conditions": {"long": ["rsi < 30"]},
@@ -135,19 +144,23 @@ def _launch(tmp_path: Path, parameters: dict[str, object]) -> int:
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit": {"type": "fixed_pct", "percent": 3.0},
     }
+
+
+def _launch(tmp_path: Path, parameters: dict[str, object], name: str = "parse_once_probe") -> int:
     state = StateManager(tmp_path / "s.db")
-    sid = state.create_strategy(name="parse_once_probe", dsl_config=dsl)
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2025-01-01",
-        end_date="2025-02-01",
-        parameters=parameters,
-    )
-    state.close()
-    return run_id
+    try:
+        sid = state.create_strategy(name=name, dsl_config=_launch_dsl(name))
+        return state.create_backtest_run(
+            strategy_id=sid,
+            run_mode="validation",
+            symbols=["BTCUSDT"],
+            timeframe="4h",
+            start_date="2025-01-01",
+            end_date="2025-02-01",
+            parameters=parameters,
+        )
+    finally:
+        state.close()
 
 
 def _runner(tmp_path: Path) -> ValidationRunner:
@@ -191,39 +204,6 @@ def test_run_parses_the_liquidation_settings_once(
         assert len(extracted) == 2  # primary + market twin, still one parse
 
 
-def test_walk_forward_parses_the_liquidation_settings_once_for_all_windows(
-    tmp_path: Path,
-    extracted: list[dict[str, Any]],
-    parses: list[tuple[str, object]],
-    orders: list[tuple[Field, ...]],
-) -> None:
-    run_id = _launch(tmp_path, {"liquidation_mode": "isolated", "leverage": 20})
-    runner = _runner(tmp_path)
-    try:
-        runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
-    finally:
-        runner.close()
-    assert len(extracted) > 1, "expected several walk-forward windows"
-    assert parses == [("isolated", 20.0)]
-    assert orders == [
-        PARSE_ORDER["validation_pre_detail"],
-        PARSE_ORDER["validation_post_detail"],
-    ]
-    assert {kw["liquidation_mode"] for kw in extracted} == {"isolated"}
-
-
-def test_direct_venue_config_parses_only_its_own_phase(
-    tmp_path: Path, orders: list[tuple[Field, ...]]
-) -> None:
-    """A direct ``_create_venue_config`` (no parsed settings) walks the venue row once."""
-    runner = _runner(tmp_path)
-    try:
-        runner._create_venue_config({"parameters": {}}, None)
-    finally:
-        runner.close()
-    assert orders == [PARSE_ORDER["validation_direct_venue"]]
-
-
 @pytest.mark.parametrize("bad", [10**400, -(10**400)])
 def test_huge_integer_leverage_fails_the_run_not_with_an_overflow(
     tmp_path: Path, extracted: list[dict[str, Any]], bad: int
@@ -233,8 +213,6 @@ def test_huge_integer_leverage_fails_the_run_not_with_an_overflow(
     try:
         with pytest.raises(ValidationRunnerError, match=r"\[1, 125\]"):
             runner.run(run_id=run_id)
-        with pytest.raises(ValidationRunnerError, match=r"\[1, 125\]"):
-            _parse_launch_fields({"leverage": bad}, PARSE_ORDER["validation_pre_detail"])
     finally:
         runner.close()
     state = StateManager(tmp_path / "s.db")

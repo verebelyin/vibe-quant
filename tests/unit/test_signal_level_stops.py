@@ -23,15 +23,19 @@ from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from pydantic import ValidationError
 
-from tests.unit.test_position_mode_reverse import _fill_ticks
+from tests.unit.test_position_mode_reverse import (
+    _dispose_engines,  # noqa: F401  (autouse fixture)
+    _engines,
+    _fill_ticks,
+    compile_dsl,
+)
 from vibe_quant.data.catalog import create_instrument
-from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
+from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.schema import StrategyDSL
-from vibe_quant.nt_compat import retain_log_guard
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
 IID = "BTCUSDT-PERP.BINANCE"
 _M = 60_000_000_000
@@ -54,18 +58,6 @@ class Out(NamedTuple):
     open_orders: list[Row]
     open_positions: list[tuple[str, float]]
     strategy: Any
-
-
-_engines: list[BacktestEngine] = []
-
-
-@pytest.fixture(autouse=True)
-def _dispose_engines() -> Iterator[None]:
-    yield
-    while _engines:
-        engine = _engines.pop()
-        engine.reset()
-        engine.dispose()
 
 
 class B(NamedTuple):
@@ -112,12 +104,6 @@ def dsl(name: str = "sl_unit", **over: Any) -> dict[str, Any]:
     return d
 
 
-def compile_dsl(d: dict[str, Any]) -> tuple[type, type]:
-    module = StrategyCompiler().compile_to_module(validate_strategy_dict(d))
-    cn = _to_class_name(d["name"])
-    return getattr(module, f"{cn}Strategy"), getattr(module, f"{cn}Config")
-
-
 def _row(o: Any) -> Row:
     filled = float(o.filled_qty) > 0
     return Row(
@@ -152,7 +138,6 @@ def run(
     if wrap is not None:
         strategy_cls = wrap(strategy_cls)
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     _engines.append(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),

@@ -10,15 +10,7 @@ import pytest
 from vibe_quant.db.state_manager import DuplicateResearchItem, StateManager
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
     from pathlib import Path
-
-
-@pytest.fixture
-def sm(tmp_path: Path) -> Generator[StateManager]:
-    mgr = StateManager(tmp_path / "research.db")
-    yield mgr
-    mgr.close()
 
 
 def test_schema_creates_all_research_tables(sm: StateManager) -> None:
@@ -460,26 +452,17 @@ def _seed_legacy_research_items_db(db_path: Path) -> None:
     research_extractions row to reproduce the original bug condition."""
     # Bootstrap the modern schema first so all tables (and FKs) exist.
     sm = StateManager(db_path)
-    sm.create_research_item(
-        source="reddit",
-        external_id="abc",
-        url="https://x/abc",
-        title=None,
-        body=None,
-        author=None,
-        posted_at=None,
-        score=None,
-    )
-    sm.create_research_item(
-        source="reddit",
-        external_id="def",
-        url="https://x/def",
-        title=None,
-        body=None,
-        author=None,
-        posted_at=None,
-        score=None,
-    )
+    for external_id in ("abc", "def"):
+        sm.create_research_item(
+            source="reddit",
+            external_id=external_id,
+            url=f"https://x/{external_id}",
+            title=None,
+            body=None,
+            author=None,
+            posted_at=None,
+            score=None,
+        )
     sm.conn.execute("INSERT INTO research_extractions (research_item_id) VALUES (1)")
     sm.conn.commit()
     sm.close()

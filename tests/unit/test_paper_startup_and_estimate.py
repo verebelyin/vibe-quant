@@ -48,6 +48,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 import vibe_quant.liquidation.tiers as tiers_module
 import vibe_quant.paper.guard as guard_module
 from tests.unit.test_audit_paper_node import DSL, FakeExecEngine, _config
+from tests.unit.test_paper_exposure_refusal import _run as _validation_run
 from tests.unit.test_paper_halt_restore import node_timing  # noqa: F401  # fixture
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.liquidation.tiers import TierTableExceeded, UnknownSymbol, isolated_liq_price
@@ -257,24 +258,6 @@ class _Clock:
 # ------------------------------------------------------------------- helpers
 
 
-def _validation_run(seeded: dict[str, Any], parameters: dict[str, Any]) -> int:
-    sm = StateManager(seeded["db"])
-    try:
-        rid = sm.create_backtest_run(
-            strategy_id=seeded["sid"],
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters=parameters,
-        )
-        sm.update_backtest_run_status(rid, "completed")
-    finally:
-        sm.close()
-    return rid
-
-
 async def _initialized(seeded: dict[str, Any], **kw: Any) -> PaperTradingNode:
     node = PaperTradingNode(_config(seeded, **kw))
     await node._initialize()
@@ -326,7 +309,6 @@ async def test_startup_connect_timeout_alerts_once_critical(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """>120 s with ``_connected is None`` -> one RISK_CHECK + one critical alert."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -360,7 +342,6 @@ async def test_startup_connect_timeout_is_silent_at_exactly_120s(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exactly 120 s is silent, one microsecond more fires (``<`` vs ``<=``)."""
     node = await _initialized(seeded)
     clock = _Clock(datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC))
     monkeypatch.setattr(node, "_now", clock)
@@ -387,7 +368,6 @@ async def test_later_connect_after_startup_timeout_recovers_once_critical(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A later connect reports once, critically, and then stays quiet."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -418,7 +398,6 @@ async def test_later_connect_after_startup_timeout_recovers_once_critical(
 async def test_isolated_long_position_open_reports_the_estimated_liquidation_price(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """BTC 0.01 @ 60000, 10x isolated -> long 54216.867469879515, margin 60."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
     try:
         node._on_position_opened(_position_event(PositionSide.LONG))
@@ -448,7 +427,6 @@ async def test_isolated_long_position_open_reports_the_estimated_liquidation_pri
 async def test_isolated_short_position_open_reports_the_estimated_liquidation_price(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """The same probe short -> 65737.05179282869 (the sign comes from the position)."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
     try:
         node._on_position_opened(_position_event(PositionSide.SHORT))
@@ -467,7 +445,6 @@ async def test_isolated_short_position_open_reports_the_estimated_liquidation_pr
 async def test_unknown_symbol_reports_null_with_the_exception_text(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """An unknown symbol gives a null price plus ``str(exc)``, never a raise."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
     try:
         node._on_position_opened(_position_event(PositionSide.LONG, symbol="NOPEUSDT"))
@@ -488,7 +465,6 @@ async def test_unknown_symbol_reports_null_with_the_exception_text(
 async def test_tier_table_exceeded_reports_null_with_the_exception_text(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """A notional beyond the last tier cap is reported, not traded or raised."""
     quantity, entry_price = 30000.0, 60000.0
     btc = _load_tier_tables()["BTCUSDT"]
     with pytest.raises(TierTableExceeded) as excinfo:
@@ -525,7 +501,6 @@ async def test_isolated_node_timeout_payload_carries_the_isolated_margin_type(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The timeout payload reports the node's resolved margin type."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
     _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -549,7 +524,6 @@ async def test_first_tick_seeing_a_connected_venue_after_120s_sends_no_alert(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The probe runs first; a stalled loop that finds the venue connected is silent."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=200)
@@ -572,7 +546,6 @@ async def test_failing_connect_probe_after_120s_still_reports_the_timeout(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A probe that raises counts as not connected (a stuck connect breaks it too)."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -607,7 +580,6 @@ async def test_failing_connect_probe_log_is_class_only(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The probe-failure log names the class only, with no chain text or traceback."""
     node = await _initialized(seeded)
     _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -635,7 +607,6 @@ async def test_late_connect_keeps_a_later_halt_message(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A halt message set after the timeout is never wiped by the recovery."""
     node = await _initialized(seeded)
     _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -657,7 +628,6 @@ async def test_timeout_does_not_overwrite_an_existing_halt_message(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The timeout sets ``error_message`` only when it is empty."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     node.status.started_at = datetime.now(UTC) - timedelta(seconds=_TIMEOUT_S + 1)
@@ -723,7 +693,6 @@ async def test_oserror_loading_tier_tables_is_reported_not_raised(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """OSError from ``load_tier_tables`` -> null + reason; open logged; risk re-evaluated."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
 
     def _raise() -> None:
@@ -750,7 +719,6 @@ async def test_bare_valueerror_from_the_liquidation_rule_is_reported_not_raised(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A bare ValueError from ``isolated_liq_price`` -> null + reason, no raise."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
 
     def _raise(*_a: object, **_k: object) -> float:
@@ -813,7 +781,6 @@ async def test_failing_estimate_event_write_does_not_break_position_handling(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Even the best-effort RISK_CHECK write is guarded."""
     node = await _initialized(seeded, validation_run_id=_validation_run(seeded, _ISOLATED_10X))
     node._journal.event_log = _RaisingEventLog(node._journal.event_log, "liquidation_estimate")
     try:
@@ -830,7 +797,6 @@ async def test_startup_timeout_alert_survives_a_failing_event_write(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failing RISK_CHECK write cannot silence the only refused-margin signal."""
     node = await _initialized(seeded)
     alerts = _alerts(node)
     writer = node._journal.writer

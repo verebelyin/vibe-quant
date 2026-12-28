@@ -13,8 +13,7 @@ rows now differ only at the phase splits.
 - screening ``__main__`` 124-160: balance, liquidation, sizing, fee (no cap check);
 - ``create_screening_pipeline`` 579-613: balance, liquidation, sizing, cap check,
   entry refusal, then fee (real branch only, after ``resolve_parent_fill_ticks``);
-- direct ``_create_venue_config(run_config, ...)`` 1118-1133: balance, liquidation, fee;
-- validation ``run`` 388-440 / ``run_walk_forward`` 629-664: liquidation, sizing, cap
+- validation ``run`` 388-440: liquidation, sizing, cap
   check around detail/clamp/latency, then balance, fee;
 - WFA/CV ``_resolve``: the recorded balance first, then liquidation, sizing, cap, fee.
 """
@@ -30,8 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.test_overfitting_balance import _seed, _sweep_row
 from vibe_quant.balance_settings import BalanceConfigError
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import (
     PARSE_ORDER,
@@ -81,37 +80,6 @@ def _open(db: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db))
     conn.row_factory = sqlite3.Row
     return conn
-
-
-def _seed(
-    tmp_path: Path,
-    name: str,
-    *,
-    parameters: dict[str, object] | None = None,
-    sweep: list[dict[str, object]] | None = None,
-    result: dict[str, object] | None = None,
-) -> tuple[Path, int]:
-    """A state DB with one screening run plus the rows the case needs."""
-    db = tmp_path / f"{name}.db"
-    state = StateManager(db)
-    try:
-        strategy_id = state.create_strategy("stub", {"timeframe": "4h", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=strategy_id,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2024-03-01",
-            parameters=parameters or {},
-        )
-        if sweep is not None:
-            state.save_sweep_results_batch(run_id, sweep)
-        if result is not None:
-            state.save_backtest_result(run_id, result)
-    finally:
-        state.close()
-    return db, run_id
 
 
 # ------------------------------------------------- The parse-order table
@@ -285,13 +253,6 @@ def test_post_init_checks_every_cap_against_the_leverage() -> None:
 
 
 # --------------------------------------------------- from_parent_run
-
-
-def _sweep_row(starting_balance: object = None, sharpe: float = 1.0) -> dict[str, object]:
-    row: dict[str, object] = {"parameters": {"rsi.period": 14}, "sharpe_ratio": sharpe}
-    if starting_balance is not None:
-        row["starting_balance"] = starting_balance
-    return row
 
 
 def test_from_parent_run_reads_the_balance_before_the_stored_settings(tmp_path: Path) -> None:

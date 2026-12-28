@@ -14,22 +14,16 @@ from typing import TYPE_CHECKING
 import pytest
 
 import vibe_quant.dsl.plugin_loader  # noqa: F401  (registers plugin indicators)
-from vibe_quant.data.archive import MetricsFileMeta, MetricsRow, RawDataArchive
+from tests.fixtures.metrics_archive import insert_metrics_day
+from vibe_quant.data.archive import MetricsRow, RawDataArchive
 from vibe_quant.discovery.operators import INDICATOR_POOL
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from pathlib import Path
 
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
-
-
-@pytest.fixture
-def clean() -> Iterator[None]:
-    yield
-    aux_data.configure(None, None)
 
 
 def _pipeline(indicator_pool: list[str] | None, symbols: list[str]) -> DiscoveryPipeline:
@@ -56,17 +50,7 @@ def _metrics_archive(path: Path, symbol: str, first: date, last: date) -> Path:
                 (int((t0 + k * timedelta(minutes=5)).timestamp()) * 1000, 1000.0 + k) + (None,) * 5
                 for k in range(288)
             ]
-            meta = MetricsFileMeta(
-                filename=f"{symbol}-metrics-{day}.zip",
-                md5=f"md5-{symbol}-{day}",
-                sha256="0" * 64,
-                size=1,
-                vision_last_modified=None,
-                csv_rows=len(rows),
-                status="ok",
-                detail=None,
-            )
-            archive.insert_metrics_file(symbol, day, meta, rows)
+            insert_metrics_day(archive, symbol, day, rows)
             day += timedelta(days=1)
     finally:
         archive.close()
@@ -74,7 +58,7 @@ def _metrics_archive(path: Path, symbol: str, first: date, last: date) -> Path:
 
 
 @pytest.mark.parametrize("symbol", ["BTCUSDT", "ZECUSDT"])
-def test_explicit_pool_preflights_metrics(tmp_path: Path, clean: None, symbol: str) -> None:
+def test_explicit_pool_preflights_metrics(tmp_path: Path, symbol: str) -> None:
     """The named positioning type stays in the pool and its metrics are checked per symbol:
     an archive without them refuses with the download hint, one covering the window passes."""
     empty = tmp_path / "empty.db"

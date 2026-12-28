@@ -24,7 +24,7 @@ from tests.unit.test_audit_paper_node import (
     fake_tradingnode as _audit_fake_tradingnode,  # noqa: F401  (via getfixturevalue)
 )
 from tests.unit.test_audit_paper_node import seeded as _audit_seeded  # noqa: F401
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_paper_exposure_refusal import _run as _completed_run
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.node import PaperTradingNode
 
@@ -34,24 +34,6 @@ _BASE_PARAMS: dict[str, Any] = {
     "take_profit_risk_reward": 3.0,
     "leverage": 5,
 }
-
-
-def _completed_run(seeded: dict[str, Any], parameters: dict[str, Any]) -> int:
-    sm = StateManager(seeded["db"])
-    try:
-        rid = sm.create_backtest_run(
-            strategy_id=seeded["sid"],
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters=parameters,
-        )
-        sm.update_backtest_run_status(rid, "completed")
-    finally:
-        sm.close()
-    return rid
 
 
 async def test_paper_reports_unverified_no_bnb_fee_schedule(
@@ -64,7 +46,7 @@ async def test_paper_reports_unverified_no_bnb_fee_schedule(
     with caplog.at_level(logging.INFO, logger="vibe_quant.paper.node"):
         await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         fee_entries = [d for d in resolved.diff if d["field"] == "fee_schedule"]
         assert len(fee_entries) == 1
@@ -87,7 +69,7 @@ async def test_default_schedule_adds_no_diff_entry(request: pytest.FixtureReques
     node = PaperTradingNode(_config(seeded))  # seeded["rid"]: no fee params
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.diff == [LIQ_OFF_ENTRY], "a default fee schedule must not add a diff entry"
         assert resolved.validated is not None
@@ -127,7 +109,7 @@ async def test_paper_never_forwards_fee_keys_to_strategy(request: pytest.Fixture
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.strategy_params == {
             "rsi_14_period": 21,

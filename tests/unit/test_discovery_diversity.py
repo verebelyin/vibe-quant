@@ -3,6 +3,7 @@
 import pytest
 
 from vibe_quant.discovery.diversity import (
+    inject_random_immigrants,
     population_entropy,
 )
 from vibe_quant.discovery.operators import (
@@ -38,16 +39,12 @@ def _chrom(indicator: str = "RSI", direction: Direction = Direction.LONG) -> Str
 
 
 class TestPopulationEntropy:
-    """Tests for Shannon entropy of population."""
-
     def test_monoculture_zero_entropy(self) -> None:
-        """All-identical population has zero entropy."""
         pop = [_chrom("RSI", Direction.LONG) for _ in range(10)]
         ent = population_entropy(pop)
         assert ent == pytest.approx(0.0, abs=1e-6)
 
     def test_diverse_population_high_entropy(self) -> None:
-        """Population with varied indicators, directions, and conditions has high entropy."""
         indicators = ["RSI", "ATR", "CCI", "MFI", "ADX", "STOCH", "WILLR", "ROC"]
         directions = [Direction.LONG, Direction.SHORT]
         conditions = [
@@ -79,7 +76,23 @@ class TestPopulationEntropy:
         assert ent > 0.3
 
     def test_entropy_between_0_and_1(self) -> None:
-        """Entropy is normalized to [0, 1]."""
         pop = [_chrom("RSI")] * 5 + [_chrom("CCI")] * 5
         ent = population_entropy(pop)
         assert 0.0 <= ent <= 1.0
+
+    def test_replaces_a_fraction(self) -> None:
+        pop = [_chrom("RSI") for _ in range(10)]
+        immigrants: list[StrategyChromosome] = []
+
+        def draw() -> StrategyChromosome:
+            chrom = _chrom("CCI")
+            immigrants.append(chrom)
+            return chrom
+
+        new_pop = inject_random_immigrants(pop, draw, fraction=0.2)
+        assert len(new_pop) == 10
+        replaced = {i for i in range(10) if new_pop[i] is not pop[i]}
+        assert len(replaced) == 2
+        assert len(immigrants) == 2
+        assert all(new_pop[i].entry_genes[0].indicator_type == "CCI" for i in replaced)
+        assert all(any(new_pop[i] is imm for imm in immigrants) for i in replaced)

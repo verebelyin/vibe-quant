@@ -107,7 +107,6 @@ def _changes(listener: RecordingListener) -> list[tuple[GuardState, HaltReason |
 
 
 def test_table_guard_starts_running_with_the_gate_open() -> None:
-    """A guard built without a restored halt is RUNNING: entries are allowed."""
     guard = _unit_guard([])
 
     status = guard.status()
@@ -417,9 +416,7 @@ def _node(tmp_path: Path) -> PaperTradingNode:
     )
 
 
-def _traced_node(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[PaperTradingNode, _Trace]:
+def _traced_node(tmp_path: Path) -> tuple[PaperTradingNode, _Trace]:
     node = _node(tmp_path)
     fake = FakeJournal()
     node._journal = fake
@@ -516,7 +513,7 @@ def test_table_node_halt(
 ) -> None:
     """P1-P4: the pre-guard halt records severity, status and the replayed message;
     it writes NO event and NO alert before the guard exists."""
-    node, trace = _traced_node(tmp_path, monkeypatch)
+    node, trace = _traced_node(tmp_path)
     _set_node_state(node, row.start, row.current)
     trace.calls.clear()
     caplog.clear()
@@ -545,7 +542,7 @@ def test_table_node_halt_defaults_the_message_to_the_reason(
     reason: HaltReason, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1: ``halt(reason)`` without a message records the reason's own text."""
-    node, _trace = _traced_node(tmp_path, monkeypatch)
+    node, _trace = _traced_node(tmp_path)
 
     node.halt(reason)
 
@@ -559,7 +556,7 @@ def test_table_node_pause(
     start: NodeState, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P5: only a RUNNING node pauses, and only that one write is emitted."""
-    node, trace = _traced_node(tmp_path, monkeypatch)
+    node, trace = _traced_node(tmp_path)
     _set_node_state(node, start)
     trace.calls.clear()
     before = _node_status(node)
@@ -652,7 +649,7 @@ def test_table_node_resume(
     """P7-P11: engaged is checked BEFORE "already running" (a pre-guard difference);
     the pre-guard refusal text differs from the guard's, and there is no
     daily-loss branch: MAX_DAILY_LOSS is simply not operator-resumable here."""
-    node, trace = _traced_node(tmp_path, monkeypatch)
+    node, trace = _traced_node(tmp_path)
     _set_node_state(node, row.start, row.reason, row.previous)
     trace.calls.clear()
     before = _node_status(node)
@@ -748,7 +745,7 @@ def test_table_node_resume_requires_a_fresh_clean_kill_read(
 ) -> None:
     """P6: the freshness gate forwards the read's detail verbatim; its edge is
     ``age > 2.0`` (2.0 s exactly still resumes)."""
-    node, _trace = _traced_node(tmp_path, monkeypatch)
+    node, _trace = _traced_node(tmp_path)
     node._status.state = NodeState.RUNNING
     monkeypatch.setattr(node, "_mono", lambda: now)
     monkeypatch.setattr(
@@ -764,9 +761,6 @@ def test_table_node_resume_requires_a_fresh_clean_kill_read(
     )
 
     assert node.resume() == expected
-
-
-# ------------------------------------------------------------- P12 (lifecycle)
 
 
 async def test_restored_halt_resume_is_overridden_by_the_guard_at_build(

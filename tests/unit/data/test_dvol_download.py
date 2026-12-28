@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 
-from vibe_quant.data import downloader, dvol
+from tests.unit.data.test_metrics_download import _no_retry_sleep  # noqa: F401  # fixture
+from vibe_quant.data import dvol
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.downloader import DownloadError
 from vibe_quant.data.dvol import DvolDownloadError, ingest_dvol
@@ -80,11 +81,6 @@ def _archived(archive: RawDataArchive) -> list[tuple[object, ...]]:
             " FROM raw_dvol ORDER BY currency, open_time"
         )
     ]
-
-
-@pytest.fixture(autouse=True)
-def _no_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(downloader, "MONTHLY_RETRY_DELAYS", (0.0, 0.0, 0.0))
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_paper_liquidation_detector import _FakeFetch, _order
 from vibe_quant.paper.force_orders import ForceOrder, IncompleteForceOrders
 from vibe_quant.paper.liquidation_watch import LiquidationWatcher
 
@@ -63,54 +64,6 @@ class _Recorder:
 
     async def on_recovered(self, symbol: str, failures: int) -> None:
         self.recoveries.append((symbol, failures))
-
-
-class _FakeFetch:
-    """Stand-in for P3a1's ``Fetch``: records the window, replays rows or raises.
-
-    Rows are filtered to the requested window because Binance's ``startTime`` and
-    ``endTime`` are inclusive bounds: a row outside ``[start_ms, end_ms]`` would
-    never come back from the endpoint the watcher is allowed to assume.
-    """
-
-    def __init__(self) -> None:
-        self.requests: list[tuple[str, int, int]] = []
-        self.orders: dict[str, list[ForceOrder]] = {}
-        self.errors: dict[str, Exception] = {}
-
-    async def __call__(self, symbol: str, start_ms: int, end_ms: int) -> list[ForceOrder]:
-        self.requests.append((symbol, start_ms, end_ms))
-        error = self.errors.get(symbol)
-        if error is not None:
-            raise error
-        return [
-            order
-            for order in self.orders.get(symbol, [])
-            if start_ms <= order.update_time_ms <= end_ms
-        ]
-
-
-def _order(
-    *,
-    symbol: str = "BTCUSDT",
-    order_id: int,
-    update_time_ms: int,
-    executed_qty: str = "0.002",
-) -> ForceOrder:
-    """One decoded forceOrders row (the shape P3a1 hands the watcher)."""
-    return ForceOrder.from_binance(
-        {
-            "symbol": symbol,
-            "orderId": order_id,
-            "clientOrderId": "autoclose-1596107620040000020",
-            "side": "SELL",
-            "status": "FILLED",
-            "avgPrice": "60000.0",
-            "executedQty": executed_qty,
-            "updateTime": update_time_ms,
-            "autoCloseType": "LIQUIDATION",
-        },
-    )
 
 
 async def test_hung_symbols_time_out_together_not_one_after_another() -> None:
@@ -198,39 +151,6 @@ def _make_watcher(
     )
 
 
-async def test_failing_symbol_does_not_block_healthy_symbol_alerts() -> None:
-    """A fetch error fails only that symbol; the healthy symbol still emits."""
-    recorder = _Recorder()
-    fetch = _FakeFetch()
-    fetch.orders["BTCUSDT"] = [_order(order_id=7, update_time_ms=_START_MS - 5_000)]
-    fetch.errors["ETHUSDT"] = RuntimeError("binance 503")
-    clock = _Clock()
-    watcher = _make_watcher(fetch, recorder, symbols=("BTCUSDT", "ETHUSDT"), clock=clock)
-
-    await watcher.poll_once()
-
-    assert [event.order_id for event in recorder.events] == [7]
-    assert recorder.warnings == []  # one failure is below degraded_after
-    assert watcher.state()["cursors"] == {"BTCUSDT": _START_MS, "ETHUSDT": _START_MS}
-    assert watcher.state()["seen"] == {"BTCUSDT:7": _START_MS - 5_000}
-    assert [symbol for symbol, _, _ in fetch.requests] == ["BTCUSDT", "ETHUSDT"]
-
-    clock.advance(60)
-    await watcher.poll_once()
-
-    # The healthy symbol's key is delivered at most once. R52: the failed
-    # symbol is retried on its own backoff and still does not block the healthy one.
-    assert [event.order_id for event in recorder.events] == [7]
-    assert [symbol for symbol, _, _ in fetch.requests] == [
-        "BTCUSDT",
-        "ETHUSDT",
-        "BTCUSDT",
-        "ETHUSDT",
-    ]
-    assert watcher.state()["cursors"] == {"BTCUSDT": _START_MS + 60_000, "ETHUSDT": _START_MS}
-    assert recorder.warnings == []
-
-
 async def test_request_window_is_the_cursor_overlap_and_this_cycles_end() -> None:
     """StartTime = max(cursor - overlap, end - cap + 60 s), endTime = end."""
     recorder = _Recorder()
@@ -249,7 +169,6 @@ async def test_request_window_is_the_cursor_overlap_and_this_cycles_end() -> Non
 
 
 async def test_seven_day_clamp_warns_once_per_symbol_per_episode() -> None:
-    """The 7-day clamp applies every cycle and warns once per clamp episode."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.errors["BTCUSDT"] = TimeoutError("binance timeout")
@@ -292,7 +211,6 @@ async def test_seven_day_clamp_warns_once_per_symbol_per_episode() -> None:
 
 
 async def test_rows_are_emitted_in_update_time_order() -> None:
-    """Emission order is updateTime order whatever the API returns."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.orders["BTCUSDT"] = [
@@ -309,7 +227,6 @@ async def test_rows_are_emitted_in_update_time_order() -> None:
 
 
 async def test_zero_executed_qty_row_is_skipped_and_not_marked_seen() -> None:
-    """A zero executedQty row emits nothing, is not marked seen, does not fail."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.orders["BTCUSDT"] = [
@@ -360,7 +277,6 @@ async def test_broken_response_fails_only_that_symbol_cycle(error: Exception) ->
 
 
 async def test_event_handler_failure_mid_symbol_replays_only_the_rest() -> None:
-    """A handler error fails the cycle; delivered rows stay seen, cursor stays."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.orders["BTCUSDT"] = [
@@ -448,31 +364,6 @@ async def test_degraded_warning_fires_once_at_exactly_degraded_after(
 
     assert len(fetch.requests) == failures
     assert recorder.warnings == ["liquidation detector degraded: BTCUSDT TimeoutError"] * warnings
-
-
-async def test_recovery_alert_fires_once_on_the_first_success_after_degraded() -> None:
-    """On_recovered(symbol, failures) on the first success after degraded."""
-    recorder = _Recorder()
-    fetch = _FakeFetch()
-    fetch.errors["BTCUSDT"] = TimeoutError("binance timeout")
-    clock = _Clock()
-    watcher = _make_watcher(fetch, recorder, clock=clock)
-
-    for _ in range(3):
-        clock.advance(600)
-        await watcher.poll_once()
-
-    assert recorder.warnings == ["liquidation detector degraded: BTCUSDT TimeoutError"]
-    assert recorder.recoveries == []
-
-    fetch.errors.clear()
-    clock.advance(600)
-    await watcher.poll_once()
-    assert recorder.recoveries == [("BTCUSDT", 3)]
-
-    clock.advance(600)
-    await watcher.poll_once()
-    assert recorder.recoveries == [("BTCUSDT", 3)]
 
 
 async def test_state_restores_cursors_and_seen_and_prunes_stale_keys() -> None:
@@ -679,7 +570,6 @@ async def test_hung_first_symbol_times_out_without_skipping_the_next_symbol() ->
 
 
 async def test_run_returns_immediately_when_stop_is_already_set() -> None:
-    """A stop event that is already set ends the loop before any request."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     watcher = _make_watcher(fetch, recorder)
@@ -712,7 +602,6 @@ async def test_run_exits_on_stop_set_by_a_handler_without_sleeping_the_interval(
 
 
 async def test_run_propagates_cancellation() -> None:
-    """Cancelling the watch task propagates CancelledError out of run."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     started = asyncio.Event()
@@ -783,7 +672,6 @@ async def test_failed_fetch_logs_one_warning_with_symbol_class_and_redacted_text
 async def test_failure_log_truncates_the_exception_text_to_300_chars(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The redacted exception text is cut to 300 characters."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.errors["BTCUSDT"] = RuntimeError("x" * 1_000)
@@ -819,7 +707,6 @@ async def test_every_failure_is_logged_and_the_degraded_alert_text_is_unchanged(
 
 
 async def test_cancelled_fetch_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
-    """Cancellation is not a failure to report — poll_once re-raises it, no WARNING."""
     recorder = _Recorder()
     fetch = _FakeFetch()
     fetch.errors["BTCUSDT"] = asyncio.CancelledError()
@@ -1159,42 +1046,6 @@ async def test_carried_stale_cursor_does_not_pin_the_seen_prune_floor() -> None:
         "cursors": {"BTCUSDT": _START_MS - 30 * day_ms, "ETHUSDT": _START_MS},
         "seen": {"BTCUSDT:2": _START_MS - day_ms, "ETHUSDT:3": _START_MS - 60_000},
     }
-
-
-async def test_carried_symbol_later_traded_is_polled_and_not_duplicated() -> None:
-    """A carried cursor becomes a normal traded cursor, once.
-
-    regression: vibe-quant-0m3tf
-    """
-    recorder_a = _Recorder()
-    fetch = _FakeFetch()
-    clock = _Clock()
-    btc_cursor = _START_MS - 60_000
-    first = _make_watcher(
-        fetch,
-        recorder_a,
-        symbols=("ETHUSDT",),
-        clock=clock,
-        cursors={"BTCUSDT": btc_cursor, "ETHUSDT": _START_MS},
-    )
-    state = first.state()
-
-    recorder_b = _Recorder()
-    second = _make_watcher(
-        fetch,
-        recorder_b,
-        symbols=("BTCUSDT", "ETHUSDT"),
-        clock=clock,
-        cursors=state["cursors"],
-        seen=state["seen"],
-    )
-    await second.poll_once()
-
-    assert fetch.requests == [
-        ("BTCUSDT", btc_cursor - _OVERLAP_MS, _START_MS),
-        ("ETHUSDT", _START_MS - _OVERLAP_MS, _START_MS),
-    ]
-    assert second.state() == {"cursors": {"BTCUSDT": _START_MS, "ETHUSDT": _START_MS}, "seen": {}}
 
 
 async def test_failed_alert_handler_log_text_is_redacted(

@@ -21,13 +21,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.paper_venue_harness import pass_at_arm
-from tests.unit.test_audit_paper_node import _config
-from tests.unit.test_audit_paper_node import seeded as _base_seeded
+from tests.unit.test_audit_paper_node import _config, seeded  # noqa: F401  # fixture
+from tests.unit.test_paper_journal import _RecordingTelegram as _JournalTelegram
 from tests.unit.test_paper_liquidation_detector import (
     fake_tradingnode,  # noqa: F401  # fixture
 )
 from tests.unit.test_paper_trade_alerts import _Cache, _Order, _Trip
-from vibe_quant.alerts.telegram import AlertType, TelegramConfig
+from vibe_quant.alerts.telegram import TelegramConfig
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper import node as node_module
 from vibe_quant.paper.guard import GuardState, HaltReason
@@ -37,41 +37,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: One alert call: (method, alert type for ``send_alert`` else None, text, bypass).
-_AlertCall = tuple[str, str | None, str, bool]
+_AlertCall = tuple[str, object, str, bool]
 
 
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    return _base_seeded.__wrapped__(tmp_path)  # type: ignore[attr-defined,no-any-return]
-
-
-class _RecordingTelegram:
+class _RecordingTelegram(_JournalTelegram):
     """Recording stand-in for ``TelegramBot``: every send is kept in order."""
 
-    instances: list[_RecordingTelegram] = []
-
     def __init__(self, config: TelegramConfig) -> None:
-        self.config = config
-        self.calls: list[_AlertCall] = []
+        super().__init__([])
         self.closed = False
-        _RecordingTelegram.instances.append(self)
-
-    async def send_alert(
-        self, alert_type: AlertType, message: str, *, bypass_rate_limit: bool = False
-    ) -> bool:
-        self.calls.append(("send_alert", alert_type.value, message, bypass_rate_limit))
-        return True
-
-    async def send_error(self, message: str, *, bypass_rate_limit: bool = False) -> bool:
-        self.calls.append(("send_error", None, message, bypass_rate_limit))
-        return True
-
-    async def send_circuit_breaker(
-        self, reason: str, details: str = "", *, bypass_rate_limit: bool = False
-    ) -> bool:
-        message = f"{reason}\n{details}" if details else reason
-        self.calls.append(("send_circuit_breaker", None, message, bypass_rate_limit))
-        return True
 
     async def close(self) -> None:
         self.closed = True
@@ -113,10 +87,9 @@ def _normalized(path: Path) -> list[dict[str, Any]]:
 
 
 async def _session(
-    monkeypatch: pytest.MonkeyPatch, seeded: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, seeded_data: dict[str, Any]
 ) -> tuple[PaperTradingNode, _RecordingTelegram, Path]:
     """A node started through ``_initialize`` with a recording Telegram bot."""
-    _RecordingTelegram.instances = []
     monkeypatch.setattr(node_module, "TelegramBot", _RecordingTelegram)
 
     async def working_telegram() -> TelegramConfig:
@@ -125,11 +98,11 @@ async def _session(
     monkeypatch.setattr(node_module, "require_working_telegram", working_telegram)
     monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
     pass_at_arm(monkeypatch)  # 68m53: the venue config verified right after the arm
-    node = PaperTradingNode(_config(seeded, trade_alerts=True))
+    node = PaperTradingNode(_config(seeded_data, trade_alerts=True))
     await node._initialize()
     bot = node._journal.telegram
     assert isinstance(bot, _RecordingTelegram)
-    log = node.config.logs_path / f"{node.config.trader_id}.jsonl"
+    log = node._config.logs_path / f"{node._config.trader_id}.jsonl"
     return node, bot, log
 
 

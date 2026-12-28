@@ -32,7 +32,6 @@ from vibe_quant.data.fill_ticks import build_fill_ticks
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.schema import StrategyDSL
-from vibe_quant.nt_compat import retain_log_guard
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -190,7 +189,6 @@ def run(
     if wrap is not None:
         strategy_cls = wrap(strategy_cls)
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     _engines.append(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
@@ -459,17 +457,7 @@ def test_a_rejected_ioc_exit_is_terminal_and_the_full_position_is_rearmed() -> N
                     return
                 super()._send_command(fn, *args)  # type: ignore[misc]
 
-            def on_bar(self, bar):  # type: ignore[no-untyped-def]
-                super().on_bar(bar)
-                after.append(
-                    (
-                        self._intent is None,
-                        self._reverse_dropped,
-                        [(o.order_type.name, float(o.quantity)) for o in self._protective_orders()],
-                    )
-                )
-
-        return Reject
+        return _after_bars(after)(Reject)
 
     out = run([10000.0] * 3 + [10100.0] + [10000.0] * 4, mode="immediate", wrap=reject_exit)
 

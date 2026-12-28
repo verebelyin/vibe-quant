@@ -39,13 +39,12 @@ from tests.unit.test_audit_paper_node import (
     fake_tradingnode as _audit_fake_tradingnode,  # noqa: F401  (via getfixturevalue)
 )
 from tests.unit.test_audit_paper_node import seeded as _audit_seeded  # noqa: F401
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_paper_exposure_refusal import _run as _validation_run
 from vibe_quant.liquidation_settings import LIQUIDATION_MODES
 from vibe_quant.paper.cli import load_config_from_json
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.node import (
     PaperTradingNode,
-    validated_run_leverage,
     validated_run_liquidation,
 )
 
@@ -87,33 +86,14 @@ _INVALID_LEVERAGE_IDS = [
 ]
 
 
-def _validation_run(seeded: dict[str, Any], parameters: dict[str, Any]) -> int:
-    sm = StateManager(seeded["db"])
-    try:
-        rid = sm.create_backtest_run(
-            strategy_id=seeded["sid"],
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters=parameters,
-        )
-        sm.update_backtest_run_status(rid, "completed")
-    finally:
-        sm.close()
-    return rid
-
-
 def test_validated_run_liquidation_absent_uses_the_shared_default() -> None:
     """No stored leverage -> the shared default 10 (no second NULL rule)."""
     absent = {"id": 1, "parameters": {}}
     settings = validated_run_liquidation(absent)
     assert settings.mode == "off"
     assert settings.leverage == 10.0
-    assert validated_run_leverage(absent) == 10.0
     # Non-dict parameters are "absent", exactly as the old rule read them.
-    assert validated_run_leverage({"id": 2, "parameters": None}) == 10.0
+    assert validated_run_liquidation({"id": 2, "parameters": None}).leverage == 10.0
     # A valid stored mode + leverage is read, not rejected.
     stored = validated_run_liquidation(
         {"id": 3, "parameters": {"liquidation_mode": "isolated", "leverage": 5}}
@@ -133,7 +113,7 @@ async def test_validated_leverage_in_domain_passes_unchanged(
     node = PaperTradingNode(_config(seeded, validation_run_id=rid))
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.leverage == expected
     finally:

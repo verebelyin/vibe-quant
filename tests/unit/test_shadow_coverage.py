@@ -29,6 +29,7 @@ from vibe_quant.data.catalog import (
     get_bar_type,
 )
 from vibe_quant.data.downloader import RestDownloadError
+from vibe_quant.data.instrument_read import read_instruments
 from vibe_quant.shadow.coverage import coverage_day, remove_stale_snapshots, snapshot
 
 if TYPE_CHECKING:
@@ -324,9 +325,7 @@ def test_snapshot_survives_rebuild(tmp_path: Path) -> None:
         assert list(mark_dir.glob("*.parquet"))
     assert not snap.exists()
     assert inst_dir.stat().st_mtime_ns == inst_mtime
-    assert (
-        CatalogManager(cat).get_instruments()[0].taker_fee == create_instrument("BTCUSDT").taker_fee
-    )
+    assert read_instruments(cat)[0].taker_fee == create_instrument("BTCUSDT").taker_fee
     assert [c for _, c in _closes(cat)] == [100.0, 101.0, 102.0]
 
 

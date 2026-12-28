@@ -36,13 +36,9 @@ from vibe_quant.discovery.operators import (
 )
 from vibe_quant.discovery.pipeline import DiscoveryPipeline
 
-# ---------------------------------------------------------------------------
-# helpers (local copies: no cross-file private test helper imports)
-# ---------------------------------------------------------------------------
 
-
-def _rsi(condition: ConditionType, threshold: float, period: float = 14.0) -> StrategyGene:
-    return StrategyGene("RSI", {"period": period}, condition, threshold)
+def _rsi(condition: ConditionType, threshold: float) -> StrategyGene:
+    return StrategyGene("RSI", {"period": 14.0}, condition, threshold)
 
 
 def _both(n_entry: int, n_exit: int, n_short_entry: int, n_short_exit: int) -> StrategyChromosome:
@@ -58,10 +54,10 @@ def _both(n_entry: int, n_exit: int, n_short_entry: int, n_short_exit: int) -> S
     )
 
 
-def _long(n_entry: int = 3, n_exit: int = 2) -> StrategyChromosome:
+def _long() -> StrategyChromosome:
     return StrategyChromosome(
-        entry_genes=[_rsi(ConditionType.LT, 30.0 + i) for i in range(n_entry)],
-        exit_genes=[_rsi(ConditionType.GT, 70.0 + i) for i in range(n_exit)],
+        entry_genes=[_rsi(ConditionType.LT, 30.0 + i) for i in range(3)],
+        exit_genes=[_rsi(ConditionType.GT, 70.0 + i) for i in range(2)],
         stop_loss_pct=2.0,
         take_profit_pct=4.0,
         direction=Direction.LONG,

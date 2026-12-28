@@ -22,10 +22,7 @@ from vibe_quant.discovery.fitness import (
     SHARPE_MAX,
     SHARPE_MIN,
     SHARPE_WEIGHT,
-    FitnessResult,
     compute_fitness_score,
-    pareto_dominates,
-    pareto_rank,
 )
 from vibe_quant.overfitting.dsr import (
     DeflatedSharpeRatio,
@@ -243,7 +240,9 @@ class TestDSREndToEnd:
             kurtosis=6.0,
         )
         # Fat tails + negative skew → higher variance
-        assert fat_tails.sharpe_variance > normal.sharpe_variance
+        gap = 3.0 - normal.expected_max_sharpe  # the same in both: same N and T
+        assert fat_tails.expected_max_sharpe == normal.expected_max_sharpe
+        assert gap / fat_tails.deflated_sharpe > gap / normal.deflated_sharpe > 0
         # With positive DSR: higher variance (larger denominator) → lower DSR
         assert fat_tails.deflated_sharpe < normal.deflated_sharpe
         # Lower DSR → higher p-value (less significant)
@@ -323,79 +322,6 @@ class TestFitnessScorePrecision:
         assert optimized == pytest.approx(reference, abs=1e-15), (
             f"sharpe={sharpe}, dd={dd}, pf={pf}, ret={ret}: "
             f"optimized={optimized}, reference={reference}"
-        )
-
-
-# ============================================================================
-# 6. Pareto dominance: inlined vs original
-# ============================================================================
-
-
-def _reference_pareto_dominates(a: FitnessResult, b: FitnessResult) -> bool:
-    """Original pareto_dominates using tuple iteration."""
-    a_obj = (a.sharpe_ratio, 1.0 - a.max_drawdown, a.profit_factor)
-    b_obj = (b.sharpe_ratio, 1.0 - b.max_drawdown, b.profit_factor)
-    return all(ai >= bi for ai, bi in zip(a_obj, b_obj, strict=True)) and any(
-        ai > bi for ai, bi in zip(a_obj, b_obj, strict=True)
-    )
-
-
-def _make_fitness(sharpe: float, dd: float, pf: float) -> FitnessResult:
-    """Helper to create FitnessResult with given objectives."""
-    return FitnessResult(
-        sharpe_ratio=sharpe,
-        max_drawdown=dd,
-        profit_factor=pf,
-        total_trades=100,
-        total_return=0.1,
-        complexity_penalty=0.0,
-        overtrade_penalty=0.0,
-        sl_tp_penalty=0.0,
-        raw_score=0.5,
-        adjusted_score=0.5,
-        passed_filters=True,
-        filter_results={},
-    )
-
-
-class TestParetoDominancePrecision:
-    """Verify inlined Pareto dominance matches tuple-based original."""
-
-    @pytest.mark.parametrize(
-        "a_args,b_args,expected",
-        [
-            # Clear dominance
-            ((2.0, 0.1, 2.0), (1.0, 0.2, 1.5), True),
-            # Not dominated (b is better in one)
-            ((2.0, 0.1, 1.5), (1.0, 0.2, 2.0), False),
-            # Equal in all (not dominated)
-            ((1.0, 0.1, 1.5), (1.0, 0.1, 1.5), False),
-            # Equal in some, better in one
-            ((1.0, 0.1, 2.0), (1.0, 0.1, 1.5), True),
-            # Reverse
-            ((1.0, 0.2, 1.5), (2.0, 0.1, 2.0), False),
-            # Edge: zero values
-            ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), False),
-            ((0.1, 0.0, 0.0), (0.0, 0.0, 0.0), True),
-            # Negative Sharpe
-            ((-0.5, 0.1, 1.0), (-1.0, 0.2, 0.8), True),
-            # Very close values (float precision test)
-            ((1.0000001, 0.1, 1.5), (1.0, 0.1, 1.5), True),
-            ((1.0, 0.1, 1.5), (1.0000001, 0.1, 1.5), False),
-        ],
-    )
-    def test_matches_reference(
-        self,
-        a_args: tuple[float, float, float],
-        b_args: tuple[float, float, float],
-        expected: bool,
-    ) -> None:
-        a = _make_fitness(*a_args)
-        b = _make_fitness(*b_args)
-        optimized = pareto_dominates(a, b)
-        reference = _reference_pareto_dominates(a, b)
-        assert optimized == reference == expected, (
-            f"a={a_args}, b={b_args}: optimized={optimized}, reference={reference}"
         )
 
 
@@ -488,7 +414,6 @@ class TestParetoFrontPrecision:
         assert compute_pareto_front(results) == _reference_pareto_front(results) == [0]
 
     def test_large_population(self) -> None:
-        """Stress test with 200 points."""
         import random as rng
 
         rng.seed(42)
@@ -497,86 +422,6 @@ class TestParetoFrontPrecision:
         opt = sorted(compute_pareto_front(results))
         ref = sorted(_reference_pareto_front(results))
         assert opt == ref, f"Mismatch: opt={opt}, ref={ref}"
-
-
-# ============================================================================
-# 8. Pareto rank: inlined vs reference
-# ============================================================================
-
-
-def _reference_pareto_rank(population_fitness: list[FitnessResult]) -> list[int]:
-    """Original pareto_rank using pareto_dominates function calls."""
-    n = len(population_fitness)
-    if n == 0:
-        return []
-
-    def ref_dominates(a: FitnessResult, b: FitnessResult) -> bool:
-        a_obj = (a.sharpe_ratio, 1.0 - a.max_drawdown, a.profit_factor)
-        b_obj = (b.sharpe_ratio, 1.0 - b.max_drawdown, b.profit_factor)
-        return all(ai >= bi for ai, bi in zip(a_obj, b_obj, strict=True)) and any(
-            ai > bi for ai, bi in zip(a_obj, b_obj, strict=True)
-        )
-
-    ranks = [-1] * n
-    remaining = set(range(n))
-    current_rank = 0
-
-    while remaining:
-        front = []
-        remaining_list = list(remaining)
-        for i in remaining_list:
-            dominated = False
-            for j in remaining_list:
-                if i == j:
-                    continue
-                if ref_dominates(population_fitness[j], population_fitness[i]):
-                    dominated = True
-                    break
-            if not dominated:
-                front.append(i)
-
-        for i in front:
-            ranks[i] = current_rank
-            remaining.discard(i)
-        current_rank += 1
-
-    return ranks
-
-
-class TestParetoRankPrecision:
-    """Verify inlined pareto_rank matches reference."""
-
-    def test_tied_front(self) -> None:
-        pop = [
-            _make_fitness(2.0, 0.3, 1.0),  # Front 0
-            _make_fitness(1.0, 0.1, 2.0),  # Front 0
-            _make_fitness(0.5, 0.4, 0.5),  # Front 1 (dominated by both)
-        ]
-        opt = pareto_rank(pop)
-        ref = _reference_pareto_rank(pop)
-        assert opt == ref
-
-    def test_all_equal(self) -> None:
-        pop = [_make_fitness(1.0, 0.1, 1.5)] * 4
-        opt = pareto_rank(pop)
-        ref = _reference_pareto_rank(pop)
-        assert opt == ref
-
-    def test_empty(self) -> None:
-        assert pareto_rank([]) == _reference_pareto_rank([])
-
-    def test_stress(self) -> None:
-        """50-element population (typical GA size)."""
-        import random as rng
-
-        rng.seed(123)
-        pop = [
-            _make_fitness(rng.uniform(-1, 4), rng.uniform(0, 0.5), rng.uniform(0, 5))
-            for _ in range(50)
-        ]
-        opt = pareto_rank(pop)
-        ref = _reference_pareto_rank(pop)
-        assert opt == ref
 
 
 # ============================================================================
@@ -631,7 +476,6 @@ class TestPurgedKFoldVariancePrecision:
             assert result.std_oos_sharpe == pytest.approx(0.0, abs=1e-12)
 
     def test_single_fold(self) -> None:
-        """Single fold should have std=0."""
         fold_results = [
             FoldResult(
                 fold_index=0,
@@ -676,7 +520,7 @@ def _make_wfa_window(
     )
 
 
-def _reference_aggregate_wfa(windows: list[WFAWindow], config: WFAConfig) -> dict[str, float]:
+def _reference_aggregate_wfa(windows: list[WFAWindow]) -> dict[str, float]:
     """Reference multi-pass aggregation."""
     n = len(windows)
     oos_sharpes = [w.oos_sharpe for w in windows]
@@ -724,7 +568,7 @@ class TestWFAAggregationPrecision:
         config = WFAConfig.default()
         wfa = WalkForwardAnalysis(config=config)
         result = wfa._aggregate_results(windows)
-        ref = _reference_aggregate_wfa(windows, config)
+        ref = _reference_aggregate_wfa(windows)
 
         assert result.aggregated_oos_sharpe == pytest.approx(ref["oos_sharpe"], rel=1e-12)
         assert result.aggregated_oos_return == pytest.approx(ref["oos_return"], rel=1e-12)
@@ -737,7 +581,7 @@ class TestWFAAggregationPrecision:
         config = WFAConfig.default()
         wfa = WalkForwardAnalysis(config=config)
         result = wfa._aggregate_results(windows)
-        ref = _reference_aggregate_wfa(windows, config)
+        ref = _reference_aggregate_wfa(windows)
 
         assert result.consistency_ratio == pytest.approx(0.0)
         assert result.aggregated_oos_sharpe == pytest.approx(ref["oos_sharpe"], rel=1e-12)
@@ -766,23 +610,6 @@ class TestSlippageFormulaPrecision:
     @pytest.fixture(autouse=True)
     def _skip_without_nautilus(self) -> None:
         pytest.importorskip("nautilus_trader")
-
-    def test_spec_formula(self) -> None:
-        """slippage = spread/2 + k * volatility * sqrt(order_size / avg_volume)"""
-        from vibe_quant.validation.fill_model import SlippageEstimator
-
-        estimator = SlippageEstimator(impact_coefficient=0.1)
-
-        k = 0.1
-        vol = 0.02
-        spread = 0.001
-        order_size = 10.0
-        avg_vol = 1000.0
-
-        expected = spread / 2.0 + k * vol * math.sqrt(order_size / avg_vol)
-        actual = estimator.calculate(order_size, avg_vol, vol, spread)
-
-        assert actual == pytest.approx(expected, rel=1e-14)
 
     def test_zero_volatility_gives_half_spread(self) -> None:
         from vibe_quant.validation.fill_model import SlippageEstimator

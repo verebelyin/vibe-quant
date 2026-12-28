@@ -5,6 +5,7 @@ SQUEEZE length, ...) used to be dropped, so the backtest ran spec defaults inste
 edited strategy. Params nobody knows must fail loudly instead.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import json
@@ -12,23 +13,21 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.data.catalog import CatalogManager
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.api.test_results_cost_edge import api  # noqa: F401  # fixture
 from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 from vibe_quant.dsl.parser import DSLValidationError, validate_strategy_dict
 from vibe_quant.dsl.plugins.example_adaptive_rsi import compute_adaptive_rsi
 from vibe_quant.dsl.schema import check_strategy_indicator_params
 from vibe_quant.dsl.translator import translate_dsl_config
-from vibe_quant.jobs.manager import BacktestJobManager
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
-    from pathlib import Path
+    from collections.abc import Iterator
+
+    from httpx import AsyncClient
+
+    from vibe_quant.db.state_manager import StateManager
 
 
 def _cfg(
@@ -504,27 +503,6 @@ def _arsi_canonical(alpha: object) -> dict[str, Any]:
 
 _NON_FINITE = [float("nan"), float("inf"), float("-inf"), _HUGE]
 _NON_FINITE_IDS = ["nan", "inf", "-inf", "10**400"]
-
-
-@pytest.fixture()
-async def api(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, StateManager]]:
-    """App on a temp DB (lifespan deps wired by hand, as the api tests do)."""
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = state_mgr.conn  # force schema init
-    job_mgr = BacktestJobManager(tmp_path / "test.db")  # never the real default DB
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.catalog_manager = CatalogManager()
-    app.state.ws_manager = ws_mgr
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client, state_mgr
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 def _json_body(payload: dict[str, Any]) -> dict[str, Any]:

@@ -31,6 +31,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.discovery_harness import (
+    champion_chromosome,
+    champion_fitness,
+    champion_holdout,
+)
 from vibe_quant.discovery import fitness as fitness_mod
 from vibe_quant.discovery.backtest_fn import NTBacktestFn, full_range_headline
 from vibe_quant.discovery.fitness import FitnessResult, evaluate_population
@@ -56,31 +61,11 @@ def _integrity() -> LiquidationIntegrityError:
 
 
 def _chrom() -> StrategyChromosome:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    return StrategyChromosome(
-        entry_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0)],
-        exit_genes=[StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.SHORT,
-    )
+    return champion_chromosome()
 
 
 def _fit(**over: Any) -> FitnessResult:
-    base: dict[str, Any] = {
-        "sharpe_ratio": 1.5, "max_drawdown": 0.05, "profit_factor": 1.8,
-        "total_trades": 100, "total_return": 0.10, "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0, "sl_tp_penalty": 0.0, "raw_score": 1.0,
-        "adjusted_score": 1.0, "passed_filters": True, "filter_results": {},
-    }  # fmt: skip
-    base.update(over)
-    return FitnessResult(**base)
+    return champion_fitness(**over)
 
 
 def _result(
@@ -158,6 +143,27 @@ def _run_cli(
     return rc, run, notes
 
 
+def _holdout() -> HoldoutResult:
+    return HoldoutResult(
+        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2,
+        total_trades=30, total_return=0.02,
+    )  # fmt: skip
+
+
+def _drives_every_runner(chrom: Any, fit: Any) -> Any:
+    def run_fn(self: Any) -> DiscoveryResult:
+        assert self._backtest_fn_factory is not None
+        self._backtest_fn_factory("2024-02-01", "2024-03-01")
+        return _result(
+            top=[(chrom, fit)],
+            holdout_results=[_holdout()],
+            train_dates=("2024-01-01", "2024-11-01"),
+            holdout_dates=("2024-11-01", "2025-01-01"),
+        )
+
+    return run_fn
+
+
 # ---------------------------------------------------------------------------
 # E9 -- CLI flags
 # ---------------------------------------------------------------------------
@@ -229,20 +235,7 @@ def test_settings_reach_every_built_fn(tmp_path: Path, monkeypatch: pytest.Monke
     run_id = _create_run(db, start_date="2024-01-01", end_date="2025-01-01")
     chrom = _chrom()
     fit = _fit()
-    holdout = HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2,
-        total_trades=30, total_return=0.02,
-    )  # fmt: skip
-
-    def run_fn(self: Any) -> DiscoveryResult:
-        assert self._backtest_fn_factory is not None
-        self._backtest_fn_factory("2024-02-01", "2024-03-01")
-        return _result(
-            top=[(chrom, fit)],
-            holdout_results=[holdout],
-            train_dates=("2024-01-01", "2024-11-01"),
-            holdout_dates=("2024-11-01", "2025-01-01"),
-        )
+    run_fn = _drives_every_runner(chrom, fit)
 
     built: list[NTBacktestFn] = []
     rc, _, notes = _run_cli(
@@ -330,10 +323,7 @@ def test_mode_off_keeps_rows_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     chrom = _chrom()
     fit = _fit()  # liquidation_count / liquidation_forfeited stay None
     assert fit.liquidation_count is None and fit.liquidation_forfeited is None
-    holdout = HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2,
-        total_trades=30, total_return=0.02,
-    )  # fmt: skip
+    holdout = champion_holdout()
 
     def run_fn(self: Any) -> DiscoveryResult:
         rejection = rejection_record(
@@ -531,6 +521,19 @@ def test_holdout_integrity_error_fails_run(tmp_path: Path, monkeypatch: pytest.M
     _assert_failed_run(run)
 
 
+def _integrity_chain(self: Any) -> GateChain:
+    def factory(s: str, e: str) -> Callable[..., dict[str, float | int]]:
+        def boom(chrom: Any) -> dict[str, float | int]:
+            raise _integrity()
+
+        return boom
+
+    return GateChain(
+        self.config,
+        GateEvidence(self._backtest_fn, self._dsr_requires_returns, backtest_fn_factory=factory),
+    )
+
+
 def test_cross_window_integrity_error_fails_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -538,19 +541,7 @@ def test_cross_window_integrity_error_fails_run(
     run_id = _create_run(db)
 
     def run_fn(self: Any) -> DiscoveryResult:
-        def factory(s: str, e: str) -> Callable[..., dict[str, float | int]]:
-            def boom(chrom: Any) -> dict[str, float | int]:
-                raise _integrity()
-
-            return boom
-
-        chain = GateChain(
-            self.config,
-            GateEvidence(
-                self._backtest_fn, self._dsr_requires_returns, backtest_fn_factory=factory
-            ),
-        )
-        chain.evaluate_cross_windows([(_chrom(), _fit())])
+        _integrity_chain(self).evaluate_cross_windows([(_chrom(), _fit())])
         raise AssertionError("evaluate_cross_windows must re-raise")
 
     rc, run, _ = _run_cli(
@@ -568,19 +559,7 @@ def test_wfa_integrity_error_fails_run(tmp_path: Path, monkeypatch: pytest.Monke
     run_id = _create_run(db)
 
     def run_fn(self: Any) -> DiscoveryResult:
-        def factory(s: str, e: str) -> Callable[..., dict[str, float | int]]:
-            def boom(chrom: Any) -> dict[str, float | int]:
-                raise _integrity()
-
-            return boom
-
-        chain = GateChain(
-            self.config,
-            GateEvidence(
-                self._backtest_fn, self._dsr_requires_returns, backtest_fn_factory=factory
-            ),
-        )
-        chain.evaluate_wfa_rolling(
+        _integrity_chain(self).evaluate_wfa_rolling(
             [(_chrom(), _fit())], self.config.start_date, self.config.end_date
         )
         raise AssertionError("evaluate_wfa_rolling must re-raise")
@@ -624,10 +603,7 @@ def test_train_metrics_integrity_error_fails_run(
     db = tmp_path / "train.db"
     run_id = _create_run(db)
     chrom, fit = _chrom(), _fit()
-    holdout = HoldoutResult(
-        sharpe_ratio=0.8, max_drawdown=0.03, profit_factor=1.2,
-        total_trades=30, total_return=0.02,
-    )  # fmt: skip
+    holdout = champion_holdout()
 
     def run_fn(self: Any) -> DiscoveryResult:
         return _result(

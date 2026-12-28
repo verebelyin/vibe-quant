@@ -45,13 +45,8 @@ _BEAR_BASE = {
 }
 
 
-def _window(
-    sharpe: object = 0.5,
-    return_pct: object = 0.1,
-    start: str = "2024-02-01",
-    end: str = "2025-02-01",
-) -> dict[str, object]:
-    return {"sharpe": sharpe, "return_pct": return_pct, "dates": [start, end]}
+def _window(sharpe: object = 0.5, return_pct: object = 0.1) -> dict[str, object]:
+    return {"sharpe": sharpe, "return_pct": return_pct, "dates": ["2024-02-01", "2025-02-01"]}
 
 
 def _short(*windows: dict[str, object], direction: str = "short") -> dict[str, object]:
@@ -124,7 +119,6 @@ def _gate(
     start_date: str = "2024-01-01",
     end_date: str = "2025-01-01",
     signs: dict[tuple[str, str], int] | None = None,
-    default_sign: int = 0,
     real_regime: bool = False,
 ) -> _GateOut:
     forbidden = payload.error if isinstance(payload, _Raises) else None
@@ -145,7 +139,7 @@ def _gate(
 
         def fake_sign(symbol: str, start: str, end: str) -> int:
             regime_calls.append((symbol, start, end))
-            return (signs or {}).get((start, end), default_sign)
+            return (signs or {}).get((start, end), 0)
 
         monkeypatch.setattr(gate_chain, "window_regime_sign", fake_sign)
 
@@ -160,10 +154,6 @@ def _gate(
     except HTTPException as exc:
         return _GateOut("409", str(exc.detail), int(counted.touched), regime_calls)
     return _GateOut("pass", None, int(counted.touched), regime_calls)
-
-
-def _trades_short(entry: dict[str, object]) -> bool:
-    return gate_chain.entry_trades_short(entry)
 
 
 #: Daily MTM Sharpe whose deflated statistic is 1.0 at N=88, T=875 (probe:
@@ -202,7 +192,6 @@ def _recheck(
     dsr_trials: dict[str, Any] | None = None,
     symbols: list[str] | None = None,
     symbol_agg: str = "portfolio",
-    evaluated: int = 88,
     norm_sf: float | None = None,
 ) -> _RecheckOut:
     if record is _MISSING:
@@ -219,7 +208,7 @@ def _recheck(
         champion["dsr"] = record
     notes: dict[str, Any] = {
         "type": "discovery",
-        "evaluated": evaluated,
+        "evaluated": 88,
         "symbols": syms,
         "symbol_agg": symbol_agg,
         "train_dates": ["2022-01-01", "2026-03-17"],
@@ -247,7 +236,9 @@ def _recheck(
 
     pipeline = OverfittingPipeline(db)
     try:
-        result = pipeline.run(run_id=run_id, config=FilterConfig.dsr_only())
+        result = pipeline.run(
+            run_id=run_id, config=FilterConfig(enable_wfa=False, enable_purged_kfold=False)
+        )
     finally:
         pipeline.close()
     candidate = result.candidates[0]
@@ -423,7 +414,7 @@ def test_symbol_shapes(monkeypatch: pytest.MonkeyPatch, symbols: object, expecte
 )
 def test_trades_short_table(entry: dict[str, object], expected: bool) -> None:
     """The legacy same-bar tie resolves long; an unreadable both fails closed."""
-    assert _trades_short(entry) is expected
+    assert gate_chain.entry_trades_short(entry) is expected
 
 
 # ---------------------------------------------------------------------------

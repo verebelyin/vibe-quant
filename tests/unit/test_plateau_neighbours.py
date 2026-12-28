@@ -18,6 +18,7 @@ import pytest
 from vibe_quant.discovery.exit_genes import ExitRules, rules_from_legacy
 from vibe_quant.discovery.genome import chromosome_to_dsl
 from vibe_quant.discovery.operators import (
+    SL_RANGE,
     ConditionType,
     Direction,
     PriceVsMAConditionGene,
@@ -77,7 +78,7 @@ def _coords(
 
 def test_candidate_order_is_exact() -> None:
     """R17: 12 candidates in coordinate order, +-1 step of 5% of each range."""
-    cands = _plateau_candidates(_planted(), _key)
+    cands = _plateau_candidates(_planted(), _key, sl_range=SL_RANGE)
 
     assert _coords(cands) == [
         (12.0, 30.0, 14.0, 60.0, 4.0, 8.0),  # entry period -2
@@ -159,7 +160,7 @@ def test_step_out_of_range_is_skipped_never_clamped() -> None:
         direction=Direction.LONG,
     )
 
-    cands = _plateau_candidates(chrom, _key)
+    cands = _plateau_candidates(chrom, _key, sl_range=SL_RANGE)
 
     assert [c.entry_genes[0].parameters["period"] for c in cands].count(47.0) == 1
     assert all(c.entry_genes[0].parameters["period"] != 51.0 for c in cands)
@@ -183,7 +184,7 @@ def test_macd_fast_step_across_slow_is_skipped() -> None:
         direction=Direction.LONG,
     )
 
-    cands = _plateau_candidates(chrom, _key)
+    cands = _plateau_candidates(chrom, _key, sl_range=SL_RANGE)
 
     assert all(
         c.entry_genes[0].parameters["fast_period"] < c.entry_genes[0].parameters["slow_period"]
@@ -207,7 +208,7 @@ def test_ma_cross_step_reordered_is_skipped() -> None:
         ],
     )
 
-    cands = _plateau_candidates(chrom, _key)
+    cands = _plateau_candidates(chrom, _key, sl_range=SL_RANGE)
 
     for cand in cands:
         gene = cand.ma_entry_genes[0]
@@ -235,8 +236,8 @@ def test_dead_param_step_dropped_as_own_dsl() -> None:
             direction=Direction.LONG,
         )
 
-    dead = _plateau_candidates(stoch(None), _key)
-    live = _plateau_candidates(stoch("d"), _key)
+    dead = _plateau_candidates(stoch(None), _key, sl_range=SL_RANGE)
+    live = _plateau_candidates(stoch("d"), _key, sl_range=SL_RANGE)
 
     assert all(_key(c) != _key(stoch(None)) for c in dead)
     assert all(c.entry_genes[0].parameters["period_d"] == 3.0 for c in dead)

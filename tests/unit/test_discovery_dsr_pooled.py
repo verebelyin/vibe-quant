@@ -34,7 +34,7 @@ from vibe_quant.discovery.guardrails import (
 from vibe_quant.metrics import (
     DailyReturns,
     concat_daily_returns,
-    dense_daily_returns,
+    mark_to_market_daily_returns,
     pool_daily_returns,
 )
 from vibe_quant.overfitting.dsr import DeflatedSharpeRatio, daily_sharpe_inputs
@@ -320,6 +320,15 @@ def _ns(date: str) -> int:
     return ns
 
 
+def _flat_book_returns(events: list[tuple[int, float]], ws: str, we: str) -> DailyReturns | None:
+    """The run's daily series for a book whose only PnL is ``events`` inside the window."""
+    start, end = _ns(ws), _ns(we)
+    inside = sorted(e for e in events if start <= e[0] < end)
+    ts = np.array([t for t, _ in inside], dtype=np.int64)
+    pnl = np.cumsum([d for _, d in inside])
+    return mark_to_market_daily_returns(1000.0, [(ts, pnl, pnl)], start, end)
+
+
 def test_three_window_chain_matches_continuous_days() -> None:
     start, end = "2022-06-01", "2025-11-17"
     rng = np.random.default_rng(5)
@@ -327,21 +336,19 @@ def test_three_window_chain_matches_continuous_days() -> None:
     events = [(int(rng.integers(s_ns, e_ns)), float(rng.normal(1.0, 20.0))) for _ in range(300)]
     windows = split_into_windows(start, end, 3)
     parts: list[dict[str, Any]] = [
-        {"mtm_daily_returns": dense_daily_returns(1000.0, events, _ns(ws), _ns(we))}
-        for ws, we in windows
+        {"mtm_daily_returns": _flat_book_returns(events, ws, we)} for ws, we in windows
     ]
     chain = NTBacktestFn._chain_window_series(parts)
-    cont = dense_daily_returns(1000.0, events, s_ns, e_ns)
+    cont = _flat_book_returns(events, start, end)
     assert chain is not None and cont is not None
     cont = cont.without_first_day()
     day_count = compute_day_count(start, end)
     assert day_count == 1265
     assert len(chain) == len(cont) == day_count - 1  # no boundary day lost or duplicated
     assert (chain.first_day, chain.end_day) == (cont.first_day, cont.end_day)
-    # First window: same values as the continuous run (same starting balance),
-    # except its last day, where later events are clamped in the window run
+    # First window: same values as the continuous run (same starting balance).
     w1 = len(parts[0]["mtm_daily_returns"]) - 1  # type: ignore[arg-type]
-    assert list(chain.values[: w1 - 1]) == list(cont.values[: w1 - 1])
+    assert list(chain.values[:w1]) == list(cont.values[:w1])
 
 
 def test_eval_symbols_chains_windows_and_trims_day0(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,14 +400,6 @@ def test_pool_aligns_by_date_key_and_fails_closed() -> None:
     assert pool_daily_returns([a, DailyReturns(100, array("d", [0.0, math.nan, 0.0]))]) is None
     assert pool_daily_returns([a, DailyReturns(100, array("d"))]) is None  # empty
     assert pool_daily_returns([a, None]) is None
-
-
-def test_dense_series_fails_closed_on_non_positive_balance() -> None:
-    s, e = 19_000 * DAY_NS, 19_010 * DAY_NS
-    assert dense_daily_returns(1000.0, [(s + 3 * DAY_NS, -1000.0)], s, e) is None
-    assert dense_daily_returns(0.0, [], s, e) is None
-    ok = dense_daily_returns(1000.0, [(s + 3 * DAY_NS, 100.0)], s, e)
-    assert ok is not None and len(ok) == 10 and ok.values[3] == pytest.approx(0.1)
 
 
 def _sym_result(daily: DailyReturns | None, ret: float = 0.2) -> dict[str, Any]:

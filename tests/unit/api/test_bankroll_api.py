@@ -163,8 +163,6 @@ async def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path) ->
             sm.close()
 
 
-# --- C28: strict request domain ------------------------------------------------------
-
 REJECTED: list[tuple[str, object]] = [
     ("user_cap bool", {"user_cap": True}),
     ("user_cap numeric string", {"user_cap": "0.5"}),
@@ -295,9 +293,6 @@ async def test_request_domain_edges_accepted(
     assert json.loads(row["request"]) == stored
 
 
-# --- C27: launch errors --------------------------------------------------------------
-
-
 async def test_launch_errors(api: Api) -> None:
     missing = await api.post(999_999)
     assert missing.status_code == 404, missing.text
@@ -341,9 +336,6 @@ async def test_launch_errors(api: Api) -> None:
     assert running.status_code == 409
     assert running.json()["detail"].startswith("report_running:")
     assert len(api.reports()) == 1 and len(api.commands) == 1
-
-
-# --- C26: lifecycle through the API --------------------------------------------------
 
 
 async def test_lifecycle_api(api: Api, scratch: Path) -> None:
@@ -479,9 +471,6 @@ async def test_lifecycle_api_open_job_holds_slot(api: Api) -> None:
     other = await api.post(api.parent(name="other_rsi"))
     assert other.status_code == 409
     assert other.json()["detail"].startswith("job_open:")
-
-
-# --- GET: freshness with the strategy's own DSL hasher ---------------------------------
 
 
 def _complete(sm: StateManager, report_id: int, recommendation: dict[str, object]) -> None:

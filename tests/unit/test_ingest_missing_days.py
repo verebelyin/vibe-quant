@@ -19,15 +19,22 @@ regression: vibe-quant-cekup
 from __future__ import annotations
 
 import calendar
-import io
 import json
-import zipfile
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 
+from tests.unit.ingest_harness import (
+    FakeCatalog,
+    daily_urls,
+    day_start_ms,
+    mark_row,
+    patch_http,
+    stub_catalog_ingest,
+    zip_bytes,
+)
 from vibe_quant.data import ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import CatalogManager
@@ -40,15 +47,6 @@ DAY_MS = 86_400_000
 JAN_HOLE = date(2024, 1, 4)
 JAN_FIRST = datetime(2024, 1, 1, tzinfo=UTC)
 FEB_FIRST = datetime(2024, 2, 1, tzinfo=UTC)
-
-HEADER = (
-    "open_time,open,high,low,close,volume,close_time,quote_volume,count,"
-    "taker_buy_volume,taker_buy_quote_volume,ignore"
-)
-
-
-def _day_start_ms(day: date) -> int:
-    return int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp() * 1000)
 
 
 def _days(start: date, end: date) -> list[date]:
@@ -76,10 +74,6 @@ def _kline(open_ms: int, price: float = 100.0) -> tuple[Any, ...]:
     )
 
 
-def _mark(open_ms: int) -> tuple[Any, ...]:
-    return (open_ms, 1.0, 2.0, 0.5, 1.5, 0.0, open_ms + 59_999, 0.0, 60, 0.0, 0.0)
-
-
 def _month_day_rows(
     year: int, month: int, *, skip: set[date] | None = None, mark: bool = False
 ) -> list[tuple[Any, ...]]:
@@ -94,63 +88,26 @@ def _month_day_rows(
         day = date(year, month, day_num)
         if skip and day in skip:
             continue
-        open_ms = _day_start_ms(day)
-        rows.append(_mark(open_ms) if mark else _kline(open_ms))
+        open_ms = day_start_ms(day)
+        rows.append(mark_row(open_ms) if mark else _kline(open_ms))
     return rows
 
 
 def _full_day_rows(day: date, *, mark: bool = False, n: int = 1440) -> list[tuple[Any, ...]]:
-    base = _day_start_ms(day)
+    base = day_start_ms(day)
     if mark:
-        return [_mark(base + i * 60_000) for i in range(n)]
+        return [mark_row(base + i * 60_000) for i in range(n)]
     return [_kline(base + i * 60_000, 100.0 + i * 0.01) for i in range(n)]
 
 
-def _zip_bytes(filename: str, rows: list[tuple[Any, ...]], *, header: bool = False) -> bytes:
-    body = (f"{HEADER}\n" if header else "") + "".join(
-        ",".join(str(v) for v in row) + "\n" for row in rows
-    )
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(filename, body)
-    return buf.getvalue()
-
-
 def _monthly_zip(symbol: str, year: int, month: int, rows: list[tuple[Any, ...]]) -> bytes:
-    return _zip_bytes(f"{symbol}-1m-{year}-{month:02d}.csv", rows, header=True)
+    return zip_bytes(f"{symbol}-1m-{year}-{month:02d}.csv", rows, header=True)
 
 
 def _daily_zip(symbol: str, day: date, rows: list[tuple[Any, ...]]) -> bytes:
     # 2020 Vision files have no header, 2023+ daily mark files do; the parser
     # must accept either through the same reader.
-    return _zip_bytes(f"{symbol}-1m-{day.isoformat()}.csv", rows, header=False)
-
-
-def _patch_http(monkeypatch: pytest.MonkeyPatch, served: dict[str, bytes | Exception]) -> list[str]:
-    """Serve Vision zips by filename; any other URL is a 404.
-
-    Returns the requested URL paths so a test can assert which zips were hit.
-    """
-    seen: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request.url.path)
-        item = served.get(request.url.path.rsplit("/", 1)[-1])
-        if item is None:
-            return httpx.Response(404)
-        if isinstance(item, Exception):
-            raise item
-        return httpx.Response(200, content=item)
-
-    real_client = httpx.Client
-    monkeypatch.setattr(
-        httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler))
-    )
-    return seen
-
-
-def _daily(seen: list[str]) -> list[str]:
-    return [p.rsplit("/", 1)[-1] for p in seen if "/daily/" in p]
+    return zip_bytes(f"{symbol}-1m-{day.isoformat()}.csv", rows, header=False)
 
 
 def _daily_paths(seen: list[str]) -> list[str]:
@@ -162,26 +119,10 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("time.sleep", lambda *_: None)
 
 
-class _FakeInstrument:
-    id = "BTCUSDT-PERP.BINANCE"
-    size_precision = 8
-    price_precision = 2
-
-
-class _FakeCatalog:
-    """No-op catalog: keeps the D1-D6 ingest tests off the parquet path."""
-
-    _catalog_path: Path  # set per test by private_catalog_lock
-
-    def write_instrument(self, *a: object, **k: object) -> None: ...
-    def clear_bar_data(self, *a: object, **k: object) -> None: ...
-    def write_bars(self, *a: object, **k: object) -> None: ...
-
-
 @pytest.fixture(autouse=True)
 def private_catalog_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Writers lock <catalog>/.write.lock: a per-test dir, never the real data/catalog."""
-    monkeypatch.setattr(_FakeCatalog, "_catalog_path", tmp_path / "catalog", raising=False)
+    monkeypatch.setattr(FakeCatalog, "_catalog_path", tmp_path / "catalog", raising=False)
 
 
 @pytest.fixture
@@ -194,10 +135,7 @@ def archive(tmp_path: Path) -> RawDataArchive:
 @pytest.fixture
 def fast(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the bar/REST machinery so ingest_symbol runs without a real catalog."""
-    monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-    monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+    stub_catalog_ingest(monkeypatch)
     monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: [])
 
 
@@ -205,7 +143,7 @@ def _run_symbol(archive: RawDataArchive, **kw: Any) -> dict[str, Any]:
     return ingest.ingest_symbol(
         "BTCUSDT",
         archive=archive,
-        catalog=_FakeCatalog(),  # type: ignore[arg-type]
+        catalog=FakeCatalog(),  # type: ignore[arg-type]
         verbose=False,
         start_date=kw.pop("start_date", JAN_FIRST),
         end_date=kw.pop("end_date", FEB_FIRST),
@@ -229,21 +167,21 @@ class TestD1CompleteMonthlyMonth:
         self, archive: RawDataArchive, fast: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1)
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)}
         )
 
         first = _run_symbol(archive)
         assert first["klines_inserted"] == 31
         assert first["missing_days"] == []
-        assert _daily(seen) == []
+        assert daily_urls(seen) == []
         assert archive.get_kline_count("BTCUSDT", "1m") == 31
 
         seen.clear()
         second = _run_symbol(archive)
         assert second["klines_inserted"] == 0
         assert second["missing_days"] == []
-        assert _daily(seen) == []
+        assert daily_urls(seen) == []
         assert archive.get_kline_count("BTCUSDT", "1m") == 31
 
 
@@ -252,7 +190,7 @@ class TestD2InteriorHoleFilledFromDaily:
         self, archive: RawDataArchive, fast: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE})
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch,
             {
                 "BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows),
@@ -266,11 +204,11 @@ class TestD2InteriorHoleFilledFromDaily:
 
         assert counts["missing_days"] == []
         assert counts["klines_inserted"] == 30 + 1440
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-04.zip"]
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-04.zip"]
         assert _daily_paths(seen)[0].startswith("/data/futures/um/daily/klines/BTCUSDT/1m/")
         assert archive.get_month_kline_count("BTCUSDT", "1m", 2024, 1) == 1470
 
-        lo = _day_start_ms(JAN_HOLE)
+        lo = day_start_ms(JAN_HOLE)
         sources = {
             row[0]
             for row in archive.conn.execute(
@@ -284,7 +222,7 @@ class TestD2InteriorHoleFilledFromDaily:
         self, archive: RawDataArchive, fast: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE})
-        _patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
+        patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
 
         counts = _run_symbol(archive)
         assert counts["missing_days"] == ["2024-01-04"]
@@ -294,7 +232,7 @@ class TestD2InteriorHoleFilledFromDaily:
         self, archive: RawDataArchive, fast: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE})
-        _patch_http(
+        patch_http(
             monkeypatch,
             {
                 "BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows),
@@ -315,7 +253,7 @@ class TestD3CoveredMonthStillFillsHole:
             "BTCUSDT",
             "1m",
             [
-                _kline(_day_start_ms(day) + minute * 60_000)
+                _kline(day_start_ms(day) + minute * 60_000)
                 for day in _days(date(2024, 1, 1), date(2024, 1, 31))
                 if day != hole
                 for minute in range(1440)
@@ -324,7 +262,7 @@ class TestD3CoveredMonthStillFillsHole:
         )
         assert archive.has_month_coverage("BTCUSDT", "1m", 2024, 1) is True
 
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch,
             {"BTCUSDT-1m-2024-01-15.zip": _daily_zip("BTCUSDT", hole, _full_day_rows(hole))},
         )
@@ -333,7 +271,7 @@ class TestD3CoveredMonthStillFillsHole:
 
         assert counts["months_skipped"] == 1
         assert counts["months_downloaded"] == 0
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-15.zip"]  # no monthly zip at all
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-15.zip"]  # no monthly zip at all
         assert "BTCUSDT-1m-2024-01.zip" not in seen
         assert counts["missing_days"] == []
         assert counts["klines_inserted"] == 1440
@@ -346,17 +284,10 @@ class TestD4SessionStatus:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         db = tmp_path / "raw.db"
-        monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: RawDataArchive(db))
-        monkeypatch.setattr(ingest, "CatalogManager", lambda *a, **k: _FakeCatalog())
-        monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-        monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
-        monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "ingest_funding_rates", lambda *a, **k: 0)
+        _patch_ingest_all(monkeypatch, db, [])
 
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE})
-        _patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
+        patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
 
         results = ingest.ingest_all(
             symbols=["BTCUSDT"], start_date=JAN_FIRST, end_date=FEB_FIRST, verbose=False
@@ -365,7 +296,9 @@ class TestD4SessionStatus:
 
         session = RawDataArchive(db)
         try:
-            row = session.get_download_sessions(1)[0]
+            row = session.conn.execute(
+                "SELECT * FROM download_sessions ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
         finally:
             session.close()
         assert row["status"] == "partial"
@@ -393,9 +326,9 @@ class TestD5InteriorBoundaries:
         self, archive: RawDataArchive, fast: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         present = [day for day in _days(date(2024, 1, 10), date(2024, 1, 20)) if day.day != 15]
-        archive.insert_klines("BTCUSDT", "1m", [_kline(_day_start_ms(d)) for d in present], "test")
+        archive.insert_klines("BTCUSDT", "1m", [_kline(day_start_ms(d)) for d in present], "test")
         hole = date(2024, 1, 15)
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch,
             {"BTCUSDT-1m-2024-01-15.zip": _daily_zip("BTCUSDT", hole, _full_day_rows(hole))},
         )
@@ -406,7 +339,7 @@ class TestD5InteriorBoundaries:
             end_date=datetime(2024, 1, 31, tzinfo=UTC),
         )
 
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-15.zip"]
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-15.zip"]
         assert counts["missing_days"] == []
 
     def test_range_beyond_last_archived_day_requests_nothing(
@@ -415,10 +348,10 @@ class TestD5InteriorBoundaries:
         archive.insert_klines(
             "BTCUSDT",
             "1m",
-            [_kline(_day_start_ms(date(2024, 1, d))) for d in range(1, 6)],
+            [_kline(day_start_ms(date(2024, 1, d))) for d in range(1, 6)],
             "test",
         )
-        seen = _patch_http(monkeypatch, {})
+        seen = patch_http(monkeypatch, {})
 
         counts = _run_symbol(
             archive,
@@ -426,7 +359,7 @@ class TestD5InteriorBoundaries:
             end_date=datetime(2024, 1, 20, tzinfo=UTC),
         )
 
-        assert _daily(seen) == []
+        assert daily_urls(seen) == []
         assert counts["missing_days"] == []
 
 
@@ -435,19 +368,19 @@ class TestD6MarkKlines:
         self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, mark=True)
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)}
         )
         counts = _run_mark(archive)
         assert counts["mark_klines_inserted"] == 31
         assert counts["missing_days"] == []
-        assert _daily(seen) == []
+        assert daily_urls(seen) == []
 
     def test_interior_mark_hole_filled_from_daily(
         self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE}, mark=True)
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch,
             {
                 "BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows),
@@ -461,12 +394,12 @@ class TestD6MarkKlines:
 
         assert counts["missing_days"] == []
         assert counts["mark_klines_inserted"] == 30 + 1440
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-04.zip"]
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-04.zip"]
         assert _daily_paths(seen)[0].startswith(
             "/data/futures/um/daily/markPriceKlines/BTCUSDT/1m/"
         )
 
-        lo = _day_start_ms(JAN_HOLE)
+        lo = day_start_ms(JAN_HOLE)
         sources = {
             row[0]
             for row in archive.conn.execute(
@@ -482,7 +415,7 @@ class TestD6MarkKlines:
         self, archive: RawDataArchive, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE}, mark=True)
-        _patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
+        patch_http(monkeypatch, {"BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows)})
         counts = _run_mark(archive)
         assert counts["missing_days"] == ["2024-01-04"]
         assert counts["failed_months"] == []
@@ -494,7 +427,7 @@ class TestD7VerifyReportsMissingDays:
             "BTCUSDT",
             "1m",
             [
-                _kline(_day_start_ms(d))
+                _kline(day_start_ms(d))
                 for d in (date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 4))
             ],
             "test",
@@ -502,7 +435,7 @@ class TestD7VerifyReportsMissingDays:
         archive.insert_mark_klines(
             "BTCUSDT",
             "1m",
-            [_mark(_day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 4))],
+            [mark_row(day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 4))],
             "test",
         )
 
@@ -562,7 +495,7 @@ class TestD8CatalogGetsFilledDay:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = _month_day_rows(2024, 1, skip={JAN_HOLE})
-        _patch_http(
+        patch_http(
             monkeypatch,
             {
                 "BTCUSDT-1m-2024-01.zip": _monthly_zip("BTCUSDT", 2024, 1, rows),
@@ -602,11 +535,8 @@ def _patch_ingest_all(
 ) -> None:
     """Run the real ingest_all/session persistence on a tmp db; REST serves *rest_rows*."""
     monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: RawDataArchive(db))
-    monkeypatch.setattr(ingest, "CatalogManager", lambda *a, **k: _FakeCatalog())
-    monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-    monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+    monkeypatch.setattr(ingest, "CatalogManager", lambda *a, **k: FakeCatalog())
+    stub_catalog_ingest(monkeypatch)
     monkeypatch.setattr(ingest, "download_recent_klines", lambda *a, **k: list(rest_rows))
     monkeypatch.setattr(ingest, "ingest_funding_rates", lambda *a, **k: 0)
 
@@ -614,7 +544,10 @@ def _patch_ingest_all(
 def _last_session(db: Path) -> dict[str, Any]:
     session = RawDataArchive(db)
     try:
-        return dict(session.get_download_sessions(1)[0])
+        row = session.conn.execute(
+            "SELECT * FROM download_sessions ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        return dict(row)
     finally:
         session.close()
 
@@ -628,12 +561,12 @@ class TestR9FinalMissingDaysAfterAllFillPasses:
         db = tmp_path / "raw.db"
         seed = RawDataArchive(db)
         seed.insert_klines(
-            "BTCUSDT", "1m", [_kline(_day_start_ms(date(2024, 1, d))) for d in (1, 3)], "test"
+            "BTCUSDT", "1m", [_kline(day_start_ms(date(2024, 1, d))) for d in (1, 3)], "test"
         )
         seed.close()
         # Daily zip for Jan 2 is a 404; REST then fills the day.
-        _patch_ingest_all(monkeypatch, db, [_kline(_day_start_ms(date(2024, 1, 2)))])
-        seen = _patch_http(monkeypatch, {})
+        _patch_ingest_all(monkeypatch, db, [_kline(day_start_ms(date(2024, 1, 2)))])
+        seen = patch_http(monkeypatch, {})
 
         results = ingest.ingest_all(
             symbols=["BTCUSDT"],
@@ -642,7 +575,7 @@ class TestR9FinalMissingDaysAfterAllFillPasses:
             verbose=False,
         )
 
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-02.zip"]  # daily was tried and 404'd
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-02.zip"]  # daily was tried and 404'd
         check = RawDataArchive(db)
         try:
             assert check.missing_days("BTCUSDT", "1m") == []  # REST really repaired it
@@ -658,12 +591,12 @@ class TestR9FinalMissingDaysAfterAllFillPasses:
     ) -> None:
         db = tmp_path / "raw.db"
         seed = RawDataArchive(db)
-        seed.insert_klines("BTCUSDT", "1m", [_kline(_day_start_ms(date(2024, 1, 1)))], "test")
+        seed.insert_klines("BTCUSDT", "1m", [_kline(day_start_ms(date(2024, 1, 1)))], "test")
         seed.close()
         # One archived day -> no interior hole before REST; REST adds Jan 3 and
         # thereby makes Jan 2 an interior hole nobody has tried to fill.
-        _patch_ingest_all(monkeypatch, db, [_kline(_day_start_ms(date(2024, 1, 3)))])
-        _patch_http(monkeypatch, {})
+        _patch_ingest_all(monkeypatch, db, [_kline(day_start_ms(date(2024, 1, 3)))])
+        patch_http(monkeypatch, {})
 
         results = ingest.ingest_all(
             symbols=["BTCUSDT"],
@@ -688,7 +621,7 @@ class TestRequestedRangeBoundsMissingDays:
         archive.insert_klines(
             "BTCUSDT",
             "1m",
-            [_kline(_day_start_ms(date(2024, 1, d))) for d in present],
+            [_kline(day_start_ms(date(2024, 1, d))) for d in present],
             "test",
         )
         served = {
@@ -697,7 +630,7 @@ class TestRequestedRangeBoundsMissingDays:
             )
             for d in (3, 6, 8, 11)
         }
-        seen = _patch_http(monkeypatch, served)
+        seen = patch_http(monkeypatch, served)
 
         counts = _run_symbol(
             archive,
@@ -705,7 +638,7 @@ class TestRequestedRangeBoundsMissingDays:
             end_date=datetime(2024, 1, 8, tzinfo=UTC),
         )
 
-        assert sorted(_daily(seen)) == [
+        assert sorted(daily_urls(seen)) == [
             "BTCUSDT-1m-2024-01-06.zip",
             "BTCUSDT-1m-2024-01-08.zip",
         ]
@@ -721,7 +654,7 @@ class TestCoveredMarkMonthStillFillsHole:
             "BTCUSDT",
             "1m",
             [
-                _mark(_day_start_ms(day) + minute * 60_000)
+                mark_row(day_start_ms(day) + minute * 60_000)
                 for day in _days(date(2024, 1, 1), date(2024, 1, 31))
                 if day != hole
                 for minute in range(1440)
@@ -729,7 +662,7 @@ class TestCoveredMarkMonthStillFillsHole:
             "test",
         )
         assert archive.has_month_mark_coverage("BTCUSDT", "1m", 2024, 1) is True
-        seen = _patch_http(
+        seen = patch_http(
             monkeypatch,
             {
                 "BTCUSDT-1m-2024-01-15.zip": _daily_zip(
@@ -742,7 +675,7 @@ class TestCoveredMarkMonthStillFillsHole:
 
         assert counts["months_skipped"] == 1
         assert counts["months_downloaded"] == 0
-        assert _daily(seen) == ["BTCUSDT-1m-2024-01-15.zip"]
+        assert daily_urls(seen) == ["BTCUSDT-1m-2024-01-15.zip"]
         assert "BTCUSDT-1m-2024-01.zip" not in seen
         assert counts["missing_days"] == []
         assert counts["mark_klines_inserted"] == 1440
@@ -768,7 +701,7 @@ class TestVerifyMarkOnlyHoles:
         archive.insert_mark_klines(
             "BTCUSDT",
             "1m",
-            [_mark(_day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 3))],
+            [mark_row(day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 3))],
             "test",
         )
         monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: archive)
@@ -802,7 +735,7 @@ class TestVerifyMarkOnlyHoles:
         archive.insert_mark_klines(
             "BTCUSDT",
             "1m",
-            [_mark(_day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 3))],
+            [mark_row(day_start_ms(d)) for d in (date(2024, 1, 1), date(2024, 1, 3))],
             "test",
         )
         monkeypatch.setattr(ingest, "RawDataArchive", lambda *a, **k: archive)

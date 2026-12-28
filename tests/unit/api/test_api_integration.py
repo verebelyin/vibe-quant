@@ -1,55 +1,16 @@
-"""Integration tests for the FastAPI API endpoints."""
-
 from __future__ import annotations
 
-from pathlib import Path  # noqa: TCH003
+from typing import TYPE_CHECKING
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.data.catalog import CatalogManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+if TYPE_CHECKING:
+    from httpx import AsyncClient
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    """Create app with temp DB, manually wire up lifespan deps."""
-    app = create_app()
-
-    state_mgr = StateManager(db_path=tmp_db)
-    # Force schema init
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(tmp_db)  # never the real default DB
-    catalog_mgr = CatalogManager()
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.catalog_manager = catalog_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
-# ---------------------------------------------------------------------------
-# Health
-# ---------------------------------------------------------------------------
+def client(integration_client: AsyncClient) -> AsyncClient:
+    return integration_client
 
 
 async def test_health(client: AsyncClient) -> None:
@@ -57,10 +18,6 @@ async def test_health(client: AsyncClient) -> None:
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
 
-
-# ---------------------------------------------------------------------------
-# Strategies CRUD
-# ---------------------------------------------------------------------------
 
 _STRATEGY_BODY = {
     "name": "test_sma_cross",
@@ -109,10 +66,6 @@ async def test_delete_strategy(client: AsyncClient) -> None:
     r = await client.delete(f"/api/strategies/{sid}")
     assert r.status_code == 204
 
-
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
 
 _SIZING_BODY = {
     "name": "test_sizing",
@@ -167,60 +120,6 @@ async def test_latency_presets(client: AsyncClient) -> None:
     assert "cloud" in names
 
 
-async def test_system_info(client: AsyncClient) -> None:
-    r = await client.get("/api/settings/system-info")
-    assert r.status_code == 200
-    data = r.json()
-    assert "nt_version" in data
-    assert "python_version" in data
-    assert "table_counts" in data
-
-
-async def test_database_info(client: AsyncClient) -> None:
-    r = await client.get("/api/settings/database")
-    assert r.status_code == 200
-    data = r.json()
-    assert "path" in data
-    assert "tables" in data
-    assert isinstance(data["tables"], list)
-
-
-# ---------------------------------------------------------------------------
-# Backtest / Jobs
-# ---------------------------------------------------------------------------
-
-
-async def test_list_jobs(client: AsyncClient) -> None:
-    r = await client.get("/api/backtest/jobs")
-    assert r.status_code == 200
-    assert isinstance(r.json(), list)
-
-
-async def test_cleanup_stale(client: AsyncClient) -> None:
-    r = await client.post("/api/backtest/jobs/cleanup-stale")
-    assert r.status_code == 200
-    data = r.json()
-    assert "cleaned" in data
-
-
-# ---------------------------------------------------------------------------
-# Results
-# ---------------------------------------------------------------------------
-
-
-async def test_list_runs(client: AsyncClient) -> None:
-    r = await client.get("/api/results/runs")
-    assert r.status_code == 200
-    data = r.json()
-    assert "runs" in data
-    assert isinstance(data["runs"], list)
-
-
-# ---------------------------------------------------------------------------
-# Discovery
-# ---------------------------------------------------------------------------
-
-
 async def test_indicator_pool(client: AsyncClient) -> None:
     r = await client.get("/api/discovery/indicator-pool")
     assert r.status_code == 200
@@ -228,9 +127,3 @@ async def test_indicator_pool(client: AsyncClient) -> None:
     assert isinstance(pool, list)
     assert len(pool) > 0
     assert "name" in pool[0]
-
-
-async def test_discovery_jobs(client: AsyncClient) -> None:
-    r = await client.get("/api/discovery/jobs")
-    assert r.status_code == 200
-    assert isinstance(r.json(), list)

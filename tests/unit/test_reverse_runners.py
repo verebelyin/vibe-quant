@@ -337,7 +337,7 @@ def _flat_catalog(root: Path) -> Path:
         for px in [10_480.0 if i >= 90 else 10_100.0]
     ]
     bars_1m = klines_to_bars(
-        klines, inst.id, get_bar_type("BTCUSDT", "1m"), inst.size_precision, inst.price_precision
+        klines, get_bar_type("BTCUSDT", "1m"), inst.size_precision, inst.price_precision
     )
     cm.write_bars(bars_1m)
     for tf, minutes in (("15m", 15), ("1h", 60), ("4h", 240)):

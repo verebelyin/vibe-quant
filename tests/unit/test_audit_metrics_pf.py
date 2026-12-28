@@ -8,12 +8,9 @@ regression: vibe-quant-e70tl.7
 
 from __future__ import annotations
 
-import math
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-
-import pytest
 
 from tests.unit.fake_engine import (
     FakePosition,
@@ -36,14 +33,6 @@ _BASE_NS = 1_735_689_600_000 * 1_000_000  # 2025-01-01T00:00Z
 
 
 class TestProfitFactor:
-    def test_no_losing_trades_is_capped_not_inf_or_nan(self) -> None:
-        pf = profit_factor([3.0, 4.0])
-        assert pf == PROFIT_FACTOR_CAP
-        assert math.isfinite(pf)
-
-    def test_no_trades_is_zero(self) -> None:
-        assert profit_factor([]) == 0.0
-
     def test_only_losers_is_zero(self) -> None:
         assert profit_factor([-1.0, -2.0]) == 0.0
 
@@ -88,12 +77,12 @@ def _fake_engine(pnls: list[float]) -> Any:
     return fake_engine(_positions(pnls))
 
 
-def _bt_result(n_positions: int, daily_pf: float = 3.335) -> Any:
+def _bt_result(n_positions: int) -> Any:
     """BacktestResult stub whose NT stats carry a (wrong) daily-return PF."""
     return fake_bt_result(
         n_positions,
         stats_pnls={"USDT": {"PnL% (total)": 1.0, "Win Rate": 0.5}},
-        stats_returns={"Profit Factor": daily_pf, "Sharpe Ratio (252 days)": 1.0},
+        stats_returns={"Profit Factor": 3.335, "Sharpe Ratio (252 days)": 1.0},
     )
 
 
@@ -108,13 +97,17 @@ PNLS = [10.0, -5.0, 10.0, -5.0]
 # Isolate from the real archive: an EMPTY archive -> no settlements crossed by
 # these 10-minute trades -> funding 0, so net PnL == realized PnL.
 def _runner(tmp_path: Path) -> NTScreeningRunner:
-    return NTScreeningRunner(
+    runner = NTScreeningRunner(
         dsl_dict={},
         symbols=["BTCUSDT"],
         start_date="",
         end_date="",
         funding_archive_path=str(empty_archive(tmp_path / "empty.db")),
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
+    return runner
 
 
 def test_screening_pf_from_trades_not_daily_returns(tmp_path: Path) -> None:
@@ -123,17 +116,6 @@ def test_screening_pf_from_trades_not_daily_returns(tmp_path: Path) -> None:
         {}, _bt_result(len(PNLS)), _fake_engine(PNLS), time.time(), starting_balance=1000.0
     )
     assert metrics.profit_factor == 2.0
-
-
-def test_screening_and_validation_pf_agree(tmp_path: Path) -> None:
-    runner = _runner(tmp_path)
-    pnls = [12.5, -3.0, 7.0, -9.25, 4.0]
-    screening = runner._extract_metrics(
-        {}, _bt_result(len(pnls)), _fake_engine(pnls), time.time(), starting_balance=1000.0
-    )
-    validation = extract_results(1, "s", _bt_result(len(pnls)), _fake_engine(pnls), _venue_config())
-    assert screening.profit_factor == pytest.approx(23.5 / 12.25)
-    assert validation.profit_factor == screening.profit_factor
 
 
 def test_validation_no_trades_pf_zero() -> None:

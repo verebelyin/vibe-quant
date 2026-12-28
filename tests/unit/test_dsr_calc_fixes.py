@@ -139,7 +139,11 @@ class TestDsrUsesStoredMoments:
         conn.close()
         pipeline = OverfittingPipeline(db_path)
         try:
-            result = pipeline.run(run_id=1, config=FilterConfig.dsr_only(), total_trials=100)
+            result = pipeline.run(
+                run_id=1,
+                config=FilterConfig(enable_wfa=False, enable_purged_kfold=False),
+                total_trials=100,
+            )
         finally:
             pipeline.close()
         cand = result.candidates[0]

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_discovery_launch_validation import STOP_CAP_TEXT
 from vibe_quant.api.app import create_app
 from vibe_quant.db.state_manager import StateManager
 
@@ -254,9 +255,6 @@ async def test_unknown_symbol_is_named(client: tuple[AsyncClient, StateManager])
     assert r.json()["detail"] == "SOLUSDT: no 1m bars in the catalog"
 
 
-# --- GET /api/discovery/full-history-start: coverage, independent of the range ---
-
-
 async def test_full_history_start_ignores_the_range(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
@@ -309,9 +307,6 @@ async def test_full_history_start_refuses_plainly(
     assert r.json()["detail"] == detail
 
 
-# --- --fitness v2 refusals reach the preflight too (vibe-quant-clmmc.3 T4) -----------------
-
-
 @pytest.mark.parametrize(
     ("extra", "detail"),
     [
@@ -355,11 +350,7 @@ async def test_stop_cap_preflight_refusal_is_422(client: tuple[AsyncClient, Stat
     ac, _ = client
     r = await ac.post("/api/discovery/preflight", json=_body(leverage=107))
     assert r.status_code == 422, r.text
-    assert r.json()["detail"] == (
-        "--leverage 107 with liquidation off liquidates a BTCUSDT short 0.53% from entry; a 95% "
-        "stop cap (0.50%) leaves no room above the smallest stop discovery draws (0.5%). Turn "
-        "liquidation on (--liquidation-mode isolated or cross) or lower --leverage."
-    )
+    assert r.json()["detail"] == STOP_CAP_TEXT
     on = await ac.post(
         "/api/discovery/preflight", json=_body(leverage=107, liquidation_mode="isolated")
     )

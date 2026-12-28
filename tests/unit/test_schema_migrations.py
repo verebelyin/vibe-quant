@@ -1,4 +1,4 @@
-"""``_migrate_add_columns`` skips present columns and lets a real error escape.
+"""``migrate_add_columns`` skips present columns and lets a real error escape.
 
 The helper used to wrap every ``ALTER`` in
 ``except Exception: pass``, so a concurrent writer's SQLITE_BUSY left the
@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from vibe_quant.db.connection import get_connection
-from vibe_quant.db.schema import SCHEMA_SQL, _migrate_add_columns, init_schema
+from vibe_quant.db.schema import SCHEMA_SQL, init_schema, migrate_add_columns
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.overfitting.pipeline import OverfittingPipeline
 
@@ -32,18 +32,6 @@ _DROPPED_COLUMN = "mtm_days"
 
 def _columns(conn: object, table: str) -> set[str]:
     return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}  # type: ignore[attr-defined]
-
-
-def _old_schema_db(tmp_path: Path) -> Path:
-    """A full-schema DB rewound to before the ``sweep_results`` migration."""
-    db = tmp_path / "old.db"
-    conn = get_connection(db)
-    conn.executescript(SCHEMA_SQL)
-    conn.execute(f"ALTER TABLE sweep_results DROP COLUMN {_DROPPED_COLUMN}")
-    conn.commit()
-    assert _DROPPED_COLUMN not in _columns(conn, "sweep_results")
-    conn.close()
-    return db
 
 
 class _AlterRejectingConnection:
@@ -128,7 +116,7 @@ def test_duplicate_column_from_a_racing_process_is_treated_as_present(
     conn = get_connection(db)
     proxy = _AlterFailingConnection(conn, _DROPPED_COLUMN, template.format(col=_DROPPED_COLUMN))
     with caplog.at_level(logging.INFO, logger="vibe_quant.db.schema"):
-        _migrate_add_columns(proxy)  # type: ignore[arg-type]
+        migrate_add_columns(proxy)  # type: ignore[arg-type]
     conn.commit()
     columns = _columns(conn, "sweep_results")
     conn.close()
@@ -152,7 +140,7 @@ def test_present_columns_are_skipped_without_alter(tmp_path: Path) -> None:
     conn = get_connection(tmp_path / "migrated.db")
     init_schema(conn)
     proxy = _AlterRejectingConnection(conn)
-    _migrate_add_columns(proxy)  # type: ignore[arg-type]
+    migrate_add_columns(proxy)  # type: ignore[arg-type]
 
     conn.close()
     assert proxy.altered == []
@@ -164,7 +152,7 @@ def test_absent_tables_are_skipped_without_error() -> None:
     conn.execute("CREATE TABLE sweep_results (id INTEGER PRIMARY KEY)")
     assert _columns(conn, "backtest_results") == set()
 
-    _migrate_add_columns(conn)
+    migrate_add_columns(conn)
 
     sweep_columns = _columns(conn, "sweep_results")
     conn.close()
@@ -183,10 +171,10 @@ def test_missing_column_is_added_and_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """M3: a column missing from an existing table is added and logged."""
-    db = _old_schema_db(tmp_path)
+    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
     conn = get_connection(db)
     with caplog.at_level(logging.INFO, logger="vibe_quant.db.schema"):
-        _migrate_add_columns(conn)
+        migrate_add_columns(conn)
     conn.commit()
     added = _columns(conn, "sweep_results")
     conn.close()
@@ -197,7 +185,7 @@ def test_missing_column_is_added_and_logged(
 
 def test_held_writer_lock_propagates_operational_error(tmp_path: Path) -> None:
     """M4: with a REAL writer lock held, the needed ALTER raises SQLITE_BUSY."""
-    db = _old_schema_db(tmp_path)
+    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
     holder = sqlite3.connect(str(db))
     holder.execute("PRAGMA journal_mode=WAL")
     holder.execute("BEGIN IMMEDIATE")  # RESERVED write lock, held until rollback
@@ -205,7 +193,7 @@ def test_held_writer_lock_propagates_operational_error(tmp_path: Path) -> None:
     migrating.execute("PRAGMA busy_timeout=50")  # don't wait the 5 s default
     try:
         with pytest.raises(sqlite3.OperationalError, match="locked"):
-            _migrate_add_columns(migrating)
+            migrate_add_columns(migrating)
     finally:
         migrating.close()
         holder.rollback()
@@ -219,7 +207,7 @@ def test_held_writer_lock_propagates_operational_error(tmp_path: Path) -> None:
 
 def test_init_schema_propagates_the_failed_alter(tmp_path: Path) -> None:
     """M4: an ALTER error surfaces from ``init_schema`` too."""
-    db = _old_schema_db(tmp_path)
+    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
     conn = get_connection(db)
     proxy = _AlterLockedConnection(conn)
     with pytest.raises(sqlite3.OperationalError, match="database is locked"):
@@ -232,8 +220,8 @@ def test_pipeline_conn_fails_closed_on_a_held_lock_and_retries(
 ) -> None:
     """M5: the lock error escapes ``OverfittingPipeline.conn``; ``_conn`` stays None
     and the next call retries once the lock is released."""
-    db = _old_schema_db(tmp_path)
-    real = _migrate_add_columns
+    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
+    real = migrate_add_columns
 
     def with_short_timeout(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA busy_timeout=50")
@@ -271,7 +259,7 @@ def test_state_manager_conn_fails_closed_on_a_held_lock_and_retries(
 ) -> None:
     """M7: a locked migration closes the new connection, caches nothing, and the
     next access (lock released) migrates instead of returning a half-migrated conn."""
-    db = _old_schema_db(tmp_path)
+    db = _old_schema_db_missing(tmp_path, [_DROPPED_COLUMN])
     opened: list[sqlite3.Connection] = []
 
     def tracking(db_path: Path | None = None) -> sqlite3.Connection:

@@ -29,11 +29,23 @@ def _m(ret: float, trades: int = 50, sharpe: float = 1.0, pf: float = 1.5) -> di
 
 
 def _fn(
-    monkeypatch: Any, metrics: list[Any], min_trades: int = 60
+    monkeypatch: Any,
+    metrics: list[Any],
+    *,
+    windows: list[tuple[str, str]] = WINDOWS,
+    full: bool = False,
+    collect: bool = False,
 ) -> tuple[NTBacktestFn, list[int]]:
     fn = NTBacktestFn(
-        ["BTCUSDT"], "4h", "2024-01-01", "2025-06-30", windows=WINDOWS, min_trades=min_trades
+        ["BTCUSDT"],
+        "4h",
+        "2024-01-01",
+        windows[-1][1],
+        windows=windows,
+        min_trades=60,
+        collect_daily_returns=collect,
     )
+    fn.full_windows = full
     calls: list[int] = []
 
     def fake(self: Any, chrom: Any, ws: str, we: str) -> dict[str, Any]:
@@ -41,7 +53,7 @@ def _fn(
         m = metrics[len(calls) - 1]
         if isinstance(m, Exception):
             raise m
-        return m
+        return dict(m)
 
     monkeypatch.setattr(NTBacktestFn, "_run_single", fake)
     return fn, calls
@@ -115,51 +127,27 @@ def test_fitness_identical_to_full_eval(monkeypatch: Any) -> None:
 TWO = [("2024-01-01", "2024-06-30"), ("2024-07-01", "2024-12-31")]
 
 
-def _two_window_fn(
-    monkeypatch: Any, metrics: list[Any], *, full: bool, collect: bool = False
-) -> tuple[NTBacktestFn, list[int]]:
-    fn = NTBacktestFn(
-        ["BTCUSDT"],
-        "4h",
-        "2024-01-01",
-        "2024-12-31",
-        windows=TWO,
-        min_trades=60,
-        collect_daily_returns=collect,
-    )
-    fn.full_windows = full
-    calls: list[int] = []
-
-    def fake(self: Any, chrom: Any, ws: str, we: str) -> dict[str, Any]:
-        calls.append(1)
-        return dict(metrics[len(calls) - 1])
-
-    monkeypatch.setattr(NTBacktestFn, "_run_single", fake)
-    return fn, calls
-
-
 def test_full_windows_runs_every_window(monkeypatch: Any) -> None:
-    full_fn, full_calls = _two_window_fn(monkeypatch, [_m(-0.01), _m(0.03)], full=True)
+    full_fn, full_calls = _fn(monkeypatch, [_m(-0.01), _m(0.03)], windows=TWO, full=True)
     out = full_fn(CHROM)  # type: ignore[arg-type]
     assert len(full_calls) == 2
     assert "early_exit" not in out
     assert out["window_returns"] == (-0.01, 0.03)
     assert out["window_trades"] == (50, 50)
     # a different pair of returns reaches the output unchanged
-    other, _ = _two_window_fn(monkeypatch, [_m(0.2), _m(-0.4)], full=True)
+    other, _ = _fn(monkeypatch, [_m(0.2), _m(-0.4)], windows=TWO, full=True)
     assert other(CHROM)["window_returns"] == (0.2, -0.4)  # type: ignore[arg-type]
     # default (False): today's early exit
-    default_fn, default_calls = _two_window_fn(monkeypatch, [_m(-0.01), _m(0.03)], full=False)
+    default_fn, default_calls = _fn(monkeypatch, [_m(-0.01), _m(0.03)], windows=TWO)
     early = default_fn(CHROM)  # type: ignore[arg-type]
     assert len(default_calls) == 1
     assert early["early_exit"] == 0
     assert "window_returns" not in early
-    assert NTBacktestFn(["BTCUSDT"], "4h", "2024-01-01", "2024-12-31").full_windows is False
 
 
 def test_full_windows_runs_past_a_trade_gate_stop(monkeypatch: Any) -> None:
     # window 0 has 3 trades (< max(1, 60 // 4) = 15): v1 stops, full_windows aggregates the failure
-    fn, calls = _two_window_fn(monkeypatch, [_m(0.2, trades=3), _m(0.1)], full=True)
+    fn, calls = _fn(monkeypatch, [_m(0.2, trades=3), _m(0.1)], windows=TWO, full=True)
     out = fn(CHROM)  # type: ignore[arg-type]
     assert len(calls) == 2
     assert "early_exit" not in out
@@ -175,9 +163,10 @@ def test_full_windows_chains_series_on_the_floor_failure_branch(monkeypatch: Any
             "mtm_daily_returns": DailyReturns(first_day, array("d", values)),
         }
 
-    fn, _ = _two_window_fn(
+    fn, _ = _fn(
         monkeypatch,
         [with_series(0.2, 3, 100, [0.0, 0.01, 0.02]), with_series(-0.1, 50, 103, [0.03, -0.01])],
+        windows=TWO,
         full=True,
         collect=True,
     )

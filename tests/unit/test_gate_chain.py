@@ -8,18 +8,15 @@ record built by the module keeps today's key order (R21).
 
 from __future__ import annotations
 
-import math
 import subprocess
 import sys
-from array import array
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pytest
 
-from vibe_quant.discovery.backtest_fn import NTBacktestFn
-from vibe_quant.discovery.fitness import FitnessResult
+from tests.unit.test_discovery_run_spec import spec_from_argv
+from tests.unit.test_gate_chain_contract import _cfg, _chrom, _fit, _nt_fn
 from vibe_quant.discovery.gate_chain import (
     REGIME_RETURN_THRESHOLD,
     GateChain,
@@ -27,18 +24,12 @@ from vibe_quant.discovery.gate_chain import (
     TrialBudget,
     window_regime_sign,
 )
-from vibe_quant.discovery.operators import (
-    ConditionType,
-    Direction,
-    StrategyChromosome,
-    StrategyGene,
-)
-from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-from vibe_quant.discovery.run_spec import DiscoveryRunSpec
-from vibe_quant.metrics import DailyReturns
+from vibe_quant.discovery.pipeline import DiscoveryPipeline
+
+if TYPE_CHECKING:
+    from vibe_quant.discovery.operators import StrategyChromosome
 
 _ROOT = Path(__file__).resolve().parents[2]
-_ANN = math.sqrt(252.0)
 
 
 def _import_in_fresh_process(module: str) -> None:
@@ -62,50 +53,6 @@ def test_fresh_process_import() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _cfg(**kw: Any) -> DiscoveryConfig:
-    base: dict[str, Any] = {
-        "min_trades": 50, "max_workers": None, "timeframe": "1d",
-        "symbols": ["BTCUSDT"], "start_date": "2024-01-01", "end_date": "2025-01-01",
-        "require_bootstrap_ci": False, "require_dsr": False, "min_diversity_distance": 0.0,
-        "gate_pool": "top_k",  # the top-K chain contract; the default is "all" (2026-11-23)
-    }  # fmt: skip
-    base.update(kw)
-    return DiscoveryConfig(**base)
-
-
-def _nt_fn() -> NTBacktestFn:
-    return NTBacktestFn(["BTCUSDT"], "1d", "2024-01-01", "2025-01-01")
-
-
-def _chrom(**kw: Any) -> StrategyChromosome:
-    base: dict[str, Any] = {
-        "entry_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        "exit_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        "stop_loss_pct": 2.0, "take_profit_pct": 4.0, "direction": Direction.LONG,
-    }  # fmt: skip
-    base.update(kw)
-    return StrategyChromosome(**base)
-
-
-def _fit(**kw: Any) -> FitnessResult:
-    base: dict[str, Any] = {
-        "sharpe_ratio": 0.5, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 200, "total_return": 0.3, "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0, "sl_tp_penalty": 0.0, "raw_score": 0.5,
-        "adjusted_score": 0.5, "passed_filters": True, "filter_results": {},
-    }  # fmt: skip
-    base.update(kw)
-    return FitnessResult(**base)
-
-
-def _series(sr_ann: float, n: int = 400, seed: int = 1) -> DailyReturns:
-    z = np.random.default_rng(seed).normal(size=n)
-    z = (z - z.mean()) / z.std(ddof=1)
-    sigma = 0.01
-    x = z * sigma + sr_ann / _ANN * sigma
-    return DailyReturns(19_000, array("d", x.tobytes()))
-
-
 @pytest.mark.parametrize(
     ("window_sharpe", "passed"),
     [(0.4986, True), (0.4985458305968263, True), (0.4985, False)],
@@ -118,7 +65,7 @@ def test_typed_365_cross_window_limit_gates_on_the_stored_basis(
 
     The gate compares stored-basis values on both sides, so the limit is converted once (spec).
     """
-    spec = DiscoveryRunSpec.from_argv([
+    spec = spec_from_argv([
         "--symbols", "BTCUSDT", "--timeframe", "1d",
         "--start-date", "2024-01-01", "--end-date", "2025-01-01",
         "--cross-window-months=1", "--cross-window-min-sharpe-365", "0.6",

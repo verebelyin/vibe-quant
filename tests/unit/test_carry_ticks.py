@@ -15,12 +15,10 @@ stamps a 1m catalog bar ``ts_init = open + 59.999 s``.
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
 import pytest
 from nautilus_trader.model.data import Bar
 from nautilus_trader.model.enums import AggressorSide, PriceType
@@ -28,11 +26,12 @@ from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 import vibe_quant.portfolio.__main__ as carry_cli
+from tests.unit.test_carry_bars import ns as _ns
+from tests.unit.test_carry_signal import _bars as _series_at
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import create_instrument, get_bar_type
 from vibe_quant.data.fill_ticks import FILL_TICK_SIZE
 from vibe_quant.data.mark_bars import MarkDataMissing
-from vibe_quant.metrics import BarSeries
 from vibe_quant.portfolio.signal import Settlements
 from vibe_quant.portfolio.spec import (
     PRICE_WINDOW_NS,
@@ -56,16 +55,13 @@ from vibe_quant.validation.funding import FundingCalculator
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from vibe_quant.metrics import BarSeries
+
 MIN = 60_000_000_000
 HOUR = 60 * MIN
 DAY = 86_400_000_000_000
 _WEEK = 7 * DAY
 INIT = 59_999_000_000  # 1m bar ts_init = open + 59.999 s
-
-
-def _ns(date: str) -> int:
-    """``YYYY-MM-DD`` 00:00 UTC -> epoch ns."""
-    return int(datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()) * 10**9
 
 
 START = _ns("2024-06-03")  # a Monday 00:00 UTC
@@ -76,17 +72,6 @@ D = START + 5 * MIN  # the first Monday 00:05 decision
 def _series(opens: Sequence[int], closes: Sequence[float]) -> BarSeries:
     """1m LAST bars at the given opens (ts_init = open + 59.999 s)."""
     return _series_at([open_ns + INIT for open_ns in opens], closes)
-
-
-def _series_at(ts: Sequence[int], closes: Sequence[float]) -> BarSeries:
-    values = np.array(closes, dtype=np.float64)
-    return BarSeries(
-        ts=np.array(ts, dtype=np.int64),
-        open=values,
-        high=values,
-        low=values,
-        close=values,
-    )
 
 
 # ---------------------------------------------------------------------------

@@ -75,21 +75,12 @@ def _restore_plugin_registry_state():
         sys.modules.update(saved_modules)
 
 
-# ---------------------------------------------------------------------------
-# Fake-package scaffolding
-# ---------------------------------------------------------------------------
-
-
 def _install_fake_plugin_pkg(tmp_path: Path, module_name: str, monkeypatch: MonkeyPatch) -> Path:
     """Create ``<tmp>/<module_name>/__init__.py`` and wire it into sys.path.
 
     Also point ``plugin_loader``'s internal ``vibe_quant.dsl.plugins``
     import at this throwaway package so ``load_builtin_plugins()`` walks
     the fake directory instead of the real one.
-
-    Returns:
-        The path to the fake package directory. Callers drop ``.py``
-        files in here to simulate plugins.
     """
     pkg_dir = tmp_path / module_name
     pkg_dir.mkdir()
@@ -103,7 +94,6 @@ def _install_fake_plugin_pkg(tmp_path: Path, module_name: str, monkeypatch: Monk
     # off ``vibe_quant.dsl`` rather than going through sys.modules.
     fake_pkg = types.ModuleType("vibe_quant.dsl.plugins")
     fake_pkg.__path__ = [str(pkg_dir)]  # type: ignore[attr-defined]
-    fake_pkg.__name__ = "vibe_quant.dsl.plugins"
     monkeypatch.setitem(sys.modules, "vibe_quant.dsl.plugins", fake_pkg)
 
     import vibe_quant.dsl as _dsl_pkg
@@ -113,15 +103,27 @@ def _install_fake_plugin_pkg(tmp_path: Path, module_name: str, monkeypatch: Monk
     return pkg_dir
 
 
-# ---------------------------------------------------------------------------
-# 1. Discovery of drop-in files
-# ---------------------------------------------------------------------------
+def _write_indicator_plugin(path: Path, name: str, period: int) -> None:
+    path.write_text(
+        "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
+        "def _c(df, params):  # noqa: ARG001\n"
+        "    return df['close']\n"
+        "indicator_registry.register_spec(\n"
+        "    IndicatorSpec(\n"
+        f"        name='{name}',\n"
+        "        nt_class=None,\n"
+        "        pandas_ta_func=None,\n"
+        f"        default_params={{'period': {period}}},\n"
+        "        param_schema={'period': int},\n"
+        "        compute_fn=_c,\n"
+        "    )\n"
+        ")\n"
+    )
 
 
 def test_load_builtin_plugins_discovers_dropin_files(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """A ``.py`` file dropped into the plugins package is auto-imported."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_discover", monkeypatch)
     (pkg_dir / "my_plugin.py").write_text(
         'MARKER = "loaded-by-test_load_builtin_plugins_discovers_dropin_files"\n'
@@ -137,13 +139,7 @@ def test_load_builtin_plugins_discovers_dropin_files(
     )
 
 
-# ---------------------------------------------------------------------------
-# 2. Underscore-prefixed files are skipped
-# ---------------------------------------------------------------------------
-
-
 def test_underscore_prefixed_files_are_skipped(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """``_helper.py`` must not be auto-imported (reserved for internal use)."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_underscore", monkeypatch)
     (pkg_dir / "_private_helper.py").write_text("MARKER = 'should-not-load'\n")
     (pkg_dir / "visible_plugin.py").write_text("MARKER = 'loaded'\n")
@@ -153,11 +149,6 @@ def test_underscore_prefixed_files_are_skipped(tmp_path: Path, monkeypatch: Monk
     assert "vibe_quant.dsl.plugins.visible_plugin" in loaded
     assert "vibe_quant.dsl.plugins._private_helper" not in loaded
     assert "vibe_quant.dsl.plugins._private_helper" not in sys.modules
-
-
-# ---------------------------------------------------------------------------
-# 3. Broken plugin is logged, not raised
-# ---------------------------------------------------------------------------
 
 
 def test_plugin_exception_is_logged_and_swallowed(
@@ -184,11 +175,6 @@ def test_plugin_exception_is_logged_and_swallowed(
     assert any("broken" in record.getMessage() for record in caplog.records), (
         "Expected a log entry referencing the broken plugin"
     )
-
-
-# ---------------------------------------------------------------------------
-# 5. Failed loads are surfaced via get_load_errors()
-# ---------------------------------------------------------------------------
 
 
 def test_failed_plugin_is_recorded_in_load_errors(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -220,15 +206,9 @@ def test_load_errors_are_cleared_between_runs(tmp_path: Path, monkeypatch: Monke
     plugin_loader.load_builtin_plugins()
     assert len(plugin_loader.get_load_errors()) == 1
 
-    # Remove broken plugin and rerun — the list should be empty.
     (pkg_dir / "broken.py").unlink()
     plugin_loader.load_builtin_plugins()
     assert plugin_loader.get_load_errors() == []
-
-
-# ---------------------------------------------------------------------------
-# 6. VQ_PLUGINS_STRICT re-raises on broken plugin
-# ---------------------------------------------------------------------------
 
 
 def test_strict_mode_reraises_plugin_load_failure(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -238,15 +218,8 @@ def test_strict_mode_reraises_plugin_load_failure(tmp_path: Path, monkeypatch: M
     (pkg_dir / "broken.py").write_text("raise RuntimeError('strict-mode failure')\n")
     monkeypatch.setenv("VQ_PLUGINS_STRICT", "1")
 
-    import pytest
-
     with pytest.raises(RuntimeError, match="strict-mode failure"):
         plugin_loader.load_builtin_plugins()
-
-
-# ---------------------------------------------------------------------------
-# 7. reload_plugins picks up edits without polluting the registry
-# ---------------------------------------------------------------------------
 
 
 def test_reload_plugins_picks_up_edited_spec(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -254,21 +227,7 @@ def test_reload_plugins_picks_up_edited_spec(tmp_path: Path, monkeypatch: Monkey
     updated spec must replace the previous one without re-raising a
     collision error."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_reload", monkeypatch)
-    (pkg_dir / "my_ind.py").write_text(
-        "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
-        "def _c(df, params):  # noqa: ARG001\n"
-        "    return df['close']\n"
-        "indicator_registry.register_spec(\n"
-        "    IndicatorSpec(\n"
-        "        name='RELOAD_TEST',\n"
-        "        nt_class=None,\n"
-        "        pandas_ta_func=None,\n"
-        "        default_params={'period': 10},\n"
-        "        param_schema={'period': int},\n"
-        "        compute_fn=_c,\n"
-        "    )\n"
-        ")\n"
-    )
+    _write_indicator_plugin(pkg_dir / "my_ind.py", "RELOAD_TEST", 10)
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
 
     plugin_loader.load_builtin_plugins()
@@ -281,28 +240,12 @@ def test_reload_plugins_picks_up_edited_spec(tmp_path: Path, monkeypatch: Monkey
     # served even on filesystems whose mtime resolution is too coarse to
     # distinguish two writes within the same millisecond.
     plugin_path = pkg_dir / "my_ind.py"
-    plugin_path.write_text(
-        "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
-        "def _c(df, params):  # noqa: ARG001\n"
-        "    return df['close']\n"
-        "indicator_registry.register_spec(\n"
-        "    IndicatorSpec(\n"
-        "        name='RELOAD_TEST',\n"
-        "        nt_class=None,\n"
-        "        pandas_ta_func=None,\n"
-        "        default_params={'period': 42},\n"
-        "        param_schema={'period': int},\n"
-        "        compute_fn=_c,\n"
-        "    )\n"
-        ")\n"
-    )
+    _write_indicator_plugin(plugin_path, "RELOAD_TEST", 42)
 
     plugin_loader.reload_plugins()
     second = indicator_registry.get("RELOAD_TEST")
     assert second is not None
     assert second.default_params == {"period": 42}
-    # Clean up so other tests don't see a leaked spec.
-    indicator_registry.unregister("RELOAD_TEST")
 
 
 def test_reload_plugins_does_not_touch_builtins(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -319,33 +262,12 @@ def test_reload_plugins_does_not_touch_builtins(tmp_path: Path, monkeypatch: Mon
     assert indicator_registry.get("RSI") is real_rsi
 
 
-# ---------------------------------------------------------------------------
-# 8. VQ_PLUGIN_PATH discovery
-# ---------------------------------------------------------------------------
-
-
 def test_vq_plugin_path_loads_external_directory(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """A ``.py`` file under a directory listed in VQ_PLUGIN_PATH is
-    loaded and registers its spec just like a built-in plugin."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_envpath_builtin", monkeypatch)
 
     ext_dir = tmp_path / "ext_plugins"
     ext_dir.mkdir()
-    (ext_dir / "external_ind.py").write_text(
-        "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
-        "def _c(df, params):  # noqa: ARG001\n"
-        "    return df['close']\n"
-        "indicator_registry.register_spec(\n"
-        "    IndicatorSpec(\n"
-        "        name='EXT_IND',\n"
-        "        nt_class=None,\n"
-        "        pandas_ta_func=None,\n"
-        "        default_params={'period': 7},\n"
-        "        param_schema={'period': int},\n"
-        "        compute_fn=_c,\n"
-        "    )\n"
-        ")\n"
-    )
+    _write_indicator_plugin(ext_dir / "external_ind.py", "EXT_IND", 7)
     monkeypatch.setenv("VQ_PLUGIN_PATH", str(ext_dir))
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
 
@@ -359,7 +281,6 @@ def test_vq_plugin_path_loads_external_directory(tmp_path: Path, monkeypatch: Mo
 def test_vq_plugin_path_multiple_dirs_with_colon_separator(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """Two directories separated by os.pathsep both get scanned."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_envpath_multi", monkeypatch)
 
     dir_a = tmp_path / "a"
@@ -367,21 +288,7 @@ def test_vq_plugin_path_multiple_dirs_with_colon_separator(
     dir_a.mkdir()
     dir_b.mkdir()
     for dir_path, name in [(dir_a, "EXT_A"), (dir_b, "EXT_B")]:
-        (dir_path / "mod.py").write_text(
-            "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
-            "def _c(df, params):  # noqa: ARG001\n"
-            "    return df['close']\n"
-            "indicator_registry.register_spec(\n"
-            "    IndicatorSpec(\n"
-            f"        name='{name}',\n"
-            "        nt_class=None,\n"
-            "        pandas_ta_func=None,\n"
-            "        default_params={'period': 7},\n"
-            "        param_schema={'period': int},\n"
-            "        compute_fn=_c,\n"
-            "    )\n"
-            ")\n"
-        )
+        _write_indicator_plugin(dir_path / "mod.py", name, 7)
     monkeypatch.setenv("VQ_PLUGIN_PATH", f"{dir_a}{os.pathsep}{dir_b}")
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
 
@@ -394,8 +301,6 @@ def test_vq_plugin_path_multiple_dirs_with_colon_separator(
 def test_vq_plugin_path_invalid_dir_logs_warning(
     tmp_path: Path, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """A non-existent VQ_PLUGIN_PATH entry logs a warning but doesn't
-    take down the rest of the load."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_envpath_bad", monkeypatch)
 
     monkeypatch.setenv("VQ_PLUGIN_PATH", str(tmp_path / "does_not_exist"))
@@ -410,7 +315,6 @@ def test_vq_plugin_path_invalid_dir_logs_warning(
 def test_vq_plugin_path_broken_file_records_load_error(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """A broken external plugin shows up in get_load_errors()."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_envpath_broken", monkeypatch)
 
     ext_dir = tmp_path / "ext"
@@ -427,14 +331,7 @@ def test_vq_plugin_path_broken_file_records_load_error(
     )
 
 
-# ---------------------------------------------------------------------------
-# 9. entry_points discovery
-# ---------------------------------------------------------------------------
-
-
 def test_entry_points_plugin_is_loaded(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """An entry-point registered under 'vibe_quant.indicators' is loaded
-    — simulated here by stubbing ``importlib.metadata.entry_points``."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_ep_builtin", monkeypatch)
 
     registrations: list[str] = []
@@ -479,8 +376,6 @@ def test_entry_points_plugin_is_loaded(tmp_path: Path, monkeypatch: MonkeyPatch)
 
 
 def test_entry_points_load_failure_is_recorded(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """If an entry-point raises on load, the error is logged and
-    surfaced via get_load_errors() without taking down the rest."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_ep_fail", monkeypatch)
 
     class _BrokenEP:
@@ -507,14 +402,7 @@ def test_entry_points_load_failure_is_recorded(tmp_path: Path, monkeypatch: Monk
     )
 
 
-# ---------------------------------------------------------------------------
-# 4. Plugin that overwrites a built-in emits a warning
-# ---------------------------------------------------------------------------
-
-
-def test_plugin_cannot_overwrite_builtin_silently(
-    tmp_path: Path, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
-) -> None:
+def test_plugin_cannot_overwrite_builtin_silently(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """A plugin that calls ``register_spec(spec)`` with a colliding name
     raises KeyError and is therefore logged as a load failure — not
     silently shadowed. The error is surfaced via ``get_load_errors()``."""
@@ -540,8 +428,7 @@ def test_plugin_cannot_overwrite_builtin_silently(
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
     real_rsi = indicator_registry.get("RSI")
     assert real_rsi is not None
-    with caplog.at_level(logging.ERROR, logger="vibe_quant.dsl.plugin_loader"):
-        plugin_loader.load_builtin_plugins()
+    plugin_loader.load_builtin_plugins()
 
     # The shadow plugin should have failed to load and be recorded as an
     # error. RSI must remain the built-in.
@@ -580,15 +467,12 @@ def test_plugin_can_override_builtin_with_explicit_flag(
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
     real_rsi = indicator_registry.get("RSI")
     assert real_rsi is not None
-    try:
-        with caplog.at_level(logging.INFO, logger="vibe_quant.dsl.indicators"):
-            plugin_loader.load_builtin_plugins()
+    with caplog.at_level(logging.INFO, logger="vibe_quant.dsl.indicators"):
+        plugin_loader.load_builtin_plugins()
 
-        shadowed = indicator_registry.get("RSI")
-        assert shadowed is not None
-        assert shadowed is not real_rsi, "RSI should have been overridden"
-        assert any(
-            "RSI" in r.getMessage() and "overriding" in r.getMessage() for r in caplog.records
-        ), "Expected INFO log recording the override"
-    finally:
-        indicator_registry.register_spec(real_rsi, override=True)
+    shadowed = indicator_registry.get("RSI")
+    assert shadowed is not None
+    assert shadowed is not real_rsi, "RSI should have been overridden"
+    assert any(
+        "RSI" in r.getMessage() and "overriding" in r.getMessage() for r in caplog.records
+    ), "Expected INFO log recording the override"

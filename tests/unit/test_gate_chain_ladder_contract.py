@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from tests.unit.test_audit_discovery_gates import _gates as _validate
+from tests.unit.test_discovery_buyhold_gate import _fit
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
-from vibe_quant.discovery.fitness import FitnessResult
+from vibe_quant.discovery.gate_chain import holdout_min_trades
 from vibe_quant.discovery.operators import (
     ConditionType,
     Direction,
@@ -31,8 +33,6 @@ from vibe_quant.discovery.pipeline import (
     DiscoveryConfig,
     DiscoveryPipeline,
     DiscoveryResult,
-    HoldoutResult,
-    WFARollingResult,
 )
 from vibe_quant.errors import DataUnavailableError
 
@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest import LogCaptureFixture
+
+    from vibe_quant.discovery.fitness import FitnessResult
 
     BacktestFn = Callable[[StrategyChromosome], dict[str, float | int]]
     BacktestFactory = Callable[[str, str], BacktestFn]
@@ -69,48 +71,10 @@ def _make_pipe(
     )
 
 
-def _validate(
-    pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessResult]]
-) -> DiscoveryResult:
-    """Run the full ladder (Gate 1b buy-hold -> cross-window -> WFA -> holdout)."""
-    return pipe._apply_validation_gates(
-        top,
-        generations=[],
-        total_evaluated=10,
-        converged=False,
-        convergence_gen=None,
-    )
-
-
 def _xwin(
     pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessResult]]
 ) -> tuple[list[CrossWindowResult], str | None]:
     return pipe.gates.evaluate_cross_windows(top)
-
-
-def _wfa(
-    pipe: DiscoveryPipeline,
-    top: list[tuple[StrategyChromosome, FitnessResult]],
-    range_start: str,
-    range_end: str,
-) -> tuple[list[WFARollingResult], str | None]:
-    return pipe.gates.evaluate_wfa_rolling(top, range_start, range_end)
-
-
-def _holdout(
-    pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessResult]]
-) -> list[HoldoutResult]:
-    return pipe.gates.evaluate_holdout(top)
-
-
-def _buy_hold(
-    pipe: DiscoveryPipeline, top: list[tuple[StrategyChromosome, FitnessResult]]
-) -> list[tuple[StrategyChromosome, FitnessResult]]:
-    return pipe.gates.apply_buy_hold(top)
-
-
-def _holdout_min_trades(pipe: DiscoveryPipeline) -> int:
-    return pipe.holdout_min_trades()
 
 
 def _break_window_ranges(monkeypatch: pytest.MonkeyPatch, name: str, message: str) -> None:
@@ -144,25 +108,6 @@ def _chrom(stop_loss_pct: float = 2.0, direction: Direction = Direction.LONG) ->
         take_profit_pct=4.0,
         direction=direction,
     )
-
-
-def _fit(**kw: Any) -> FitnessResult:
-    base: dict[str, Any] = {
-        "sharpe_ratio": 2.0,
-        "max_drawdown": 0.1,
-        "profit_factor": 1.8,
-        "total_trades": 150,
-        "total_return": 0.4,
-        "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0,
-        "sl_tp_penalty": 0.0,
-        "raw_score": 0.6,
-        "adjusted_score": 0.6,
-        "passed_filters": True,
-        "filter_results": {},
-    }
-    base.update(kw)
-    return FitnessResult(**base)
 
 
 def _cfg(**kw: Any) -> DiscoveryConfig:
@@ -207,10 +152,6 @@ def _bt(**kw: Any) -> dict[str, float | int]:
 def _top(*specs: tuple[float, FitnessResult]) -> list[tuple[StrategyChromosome, FitnessResult]]:
     """Candidates in the given order; the stop-loss identifies each row."""
     return [(_chrom(sl), fit) for sl, fit in specs]
-
-
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 
 
 def test_holdout_sharpe_tie_rejects() -> None:
@@ -600,7 +541,7 @@ def test_holdout_rows() -> None:
 def test_holdout_min_trades() -> None:
     """Explicit floor, half the train-gate rate, and the 1-trade floor."""
     explicit = _make_pipe(_cfg(holdout_min_trades=7), lambda c: _bt())
-    assert _holdout_min_trades(explicit) == 7
+    assert holdout_min_trades(explicit.config) == 7
 
     derived = _make_pipe(
         _cfg(
@@ -612,7 +553,7 @@ def test_holdout_min_trades() -> None:
         ),
         lambda c: _bt(),
     )
-    assert _holdout_min_trades(derived) == 6
+    assert holdout_min_trades(derived.config) == 6
 
     zero_days = _make_pipe(
         _cfg(
@@ -622,7 +563,7 @@ def test_holdout_min_trades() -> None:
         ),
         lambda c: _bt(),
     )
-    assert _holdout_min_trades(zero_days) == 1
+    assert holdout_min_trades(zero_days.config) == 1
 
 
 def test_result_lists_follow_survivors() -> None:

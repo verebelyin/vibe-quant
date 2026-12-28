@@ -15,6 +15,7 @@ from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 
 from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback
@@ -30,6 +31,41 @@ if TYPE_CHECKING:
 
 # (timeframe, open, high, low, close, volume)
 BarEvent = tuple[str, float, float, float, float, float]
+
+
+def bits(a: np.ndarray) -> np.ndarray:
+    """float64 values as uint64 bit patterns."""
+    return np.ascontiguousarray(a, dtype=np.float64).view(np.uint64)
+
+
+def schedule(n: int, cap: int, lookback: int, prefill: int = 0) -> Iterator[tuple[int, int]]:
+    """Yield the buffer window after each bar: grow to cap+cap//4+1, cut to last cap.
+
+    ``prefill`` starts the stream at the steady state -- a buffer already holding
+    ``prefill`` rows, exactly as right after a trim -- instead of from an empty
+    one; the two ``prefill=0`` parametrizations keep the empty-start growth
+    (window 12 -> cap) covered.
+    """
+    start = 0
+    if prefill:  # steady state: a buffer already holding ``prefill`` rows
+        yield start, prefill
+    for end in range(prefill + 1, n + 1):
+        if end - start > cap + cap // 4:
+            start = end - cap
+        if end - start >= lookback:
+            yield start, end
+
+
+def ohlcv_from_bars(bars: Sequence[BarEvent]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "open": [b[1] for b in bars],
+            "high": [b[2] for b in bars],
+            "low": [b[3] for b in bars],
+            "close": [b[4] for b in bars],
+            "volume": [b[5] for b in bars],
+        }
+    )
 
 
 def _strategy_dict(
@@ -56,10 +92,9 @@ def _strategy_dict(
 def compile_source(
     indicators: dict[str, dict[str, Any]],
     timeframe: str = "1h",
-    additional_timeframes: list[str] | None = None,
 ) -> str:
     """Generated source for a strategy whose only content is ``indicators``."""
-    return StrategyCompiler().compile(_strategy_dict(indicators, timeframe, additional_timeframes))
+    return StrategyCompiler().compile(_strategy_dict(indicators, timeframe, None))
 
 
 def compile_indicators(

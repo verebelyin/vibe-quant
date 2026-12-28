@@ -20,19 +20,6 @@ def _daily(block_values: list[float]) -> np.ndarray:
     return x
 
 
-def _stats(days: int, ub95: float | None, max_dd: float = 0.0) -> estat.ForwardStats:
-    return estat.ForwardStats(
-        days=days,
-        total_return=0.0,
-        sharpe_ann=None if ub95 is None else 0.0,
-        se_ann=None if ub95 is None else 0.0,
-        ub95=ub95,
-        max_dd=max_dd,
-        blocks=days // estat.BLOCK_DAYS,
-        e_value=1.0,
-    )
-
-
 # R1
 @pytest.mark.simple_target(
     reason="design contract R1: e-process closed form (kill-zone evidence math)"
@@ -164,10 +151,10 @@ def test_futility_min_days_and_strict_bound() -> None:
     ) or (0, "", "")
     assert (day, state) == (89, "futile")
     assert reason.startswith("forward Sharpe -") and reason.endswith(" after 90 days")
-    assert estat.futility_reason(_stats(89, 0.4), 1.0) is None
-    assert estat.futility_reason(_stats(90, 0.5), 1.0) is None
-    assert estat.futility_reason(_stats(90, math.nextafter(0.5, 0.0)), 1.0) is not None
-    assert estat.futility_reason(_stats(90, None), 1.0) is None
+    assert estat._sharpe_futility(89, 0.0, 0.4) is None
+    assert estat._sharpe_futility(90, 0.0, 0.5) is None
+    assert estat._sharpe_futility(90, 0.0, math.nextafter(0.5, 0.0)) is not None
+    assert estat._sharpe_futility(90, None, None) is None
 
 
 # R8

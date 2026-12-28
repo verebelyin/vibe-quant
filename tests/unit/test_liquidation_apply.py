@@ -6,11 +6,11 @@ A 1.0 BTC long opened at 40000 with a 40000 account at 10x isolated has the liqu
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_liquidation_overlay import Fill, Name, Pos
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.data.mark_bars import MarkDataMissing, build_mark_bars
@@ -26,29 +26,6 @@ T0_MS = 28_333_333 * 60_000
 START_NS = T0_MS * 1_000_000
 BTC = "BTCUSDT-PERP.BINANCE"
 LP_LONG = 36144.57831325301
-
-
-class Name(NamedTuple):
-    name: str
-
-
-@dataclass
-class Fill:
-    ts_event: int
-    order_side: Any
-    last_qty: float
-    last_px: float
-    commission: float = 0.0
-    order_type: Any = Name("MARKET")
-
-
-@dataclass
-class Pos:
-    id: str
-    instrument_id: str
-    ts_opened: int
-    ts_closed: int
-    events: list[Fill] = field(default_factory=list)
 
 
 def write_marks(

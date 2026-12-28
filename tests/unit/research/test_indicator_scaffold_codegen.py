@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.research.test_indicator_scaffold_commit import _spec
 from vibe_quant.research import indicator_scaffold
 from vibe_quant.research.indicator_scaffold import (
     CodegenError,
-    IndicatorSpecArgs,
     _ast_safety_check,
     proposed_to_spec_args,
     render_plugin_file,
@@ -137,17 +137,6 @@ def test_ast_check_rejects_multiple_top_level_statements() -> None:
 # ---------- render_plugin_file ----------
 
 
-def _spec(name: str = "MY_IND") -> IndicatorSpecArgs:
-    return proposed_to_spec_args(
-        {
-            "name": name.lower(),
-            "formula": "ema(close, period)",
-            "parameters": {"period": {"default": 14, "range": [5, 30]}},
-            "output_range": "0..100",
-        }
-    )
-
-
 def test_render_plugin_file_contains_required_header() -> None:
     rendered = render_plugin_file(_spec(), _good_body(), extraction_id=42, source_quote="from u/x")
     assert "AUTO-GENERATED FROM EXTRACTION 42" in rendered
@@ -192,7 +181,7 @@ def test_render_plugin_file_omits_numpy_when_body_doesnt_use_it() -> None:
     )
     rendered = render_plugin_file(_spec(), body, extraction_id=1)
     assert "import pandas as pd" in rendered
-    assert "import numpy as np" not in rendered  # 1 prevention
+    assert "import numpy as np" not in rendered
 
 
 def test_render_plugin_file_threshold_range_from_output_hint() -> None:
@@ -253,7 +242,6 @@ def test_synthesize_raises_banned_import(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(CodegenError) as e:
         synthesize_and_write(_spec(), formula="f", extraction_id=1, source_quote=None)
     assert e.value.code == "banned_import"
-    # No file should have been written.
     assert not (tmp_path / "plugins" / "proposed_my_ind.py").exists()
 
 

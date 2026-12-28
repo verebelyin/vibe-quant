@@ -169,33 +169,6 @@ def test_two_atr_indicators_stop_and_take_profit_bind_to_the_first() -> None:
     assert dsl.stop_loss.indicator == dsl.take_profit.indicator == "atr_20"
 
 
-# Editor indicator spellings that reach a translator branch the catalog rows cannot: the BB->BBANDS
-# alias rename, MACD's legacy fast/slow/signal fold and STOCH's k_period fold. (A row with the
-# registry spelling walks the same branch as the catalog table in test_strategy_editor_operands.)
-_EDITOR_ALIAS_INDICATORS: list[tuple[str, dict[str, Any]]] = [
-    ("BB", {"period": 20, "std_dev": 2}),
-    ("MACD", {"fast": 12, "slow": 26, "signal": 9}),
-    ("STOCH", {"k_period": 14, "d_period": 3}),
-]
-
-
-@pytest.mark.parametrize(
-    ("ind_type", "params"),
-    _EDITOR_ALIAS_INDICATORS,
-    ids=[f"{t}-{'-'.join(p) or 'noparams'}" for t, p in _EDITOR_ALIAS_INDICATORS],
-)
-def test_every_editor_alias_indicator_translates_validates_and_compiles(
-    ind_type: str, params: dict[str, Any]
-) -> None:
-    cfg = _cfg(
-        indicators=[{"type": ind_type, "params": params}],
-        conditions={"entry": [{"left": "price", "operator": ">", "right": ind_type}]},
-    )
-    out = translate_dsl_config(cfg, strategy_name="t_editor_types")
-    dsl = validate_strategy_dict(out)
-    StrategyCompiler().compile_to_module(dsl)
-
-
 def test_bb_maps_to_bbands_keeping_name_and_refs() -> None:
     # The UI sweep builder mirrors the UI-format name `<raw type lowercased>_<period>`,
     # so only the `type` changes, never the generated name.
@@ -276,28 +249,6 @@ def test_bb_alias_still_answers_to_bbands_when_no_native_bbands() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ind_type", "params", "operand", "expected"),
-    [
-        ("BB", {"period": 20, "std_dev": 2}, "BB(20,2)", "bb_20"),
-        ("BBANDS", {"period": 20, "std_dev": 2.0}, "BBANDS(20,2)", "bbands_20"),
-        ("MACD", {"fast_period": 8, "slow_period": 30, "signal_period": 5}, "MACD(8,30,5)", "macd"),
-        ("STOCH", {"period_k": 10, "period_d": 4}, "STOCH(10,4)", "stoch"),
-        ("STOCH", {"period_k": 10, "period_d": 4}, "STOCH(10, 4)", "stoch"),
-    ],
-)
-def test_editor_operands_with_all_params_resolve(
-    ind_type: str, params: dict[str, Any], operand: str, expected: str
-) -> None:
-    cfg = _cfg(
-        indicators=[{"type": ind_type, "params": params}],
-        conditions={"entry": [{"left": "price", "operator": ">", "right": operand}]},
-    )
-    out = translate_dsl_config(cfg, strategy_name="t_operand")
-    assert out["entry_conditions"]["long"] == [f"close > {expected}"]
-    validate_strategy_dict(out)
-
-
-@pytest.mark.parametrize(
     ("ind_type", "params"),
     [
         ("STOCH", {"k_period": 10, "d_period": 4, "period_k": 14, "period_d": 3}),
@@ -373,8 +324,6 @@ def test_unambiguous_refs_survive_next_to_an_ambiguous_one() -> None:
 @pytest.mark.parametrize(
     ("alpha", "operand"),
     [
-        (0.000001, "ADAPTIVE_RSI(14,0.000001)"),  # JavaScript String(1e-6)
-        (0.0000001, "ADAPTIVE_RSI(14,1e-7)"),  # JavaScript String(1e-7) vs Python 1e-07
         (0.8, "ADAPTIVE_RSI(14, 0.80)"),
     ],
 )
@@ -441,7 +390,6 @@ def test_position_mode_and_directional_signal_level_carried() -> None:
 
 
 def test_directional_plain_overrides_carried() -> None:
-    # Pre-existing drop (the translator ignored every top-level risk override); now carried verbatim.
     cfg = _signal_cfg(
         stop_loss_short={"type": "fixed_pct", "percent": 3},
         take_profit_long={"type": "risk_reward", "risk_reward_ratio": 2},

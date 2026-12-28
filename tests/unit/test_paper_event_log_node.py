@@ -152,7 +152,6 @@ def test_record_returns_before_a_stalled_write_finishes(
         writer.release.set()
         future.result(5)
         assert [e.data for e in writer.events] == [{"action": "x"}]
-        assert writer.threads == [writer.threads[0]]
         assert writer.threads[0].startswith(_EVENT_THREAD), writer.threads
     finally:
         writer.release.set()

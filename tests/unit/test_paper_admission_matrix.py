@@ -24,6 +24,7 @@ Production behaviour is unchanged by this file; the mutants that prove the rows
 have teeth are listed in the handoff.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import json
@@ -33,16 +34,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
 
 import vibe_quant.api.routers.paper_trading as paper_router
+from tests.unit.test_audit_paper_api import Ctx, _api_account, _paper_run_count, ctx  # noqa: F401
 from tests.unit.test_audit_paper_node import _config
 from vibe_quant.alerts.telegram import TelegramUnavailableError
-from vibe_quant.api.app import create_app
 from vibe_quant.api.schemas.paper_trading import PaperRestoreRequest, PaperStartRequest
-from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.paper import lineage
 from vibe_quant.paper.account_lock import (
     AccountBusyError,
@@ -50,17 +48,11 @@ from vibe_quant.paper.account_lock import (
     acquire_trader_lock,
 )
 from vibe_quant.paper.cli import run_with_config
-from vibe_quant.paper.config import (
-    BinanceTestnetConfig,
-    ConfigurationError,
-    PaperTradingConfig,
-    account_id,
-)
+from vibe_quant.paper.config import ConfigurationError, PaperTradingConfig
 from vibe_quant.paper.kill_switch_monitor import KillSwitchSnapshot
 from vibe_quant.paper.node import PaperTradingNode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from vibe_quant.paper.persistence import StatePersistence
@@ -128,74 +120,6 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return db
 
 
-class Ctx:
-    """The API rig: real router over an in-process state DB and job manager."""
-
-    def __init__(
-        self,
-        app: Any,
-        ac: AsyncClient,
-        state: StateManager,
-        jobs: BacktestJobManager,
-        tmp: Path,
-    ) -> None:
-        self.app = app
-        self.ac = ac
-        self.state = state
-        self.jobs = jobs
-        self.tmp = tmp
-        self.launched: list[list[str]] = []
-        self.strategy_id = state.create_strategy("test_strategy", DSL)
-        self.validation_run = state.create_backtest_run(
-            strategy_id=self.strategy_id,
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="1h",
-            start_date="2024-01-01",
-            end_date="2024-12-31",
-            parameters={"rsi_14_period": 21},
-        )
-        state.update_backtest_run_status(self.validation_run, "completed")
-
-    def activate(self, run_id: int) -> None:
-        self.jobs.conn.execute(
-            """INSERT OR REPLACE INTO background_jobs
-               (run_id, pid, job_type, status, started_at, heartbeat_at)
-               VALUES (?, 4242, 'paper', 'running', datetime('now'), datetime('now'))""",
-            (run_id,),
-        )
-        self.jobs.conn.commit()
-
-
-@pytest.fixture()
-async def ctx(tmp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ctx]:
-    app = create_app()
-    state = StateManager(db_path=tmp_db)
-    _ = state.conn
-    jobs = BacktestJobManager(db_path=tmp_db)
-    ws = ConnectionManager()
-    await ws.start()
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        c = Ctx(app, ac, state, jobs, tmp_path)
-
-        def fake_start_job(
-            run_id: int, job_type: str, command: list[str], log_file: str | None = None
-        ) -> int:
-            c.launched.append(command)
-            c.activate(run_id)
-            return 4242
-
-        monkeypatch.setattr(jobs, "start_job", fake_start_job)
-        yield c
-    await ws.stop()
-    jobs.close()
-    state.close()
-
-
 @pytest.fixture()
 def seeded(tmp_path: Path) -> dict[str, Any]:
     """A strategy plus a completed validation run, so a node can be built."""
@@ -240,32 +164,18 @@ class _FirstReadMonitor:
 # ----------------------------------------------------------------- API helpers
 
 
-def _api_account(api_key: str = "tk", *, testnet: bool = True) -> str:
-    return account_id(BinanceTestnetConfig(api_key=api_key, api_secret="ts", testnet=testnet))
-
-
-def _paper_run_count(state: StateManager) -> int:
-    row = state.conn.execute(
-        "SELECT COUNT(*) FROM backtest_runs WHERE run_mode = 'paper'"
-    ).fetchone()
-    assert row is not None
-    return int(row[0])
-
-
 def _assert_api_refused(
     ctx: Ctx,
     response: Any,
     *,
     status: int,
     detail: str,
-    runs_before: int = 0,
-    launches_before: int = 0,
 ) -> None:
     """The refusal's full contract: status, detail, no new run row, no new launch."""
     assert response.status_code == status, response.text
     assert response.json()["detail"] == detail
-    assert _paper_run_count(ctx.state) == runs_before
-    assert len(ctx.launched) == launches_before
+    assert _paper_run_count(ctx.state) == 0
+    assert len(ctx.launched) == 0
 
 
 # ----------------------------------------------------------- API refusal rows
@@ -559,7 +469,6 @@ async def test_cli_live_without_confirmation_leaves_the_run_row_untouched(
 async def test_cli_live_start_fresh_without_confirm_fresh_live_leaves_the_run_row_untouched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The T3 start_fresh text at the CLI; only the no-checkpoint row persists."""
     db_path = tmp_path / "state.db"
     run_id = _paper_run_row(db_path)
     config_path = tmp_path / "fresh.json"

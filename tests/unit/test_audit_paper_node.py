@@ -30,7 +30,6 @@ from tests.unit.test_audit_paper_guard import (
 )
 from vibe_quant.data.catalog import create_instrument, get_bar_type
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper.config import (
     BinanceTestnetConfig,
     ConfigurationError,
@@ -38,7 +37,7 @@ from vibe_quant.paper.config import (
     SizingModuleConfig,
 )
 from vibe_quant.paper.guard import GuardState, HaltReason
-from vibe_quant.paper.node import NodeState, PaperTradingNode
+from vibe_quant.paper.node import NodeState, PaperTradingNode, ResolvedRunConfig
 from vibe_quant.paper.persistence import PaperCommandQueue
 from vibe_quant.reconciliation import load_trades
 
@@ -82,7 +81,6 @@ def _dispose_engines() -> Any:
     yield
     while _ENGINES:
         eng = _ENGINES.pop()
-        retain_log_guard(eng)
         eng.dispose()
 
 
@@ -225,7 +223,7 @@ async def test_validated_run_params_and_leverage_reach_live_config(
     node = PaperTradingNode(_config(seeded))
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.symbols == ["BTCUSDT"]
         assert resolved.strategy_params == {"rsi_14_period": 21, "take_profit_risk_reward": 3.0}
@@ -247,7 +245,7 @@ async def test_validated_run_params_and_leverage_reach_live_config(
         assert exec_cfg.futures_margin_types == {
             BinanceSymbol("BTCUSDT"): BinanceFuturesMarginType.CROSS
         }
-        assert tn.trader.actors == [node.guard], "guard actor registered before strategies"
+        assert tn.trader.actors == [node._guard], "guard actor registered before strategies"
         assert tn.trader.strategies == node._compiled_strategies
 
         assert node._journal.writer is not None
@@ -271,8 +269,8 @@ async def test_sizing_override_shows_in_config_diff(
     node = PaperTradingNode(cfg)
     await node._initialize()
     try:
-        assert node.resolved_config is not None
-        diff = {d["field"]: (d["validated"], d["paper"]) for d in node.resolved_config.diff}
+        assert node._resolved is not None
+        diff = {d["field"]: (d["validated"], d["paper"]) for d in node._resolved.diff}
         assert diff == {
             "strategy_params.risk_per_trade": (None, 0.01),
             "leverage": (5.0, 3),
@@ -515,6 +513,7 @@ def _engine_node(seeded: dict[str, Any], strategy: NaiveStrategy) -> tuple[Any, 
     node._journal.telegram = _FakeTelegram()  # type: ignore[assignment]
     node._journal.writer = EventWriter(run_id="PAPER-007", base_path=seeded["tmp"] / "logs")
     node._compiled_strategies = [strategy]
+    node._resolved = ResolvedRunConfig(["BTCUSDT"], {}, 10, "CROSSED")
     guard = node._build_guard(engine.kernel.risk_engine)
     node._guard = guard
     engine.add_actor(

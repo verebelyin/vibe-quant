@@ -94,7 +94,6 @@ def test_distant_identical_behaviour_merges_into_one_group(
 def test_distant_different_behaviour_stays_two_groups(
     monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """Distant genomes with different metrics are still two groups (unchanged)."""
     a, b = _chrom(), _distant_chrom()
     assert chromosome_distance(a, b) >= _MIN_DIST
     fit_a = _fit(sharpe_ratio=2.0, mtm_daily_returns=_series(5.0))

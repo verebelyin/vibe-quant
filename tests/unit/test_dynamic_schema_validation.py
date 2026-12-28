@@ -1,10 +1,8 @@
 """Dynamic schema validation regression tests (P5).
 
-After P5 the DSL parser's indicator-type validator reads from
-``indicator_registry`` at validation time instead of checking a static
-``VALID_INDICATOR_TYPES`` frozenset. These tests pin the new contract so
-the plugin discovery flow (P6+) can rely on "spec registered -> parser
-accepts the name" holding.
+A spec registered in ``indicator_registry`` is accepted at validation time, so
+the plugin discovery flow (P6+) can rely on "spec registered -> parser accepts
+the name" holding.
 """
 
 from __future__ import annotations

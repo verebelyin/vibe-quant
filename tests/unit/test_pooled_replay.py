@@ -190,7 +190,6 @@ async def test_pooled_children_replay_the_headline_exactly(tmp_path: Path, grid:
         assert row["total_return"] == head["full_range_return_pct"]
         assert row["max_drawdown"] == head["full_range_max_dd"]
         assert row["profit_factor"] == head["full_range_pf"]
-        # R26: the child's row records the pooled evaluation's cost edge, every column set.
         from vibe_quant.metrics import cost_edge_columns
 
         columns = {k: row[k] for k in COST_EDGE_KEYS}
@@ -213,7 +212,6 @@ async def test_pooled_children_replay_the_headline_exactly(tmp_path: Path, grid:
 def test_pooled_child_evaluator_error_fails_without_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GATES-13: an evaluator error is a failed child; no numbers are persisted."""
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
     from vibe_quant.dsl.translator import translate_dsl_config

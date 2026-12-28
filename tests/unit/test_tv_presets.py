@@ -41,7 +41,7 @@ def test_every_port_has_twenty_valid_presets(port_dir: Path) -> None:
         values = entry["values"]
         assert isinstance(values, dict) and set(values) <= declared
         full = {**port.defaults(), **values}
-        port.check_values(full)
+        port.canonical_values(full)
         port.render(full)
 
 
@@ -181,13 +181,10 @@ def test_clip_window_starts_the_day_after_the_first_close() -> None:
 
 
 def test_bh_return_is_last_close_over_the_close_before_start() -> None:
-    def day(d: date) -> int:
-        return (d - date(1970, 1, 1)).days
-
     closes = {
-        day(date(2025, 12, 31)): 100.0,
-        day(date(2026, 1, 1)): 105.0,
-        day(date(2026, 1, 9)): 150.0,
+        (date(2025, 12, 31) - grid.EPOCH).days: 100.0,
+        (date(2026, 1, 1) - grid.EPOCH).days: 105.0,
+        (date(2026, 1, 9) - grid.EPOCH).days: 150.0,
     }
     assert grid.bh_return(closes, date(2026, 1, 1), date(2026, 1, 10)) == 0.5
     assert grid.bh_return(closes, date(2026, 1, 2), date(2026, 1, 10)) == 150.0 / 105.0 - 1.0

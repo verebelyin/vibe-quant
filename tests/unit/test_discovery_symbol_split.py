@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tests.unit.test_symbol_agg import _m as _metrics
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.fitness import _evaluate_single, evaluate_population
 from vibe_quant.errors import DataUnavailableError
@@ -14,19 +15,6 @@ from .test_fitness import _make_chromosome
 
 SYMS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 MIN_TRADES = 10
-
-
-def _metrics(sharpe: float, ret: float, trades: int) -> dict[str, float | int]:
-    return {
-        "sharpe_ratio": sharpe,
-        "max_drawdown": 0.1,
-        "profit_factor": 1.5,
-        "total_trades": trades,
-        "total_return": ret,
-        "skewness": 0.1,
-        "kurtosis": 3.5,
-        "trade_returns": (0.01, -0.02),  # type: ignore[dict-item]
-    }
 
 
 PER_SYMBOL = {

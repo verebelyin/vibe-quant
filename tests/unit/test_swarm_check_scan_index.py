@@ -13,30 +13,24 @@ not three times each.
 
 from __future__ import annotations
 
-import importlib.util
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.conftest import git as _git
+from tests.unit.conftest import git_env as _git_env
+from tests.unit.conftest import load_script
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "agents" / "swarm_check.py"
-if "swarm_check" in sys.modules:
-    swarm_check = sys.modules["swarm_check"]
-else:
-    _spec = importlib.util.spec_from_file_location("swarm_check", _SCRIPT)
-    assert _spec is not None and _spec.loader is not None
-    swarm_check = importlib.util.module_from_spec(_spec)
-    sys.modules["swarm_check"] = swarm_check
-    _spec.loader.exec_module(swarm_check)
+swarm_check = load_script("swarm_check", _SCRIPT)
 
 
 @pytest.fixture(autouse=True)
@@ -156,34 +150,6 @@ class TestCacheInvalidation:
 
         (repo / "tests" / "unit" / "test_other.py").write_text("import vibe_quant.foo\n")
         assert _plan(repo, ["vibe_quant/foo.py"]).explicit == {"tests/unit/test_other.py"}
-
-
-# --------------------------------------------------------------------------- git spawns
-
-_GIT_ENV_OVERRIDES = {
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_AUTHOR_NAME": "cache",
-    "GIT_AUTHOR_EMAIL": "cache@test",
-    "GIT_COMMITTER_NAME": "cache",
-    "GIT_COMMITTER_EMAIL": "cache@test",
-}
-
-
-def _git_env() -> dict[str, str]:
-    drop = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-    env = {k: v for k, v in os.environ.items() if k not in drop}
-    env.update(_GIT_ENV_OVERRIDES)
-    return env
-
-
-def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, check=True,
-        env=_git_env(),
-    )  # fmt: skip
-    return out.stdout
 
 
 def _template_repo() -> Path:

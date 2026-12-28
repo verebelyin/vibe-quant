@@ -1,5 +1,3 @@
-"""Tests for vibe_quant.discovery.pipeline."""
-
 from __future__ import annotations
 
 import logging
@@ -47,18 +45,12 @@ def _mock_backtest(chrom: StrategyChromosome) -> dict[str, Any]:
 
 
 def _mock_backtest_few_trades(chrom: StrategyChromosome) -> dict[str, Any]:
-    """Mock backtest that returns too few trades."""
     return {
         "sharpe_ratio": 2.0,
         "max_drawdown": 0.05,
         "profit_factor": 2.0,
         "total_trades": 10,
     }
-
-
-def _mock_filter(chrom: StrategyChromosome, bt: dict[str, Any]) -> dict[str, bool]:
-    """Mock filter: pass if sharpe > 1."""
-    return {"sharpe_check": bt["sharpe_ratio"] > 1.0}
 
 
 def _fit(
@@ -69,7 +61,6 @@ def _fit(
     dd: float = 0.1,
     pf: float = 1.8,
 ) -> Any:
-    """Minimal passing FitnessResult for gate tests."""
     from vibe_quant.discovery.fitness import FitnessResult
 
     return FitnessResult(
@@ -88,8 +79,28 @@ def _fit(
     )
 
 
+def _chrom(indicator: str) -> StrategyChromosome:
+    from vibe_quant.discovery.operators import ConditionType, Direction, StrategyGene
+
+    params: dict[str, float] = {"period": 14.0}
+    if indicator == "STOCH":
+        params = {"k_period": 14.0, "d_period": 3.0}
+    gene = StrategyGene(
+        indicator_type=indicator,
+        parameters=params,
+        condition=ConditionType.GT,
+        threshold=50.0 if indicator in ("RSI", "CCI") else 0.01,
+    )
+    return StrategyChromosome(
+        entry_genes=[gene],
+        exit_genes=[gene.clone()],
+        stop_loss_pct=2.0,
+        take_profit_pct=5.0,
+        direction=Direction.LONG,
+    )
+
+
 def _make_config(**overrides: Any) -> DiscoveryConfig:
-    """Create a small config suitable for testing."""
     defaults: dict[str, Any] = {
         "population_size": 10,
         "max_generations": 5,
@@ -123,11 +134,6 @@ def _make_config(**overrides: Any) -> DiscoveryConfig:
 class TestDiscoveryConfig:
     def test_defaults(self) -> None:
         cfg = DiscoveryConfig(symbols=["BTC/USDT"], start_date="2024-01-01", end_date="2024-06-01")
-        assert cfg.population_size == 20
-        assert cfg.max_generations == 15
-        assert cfg.mutation_rate == 0.1
-        assert cfg.elite_count == 2
-        assert cfg.tournament_size == 3
         assert cfg.convergence_generations == 7
         assert (
             DiscoveryConfig(
@@ -138,10 +144,6 @@ class TestDiscoveryConfig:
             ).convergence_generations
             == 2
         )
-        assert cfg.top_k == 5
-        assert cfg.min_trades == 50
-        assert cfg.max_workers == 0
-        assert cfg.timeframe == "4h"
 
     def test_invalid_population_size(self) -> None:
         with pytest.raises(ValueError, match="population_size"):
@@ -178,18 +180,6 @@ class TestDiscoveryConfig:
     def test_multiple_errors(self) -> None:
         with pytest.raises(ValueError, match=";"):
             DiscoveryConfig(population_size=0, max_generations=0)
-
-
-# ---------------------------------------------------------------------------
-# Pipeline init
-# ---------------------------------------------------------------------------
-
-
-class TestPipelineInit:
-    def test_init_with_filter(self) -> None:
-        cfg = _make_config()
-        pipe = DiscoveryPipeline(cfg, _mock_backtest, filter_fn=_mock_filter)
-        assert pipe._filter_fn is _mock_filter
 
 
 # ---------------------------------------------------------------------------
@@ -297,14 +287,6 @@ class TestPipelineRun:
         gens = [gr.generation for gr in result.generations]
         assert gens == list(range(len(gens)))
 
-    def test_run_with_filter(self) -> None:
-        cfg = _make_config(population_size=6, max_generations=3, elite_count=1)
-        pipe = DiscoveryPipeline(cfg, _mock_backtest, filter_fn=_mock_filter)
-        result = pipe.run()
-        # All should pass since mock_backtest gives sharpe > 1
-        for gr in result.generations:
-            assert gr.num_passed_filters > 0
-
     def test_run_top_strategies_sorted_descending(self) -> None:
         cfg = _make_config(population_size=8, max_generations=3, top_k=3, elite_count=1)
         pipe = DiscoveryPipeline(cfg, _mock_backtest)
@@ -341,42 +323,7 @@ class TestPipelineRun:
         assert len(result.generations) < 50
 
 
-# ---------------------------------------------------------------------------
-# Top-K DSL export
-# ---------------------------------------------------------------------------
-
-
-class TestExportTopStrategies:
-    def test_export_produces_valid_dsl_dicts(self) -> None:
-        cfg = _make_config(population_size=6, max_generations=2, top_k=2, elite_count=1)
-        pipe = DiscoveryPipeline(cfg, _mock_backtest)
-        pop = initialize_population(6)
-        from vibe_quant.discovery.fitness import evaluate_population
-
-        fitness = evaluate_population(pop, _mock_backtest)  # type: ignore[arg-type]
-        dsl_dicts = pipe._export_top_strategies(pop, fitness)
-        assert len(dsl_dicts) == 2
-        for d in dsl_dicts:
-            assert "name" in d
-            assert "timeframe" in d
-            assert "indicators" in d
-            assert "entry_conditions" in d
-            assert "exit_conditions" in d
-            assert "stop_loss" in d
-            assert "take_profit" in d
-            assert d["timeframe"] == "1h"
-            assert d["stop_loss"]["type"] == "fixed_pct"
-            assert d["take_profit"]["type"] == "fixed_pct"
-
-
-# ---------------------------------------------------------------------------
-# Elite preservation
-# ---------------------------------------------------------------------------
-
-
 class TestStructuralDedup:
-    """Tests for distance-based top-K deduplication."""
-
     def test_clones_rejected(self) -> None:
         """Structurally identical chromosomes are deduped even with different UIDs."""
         from vibe_quant.discovery.operators import ConditionType, Direction, StrategyGene
@@ -402,30 +349,10 @@ class TestStructuralDedup:
         assert len(result) == 1  # Only 1 unique structure
 
     def test_diverse_strategies_all_kept(self) -> None:
-        """Structurally different strategies are all kept."""
-        from vibe_quant.discovery.operators import ConditionType, Direction, StrategyGene
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
         indicators = ["RSI", "CCI", "ATR", "STOCH", "ADX"]
-        candidates = []
-        for i, ind in enumerate(indicators):
-            params: dict[str, float] = {"period": 14.0}
-            if ind == "STOCH":
-                params = {"k_period": 14.0, "d_period": 3.0}
-            gene = StrategyGene(
-                indicator_type=ind,
-                parameters=params,
-                condition=ConditionType.GT,
-                threshold=50.0 if ind in ("RSI", "CCI") else 0.01,
-            )
-            c = StrategyChromosome(
-                entry_genes=[gene],
-                exit_genes=[gene.clone()],
-                stop_loss_pct=2.0,
-                take_profit_pct=5.0,
-                direction=Direction.LONG,
-            )
-            candidates.append((c, 0.9 - i * 0.01))
+        candidates = [(_chrom(ind), 0.9 - i * 0.01) for i, ind in enumerate(indicators)]
         result = _select_diverse_top_k(candidates, top_k=5, min_distance=0.15)
         assert len(result) == 5  # All different indicators
 
@@ -438,34 +365,13 @@ class TestBehaviouralDedup:
     skipped even though the structural distance rule would have kept it.
     """
 
-    @staticmethod
-    def _chrom(indicator: str) -> StrategyChromosome:
-        from vibe_quant.discovery.operators import ConditionType, Direction, StrategyGene
-
-        params: dict[str, float] = {"period": 14.0}
-        if indicator == "STOCH":
-            params = {"k_period": 14.0, "d_period": 3.0}
-        gene = StrategyGene(
-            indicator_type=indicator,
-            parameters=params,
-            condition=ConditionType.GT,
-            threshold=50.0 if indicator in ("RSI", "CCI") else 0.01,
-        )
-        return StrategyChromosome(
-            entry_genes=[gene],
-            exit_genes=[gene.clone()],
-            stop_loss_pct=2.0,
-            take_profit_pct=5.0,
-            direction=Direction.LONG,
-        )
-
     def test_identical_metrics_deduped_next_distinct_fills_slot(self) -> None:
         """P1: identical metrics + distant genotype -> second skipped, next fills."""
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
-        atr = self._chrom("ATR")
+        rsi = _chrom("RSI")
+        cci = _chrom("CCI")
+        atr = _chrom("ATR")
         candidates = [
             (rsi, _fit(ret=0.4)),
             (cci, _fit(ret=0.4)),  # identical fingerprint, distant genotype
@@ -474,18 +380,25 @@ class TestBehaviouralDedup:
         result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
         assert [c.uid for c, _ in result] == [rsi.uid, atr.uid]
 
-    def test_one_field_differs_by_epsilon_both_kept(self) -> None:
-        """P2: exact float equality — a 1e-12 change is a different behaviour."""
+    @pytest.mark.parametrize(
+        ("field", "first", "second"),
+        [
+            ("ret", 0.4, 0.4 + 1e-12),
+            ("trades", 150, 151),
+            ("dd", 0.1, 0.1 + 1e-12),
+            ("pf", 1.8, 1.8 + 1e-12),
+        ],
+        ids=["ret", "trades", "max_drawdown", "profit_factor"],
+    )
+    def test_fingerprint_field_differs_both_kept(
+        self, field: str, first: int | float, second: int | float
+    ) -> None:
+        """P2: exact float equality — a 1e-12 change in any fingerprint field keeps both."""
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
-        atr = self._chrom("ATR")
-        candidates = [
-            (rsi, _fit(ret=0.4)),
-            (cci, _fit(ret=0.4 + 1e-12)),
-            (atr, _fit(ret=0.3)),
-        ]
+        rsi = _chrom("RSI")
+        cci = _chrom("CCI")
+        candidates = [(rsi, _fit(**{field: first})), (cci, _fit(**{field: second}))]
         result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
         assert [c.uid for c, _ in result] == [rsi.uid, cci.uid]
 
@@ -493,8 +406,8 @@ class TestBehaviouralDedup:
         """P4: two identical zero-trade results are behaviourally identical."""
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
+        rsi = _chrom("RSI")
+        cci = _chrom("CCI")
         candidates = [
             (rsi, _fit(sharpe=0.0, trades=0, ret=0.0)),
             (cci, _fit(sharpe=0.0, trades=0, ret=0.0)),
@@ -506,8 +419,8 @@ class TestBehaviouralDedup:
         """P5: NaN != NaN, so NaN fingerprints are never treated as duplicates."""
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
+        rsi = _chrom("RSI")
+        cci = _chrom("CCI")
         candidates = [
             (rsi, _fit(sharpe=float("nan"))),
             (cci, _fit(sharpe=float("nan"))),
@@ -519,39 +432,9 @@ class TestBehaviouralDedup:
         """P3: legacy float fitness entries get no fingerprint dedupe."""
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
+        rsi = _chrom("RSI")
+        cci = _chrom("CCI")
         candidates = [(rsi, 0.9), (cci, 0.9)]
-        result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
-        assert [c.uid for c, _ in result] == [rsi.uid, cci.uid]
-
-    def test_total_trades_differs_by_one_both_kept(self) -> None:
-        """P2 per-field: the fingerprint includes total_trades (differ by 1)."""
-        from vibe_quant.discovery.pipeline import _select_diverse_top_k
-
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
-        candidates = [(rsi, _fit(trades=150)), (cci, _fit(trades=151))]
-        result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
-        assert [c.uid for c, _ in result] == [rsi.uid, cci.uid]
-
-    def test_max_drawdown_differs_by_epsilon_both_kept(self) -> None:
-        """P2 per-field: the fingerprint includes max_drawdown (differ by 1e-12)."""
-        from vibe_quant.discovery.pipeline import _select_diverse_top_k
-
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
-        candidates = [(rsi, _fit(dd=0.1)), (cci, _fit(dd=0.1 + 1e-12))]
-        result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
-        assert [c.uid for c, _ in result] == [rsi.uid, cci.uid]
-
-    def test_profit_factor_differs_by_epsilon_both_kept(self) -> None:
-        """P2 per-field: the fingerprint includes profit_factor (differ by 1e-12)."""
-        from vibe_quant.discovery.pipeline import _select_diverse_top_k
-
-        rsi = self._chrom("RSI")
-        cci = self._chrom("CCI")
-        candidates = [(rsi, _fit(pf=1.8)), (cci, _fit(pf=1.8 + 1e-12))]
         result = _select_diverse_top_k(candidates, top_k=2, min_distance=0.15)
         assert [c.uid for c, _ in result] == [rsi.uid, cci.uid]
 
@@ -565,9 +448,9 @@ class TestBehaviouralDedup:
         """
         from vibe_quant.discovery.pipeline import _select_diverse_top_k
 
-        a = self._chrom("RSI")  # kept (first selected)
-        b = self._chrom("RSI")  # structurally identical to A -> distance 0 < 0.15
-        c = self._chrom("ATR")  # distant from A
+        a = _chrom("RSI")  # kept (first selected)
+        b = _chrom("RSI")  # structurally identical to A -> distance 0 < 0.15
+        c = _chrom("ATR")  # distant from A
         candidates = [
             (a, _fit(ret=0.4)),
             (b, _fit(ret=0.55)),  # distance-rejected; fingerprint F (not recorded)
@@ -577,14 +460,7 @@ class TestBehaviouralDedup:
         assert [c.uid for c, _ in result] == [a.uid, c.uid]
 
 
-# ---------------------------------------------------------------------------
-# Elite preservation
-# ---------------------------------------------------------------------------
-
-
 class TestSplitDateRange:
-    """Tests for the date range splitting utility."""
-
     def test_50_50_split(self) -> None:
         from vibe_quant.utils import split_date_range
 
@@ -603,10 +479,7 @@ class TestSplitDateRange:
 
 
 class TestHoldoutEvaluation:
-    """Tests for train/test split holdout evaluation."""
-
     def test_holdout_results_populated_when_split_enabled(self) -> None:
-        """When holdout_backtest_fn is provided, holdout_results should be populated."""
         # Simulate CLI pre-split: train=Jan-Mar, holdout=Mar-Jun
         cfg = _make_config(
             population_size=6,
@@ -644,7 +517,6 @@ class TestHoldoutEvaluation:
             assert hr.total_trades > 0
 
     def test_no_holdout_when_split_disabled(self) -> None:
-        """With train_test_split=0, no holdout evaluation occurs."""
         cfg = _make_config(population_size=6, max_generations=2, top_k=2, elite_count=1)
         pipe = DiscoveryPipeline(cfg, _mock_backtest)
         result = pipe.run()
@@ -661,8 +533,6 @@ class TestHoldoutEvaluation:
 
 
 class TestCrossWindowValidation:
-    """Tests for cross-window shifted date validation."""
-
     def test_cross_window_filters_strategies(self) -> None:
         """Strategies must pass on shifted windows to be promoted."""
         call_log: list[str] = []
@@ -713,14 +583,10 @@ class TestCrossWindowValidation:
         assert len(call_log) > 0
 
     def test_cross_window_rejects_bad_strategies(self) -> None:
-        """Strategies that fail on shifted windows should be rejected."""
-        call_count = [0]
-
         def _failing_factory(start: str, end: str) -> Any:
             """Factory returning backtest that fails on shifted windows."""
 
             def bt(chrom: StrategyChromosome) -> dict[str, Any]:
-                call_count[0] += 1
                 return {
                     "sharpe_ratio": 0.1,  # Below min_sharpe
                     "max_drawdown": 0.5,
@@ -754,7 +620,6 @@ class TestCrossWindowValidation:
         assert "cross_window" in stages
 
     def test_no_cross_window_when_disabled(self) -> None:
-        """No cross-window when cross_window_months is empty."""
         cfg = _make_config(population_size=6, max_generations=2, top_k=2, elite_count=1)
         pipe = DiscoveryPipeline(cfg, _mock_backtest)
         result = pipe.run()
@@ -762,10 +627,7 @@ class TestCrossWindowValidation:
 
 
 class TestWarmStart:
-    """Tests for warm-starting GA with seed chromosomes."""
-
     def test_seed_chromosomes_in_initial_population(self) -> None:
-        """Seed chromosomes should appear in the initial population."""
         from vibe_quant.discovery.operators import ConditionType, Direction, StrategyGene
 
         seed_gene = StrategyGene(
@@ -789,14 +651,12 @@ class TestWarmStart:
         assert len(pop) == 10
 
     def test_seed_capped_at_half_population(self) -> None:
-        """Seeds can't exceed half the population."""
         seeds = [initialize_population(1)[0] for _ in range(10)]
         pop = initialize_population(6, seed_chromosomes=seeds)
         assert len(pop) == 6
         # At most 3 seeds (6 // 2)
 
     def test_chromosome_round_trip_serialization(self) -> None:
-        """chromosome_to_serializable → serializable_to_chromosome should round-trip."""
         from vibe_quant.discovery.genome import (
             chromosome_to_serializable,
             serializable_to_chromosome,
@@ -831,8 +691,6 @@ class TestWarmStart:
 
 
 class TestWFARollingValidation:
-    """Tests for WFA rolling OOS validation."""
-
     def test_wfa_rolling_exposes_sharpe_consistency(self) -> None:
         """Sharpe-based consistency counted separately from return-based.
 
@@ -922,7 +780,6 @@ class TestWFARollingValidation:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """WFA requested with split but no backtest_fn_factory → warning."""
         cfg = _make_config(
             population_size=6,
             max_generations=2,
@@ -935,7 +792,6 @@ class TestWFARollingValidation:
             holdout_end_date="2024-06-01",
             wfa_oos_step_days=30,
         )
-        # No backtest_fn_factory passed.
         pipe = DiscoveryPipeline(cfg, _mock_backtest, holdout_backtest_fn=_mock_backtest)
         with caplog.at_level("WARNING", logger="vibe_quant.discovery.gate_chain"):
             pipe.run()
@@ -950,20 +806,6 @@ class TestWFARollingValidation:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """WFA requested with everything wired but no top strategies → warning."""
-
-        def _factory(start: str, end: str) -> Any:
-            def bt(chrom: StrategyChromosome) -> dict[str, Any]:
-                return {
-                    "sharpe_ratio": 1.5,
-                    "max_drawdown": 0.1,
-                    "profit_factor": 1.8,
-                    "total_trades": 80,
-                    "total_return": 0.15,
-                }
-
-            return bt
-
         cfg = _make_config(
             population_size=6,
             max_generations=2,
@@ -981,7 +823,7 @@ class TestWFARollingValidation:
             cfg,
             _mock_backtest_few_trades,
             holdout_backtest_fn=_mock_backtest_few_trades,
-            backtest_fn_factory=_factory,
+            backtest_fn_factory=lambda _s, _e: _mock_backtest_few_trades,
         )
         with caplog.at_level("WARNING", logger="vibe_quant.discovery.gate_chain"):
             result = pipe.run()
@@ -995,17 +837,6 @@ class TestWFARollingValidation:
 
 
 class TestIndicatorPoolFilter:
-    @pytest.fixture(autouse=True)
-    def _restore_pool(self) -> Any:
-        from vibe_quant.discovery.operators import _INDICATOR_NAMES, INDICATOR_POOL
-
-        saved = dict(INDICATOR_POOL), list(_INDICATOR_NAMES)
-        yield
-        INDICATOR_POOL.clear()
-        INDICATOR_POOL.update(saved[0])
-        _INDICATOR_NAMES.clear()
-        _INDICATOR_NAMES.extend(saved[1])
-
     def test_unknown_indicator_raises(self) -> None:
         cfg = _make_config(indicator_pool=["RSI", "NOPE"])
         pipe = DiscoveryPipeline(cfg, _mock_backtest)

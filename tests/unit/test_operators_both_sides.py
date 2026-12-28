@@ -354,7 +354,6 @@ def test_entropy_counts_short_genes() -> None:
     c.short_exit_genes = [StrategyGene("CCI", {"period": 20.0}, ConditionType.LT, -100.0)]
     after = population_entropy([c, b])
 
-    assert before != after
     assert after > before
 
 

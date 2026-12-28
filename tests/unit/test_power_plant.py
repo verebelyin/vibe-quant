@@ -44,10 +44,10 @@ def make_klines(n_minutes: int = 40 * 1440, seed: int = 11, sigma: float = 0.001
     )
 
 
-def window(k: plant.Klines, a_bars: int = 10, b_bars: int | None = None) -> dict[str, int]:
-    """plant_start / plant_end (ms) a_bars into the series and b_bars (default: near end)."""
+def window(k: plant.Klines, a_bars: int = 10) -> dict[str, int]:
+    """plant_start / plant_end (ms) a_bars into the series and near its end."""
     n4 = len(k.open_time) // BAR4H_MIN
-    b = n4 - 2 if b_bars is None else b_bars
+    b = n4 - 2
     return {
         "plant_start_ms": int(k.open_time[0]) + a_bars * BAR4H_MIN * MIN_MS,
         "plant_end_ms": int(k.open_time[0]) + b * BAR4H_MIN * MIN_MS,
@@ -110,7 +110,7 @@ def test_drift_minutes_and_union() -> None:
     w = window(k)
     res = plant.plant_drift(k, delta=DELTA, kappa=KAPPA, **w)
     trig = res.report.trigger_close_ms
-    span = plant.DRIFT_MIN * MIN_MS
+    span = plant.DRIFT_BARS * plant.BAR_MIN * MIN_MS
     t = k.open_time
     step = np.diff(level(k, res), prepend=0.0)
     inwin = (t > w["plant_start_ms"]) & (t < w["plant_end_ms"])
@@ -132,7 +132,7 @@ def test_drift_minutes_and_union() -> None:
     assert iso, "fixture needs an isolated trigger"
     c = trig[iso[0]]
     mine = (t >= c) & (t < c + span) & inwin
-    assert mine.sum() == plant.DRIFT_MIN
+    assert mine.sum() == plant.DRIFT_BARS * plant.BAR_MIN
     assert t[mine][0] == c  # first minute with open_time >= trigger close
     np.testing.assert_allclose(step[mine], DELTA - KAPPA, rtol=0, atol=1e-12)
 

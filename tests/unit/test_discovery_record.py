@@ -225,10 +225,6 @@ def put(
         state.conn.commit()
 
 
-def with_champions(extra: dict[str, object], *champions: object) -> dict[str, object]:
-    return {**extra, "top_strategies": list(champions)}
-
-
 def err(status: int, detail: str) -> tuple[object, ...]:
     return ("err", status, detail)
 

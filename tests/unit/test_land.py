@@ -42,6 +42,15 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _try_merge(repo: Path, branch: str) -> int:
+    return subprocess.run(
+        ["git", "-C", str(repo), "merge", "--no-edit", branch],
+        capture_output=True,
+        text=True,
+        env=_ENV,
+    ).returncode
+
+
 def _write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text)
@@ -96,61 +105,10 @@ def _build_adjacent_job(repo: Path) -> None:
     _git(repo, "commit", "-qm", "main moves")
     _git(repo, "checkout", "-qb", "job")
     _git(repo, "merge", "-q", "--no-edit", "ta")
-    merge = subprocess.run(
-        ["git", "-C", str(repo), "merge", "--no-edit", "tb"],
-        capture_output=True,
-        text=True,
-        env=_ENV,
-    )
-    assert merge.returncode != 0  # adjacent edits conflict
+    assert _try_merge(repo, "tb") != 0  # adjacent edits conflict
     _write(repo, "SPEC.md", "l1\nl2a\nl3b\nl4\nl5\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "merge tb")
-    _git(repo, "checkout", "-q", "main")
-
-
-def _build_mixed_job(repo: Path) -> None:
-    """main: SPEC.md and NOTES.md l1..l5; ta edits l2 of both and tb edits l3 of both
-    (adjacent lines: applying tb after ta conflicts on BOTH files); tc, landed after tb,
-    edits only NOTES.md. The verified job branch is a hand-resolved merge of all three."""
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    base = "l1\nl2\nl3\nl4\nl5\n"
-    _write(repo, "SPEC.md", base)
-    _write(repo, "NOTES.md", base)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "init")
-    _git(repo, "checkout", "-qb", "ta")
-    _write(repo, "SPEC.md", "l1\nl2a\nl3\nl4\nl5\n")
-    _write(repo, "NOTES.md", "l1\nl2a\nl3\nl4\nl5\n")
-    _git(repo, "commit", "-qam", "wip ta")
-    _git(repo, "checkout", "-q", "main")
-    _git(repo, "checkout", "-qb", "tb")
-    _write(repo, "SPEC.md", "l1\nl2\nl3b\nl4\nl5\n")
-    _write(repo, "NOTES.md", "l1\nl2\nl3b\nl4\nl5\n")
-    _git(repo, "commit", "-qam", "wip tb")
-    _git(repo, "checkout", "-q", "main")
-    _git(repo, "checkout", "-qb", "tc")  # later than tb; touches only NOTES.md
-    _write(repo, "NOTES.md", "l1\nl2\nl3\nl4\nl5c\n")
-    _git(repo, "commit", "-qam", "wip tc")
-    _git(repo, "checkout", "-q", "main")
-    _write(repo, "moved.py", "M = 1\n")  # main moved on after the forks
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "main moves")
-    _git(repo, "checkout", "-qb", "job")
-    _git(repo, "merge", "-q", "--no-edit", "ta")
-    merge = subprocess.run(
-        ["git", "-C", str(repo), "merge", "--no-edit", "tb"],
-        capture_output=True,
-        text=True,
-        env=_ENV,
-    )
-    assert merge.returncode != 0  # adjacent edits conflict on both files
-    _write(repo, "SPEC.md", "l1\nl2a\nl3b\nl4\nl5\n")
-    _write(repo, "NOTES.md", "l1\nl2a\nl3b\nl4\nl5\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "merge tb")
-    _git(repo, "merge", "-q", "--no-edit", "tc")  # l5, far from both edits: clean
     _git(repo, "checkout", "-q", "main")
 
 
@@ -174,7 +132,6 @@ def _copy(name: str, tmp_path: Path, monkeypatch: object) -> Path:
         builders: dict[str, Callable[[Path], None]] = {
             "job": _build_job,
             "adjacent": _build_adjacent_job,
-            "mixed": _build_mixed_job,
             "same_word_l5": lambda repo: _build_same_word_job(repo, _TC_L5),
             "same_word_l3": lambda repo: _build_same_word_job(repo, _TC_L3),
         }
@@ -200,10 +157,6 @@ def _job(tmp_path: Path, monkeypatch: object) -> tuple[Path, list[str]]:
 
 def _adjacent_job(tmp_path: Path, monkeypatch: object) -> tuple[Path, list[str]]:
     return _copy("adjacent", tmp_path, monkeypatch), _msgs(tmp_path, ("ta", "tb"))
-
-
-def _mixed_job(tmp_path: Path, monkeypatch: object) -> tuple[Path, list[str]]:
-    return _copy("mixed", tmp_path, monkeypatch), _msgs(tmp_path, ("ta", "tb", "tc"))
 
 
 def test_conflict_on_a_path_no_later_task_touches_takes_the_verified_version(
@@ -249,23 +202,11 @@ def _build_same_word_job(repo: Path, tc_text: str) -> None:
         _write(repo, "NOTES.md", text)
         _git(repo, "commit", "-qam", f"wip {name}")
     _git(repo, "checkout", "-qb", "job", "ta")
-    merge = subprocess.run(
-        ["git", "-C", str(repo), "merge", "--no-edit", "tb"],
-        capture_output=True,
-        text=True,
-        env=_ENV,
-    )
-    assert merge.returncode != 0
+    assert _try_merge(repo, "tb") != 0
     _write(repo, "NOTES.md", base.replace("x = 1", "x = 5"))
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "merge tb")
-    merge = subprocess.run(
-        ["git", "-C", str(repo), "merge", "--no-edit", "tc"],
-        capture_output=True,
-        text=True,
-        env=_ENV,
-    )
-    if merge.returncode != 0:  # tc edits a line next to x: resolve by hand
+    if _try_merge(repo, "tc") != 0:  # tc edits a line next to x: resolve by hand
         _write(repo, "NOTES.md", tc_text.replace("x = 1", "x = 5"))
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "merge tc")

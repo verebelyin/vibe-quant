@@ -112,6 +112,10 @@ class FakeServers:
         )
 
 
+def no_prompt(_prompt: str = "") -> str:
+    raise AssertionError("prompted")
+
+
 @pytest.fixture
 def servers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeServers:
     fake = FakeServers()
@@ -120,9 +124,6 @@ def servers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeServers:
     def client_factory(*args: Any, **kwargs: Any) -> httpx.Client:
         kwargs.pop("transport", None)
         return real_client(transport=httpx.MockTransport(fake.handler), **kwargs)
-
-    def no_prompt(_prompt: str = "") -> str:
-        raise AssertionError("prompted")
 
     monkeypatch.setattr(httpx, "Client", client_factory)
     monkeypatch.setattr(downloader, "MONTHLY_RETRY_DELAYS", (0.0, 0.0, 0.0))
@@ -205,9 +206,6 @@ def test_confirm_and_dry_run(
     monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
     assert ingest.main(["download-metrics", "--symbols", "XRPUSDT", *TWO_DAYS]) == 0
     assert servers.gets == ["XRPUSDT-metrics-2024-01-01.zip"]
-
-    def no_prompt(_prompt: str = "") -> str:
-        raise AssertionError("prompted")
 
     monkeypatch.setattr("builtins.input", no_prompt)
     assert ingest.main(["download-metrics", "--symbols", "BTCUSDT", *TWO_DAYS, "--yes"]) == 0

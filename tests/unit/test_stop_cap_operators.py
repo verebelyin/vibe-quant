@@ -256,7 +256,6 @@ def test_render_never_above_cap() -> None:
     dsl = chromosome_to_dsl(_chrom(stop=9.0799))
 
     assert dsl["stop_loss"]["percent"] == BTC_CAP
-    assert dsl["stop_loss"]["percent"] <= BTC_CAP
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ Direct BacktestEngine runs on synthetic 5m strategy bars + 1m release bars.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine
@@ -39,10 +39,6 @@ from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 _BTC = "BTCUSDT-PERP.BINANCE"
 _S = 1_000_000_000
@@ -55,14 +51,6 @@ _TICK = 0.1
 # ---------------------------------------------------------------------------
 # Harness
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def engines() -> Iterator[list[BacktestEngine]]:
-    created: list[BacktestEngine] = []
-    yield created
-    for engine in created:
-        engine.dispose()
 
 
 def _bar(
@@ -109,7 +97,6 @@ def _first_release(signal_bar: int) -> int:
 
 def _engine(symbol: str = "BTCUSDT") -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,

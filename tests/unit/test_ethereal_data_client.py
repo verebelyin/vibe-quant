@@ -17,59 +17,27 @@ from vibe_quant.ethereal.data_client import (
     EtherealDataClient,
     FundingRateUpdate,
     MarketPriceUpdate,
-    normalize_symbol,
-    to_ethereal_symbol,
 )
 
 
-class TestSymbolMappings:
-    """Tests for symbol mapping functions."""
-
-    def test_normalize_symbol_valid(self) -> None:
-        """normalize_symbol converts Ethereal format to normalized."""
-        assert normalize_symbol("BTC-USD") == "BTCUSD"
-        assert normalize_symbol("ETH-USD") == "ETHUSD"
-
-    def test_normalize_symbol_invalid(self) -> None:
-        """normalize_symbol returns None for unknown symbols."""
-        assert normalize_symbol("UNKNOWN-SYMBOL") is None
-
-    def test_to_ethereal_symbol_valid(self) -> None:
-        """to_ethereal_symbol converts normalized to Ethereal format."""
-        assert to_ethereal_symbol("BTCUSD") == "BTC-USD"
-        assert to_ethereal_symbol("ETHUSD") == "ETH-USD"
-
-    def test_to_ethereal_symbol_invalid(self) -> None:
-        """to_ethereal_symbol returns None for unknown symbols."""
-        assert to_ethereal_symbol("INVALID") is None
-
-
 class TestEtherealDataClientInit:
-    """Tests for EtherealDataClient initialization."""
-
     def test_default_testnet(self) -> None:
-        """Default configuration uses testnet."""
         client = EtherealDataClient()
         assert client.testnet is True
         assert client._ws_url == ETHEREAL_TESTNET_WS
 
     def test_mainnet_config(self) -> None:
-        """Can configure for mainnet."""
         client = EtherealDataClient(testnet=False)
         assert client.testnet is False
         assert client._ws_url == ETHEREAL_MAINNET_WS
 
 
 class TestDataNormalization:
-    """Tests for data normalization methods."""
-
     @pytest.fixture
     def client(self) -> EtherealDataClient:
-        """Create client for testing normalization."""
         return EtherealDataClient()
 
     def test_normalize_book_depth(self, client: EtherealDataClient) -> None:
-        """BookDepth message is normalized correctly."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,  # 2024-02-01 00:00:00 UTC
@@ -87,7 +55,6 @@ class TestDataNormalization:
         assert update.asks[0] == (Decimal("45100.0"), Decimal("0.5"))
 
     def test_normalize_book_depth_empty_book(self, client: EtherealDataClient) -> None:
-        """BookDepth with empty bids/asks is handled."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,
@@ -101,7 +68,6 @@ class TestDataNormalization:
         assert update.asks == []
 
     def test_normalize_market_price(self, client: EtherealDataClient) -> None:
-        """MarketPrice message is normalized correctly."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,
@@ -120,7 +86,6 @@ class TestDataNormalization:
         self,
         client: EtherealDataClient,
     ) -> None:
-        """MarketPrice with missing fields uses defaults."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,
@@ -132,7 +97,6 @@ class TestDataNormalization:
         assert update.size == Decimal("0")
 
     def test_normalize_funding_rate(self, client: EtherealDataClient) -> None:
-        """FundingRate message is normalized correctly."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,
@@ -153,7 +117,6 @@ class TestDataNormalization:
         self,
         client: EtherealDataClient,
     ) -> None:
-        """FundingRate without nextFundingTime sets None."""
         data: dict[str, Any] = {
             "symbol": "BTC-USD",
             "timestamp": 1706745600000,
@@ -167,11 +130,8 @@ class TestDataNormalization:
 
 
 class TestSubscriptionHandling:
-    """Tests for subscription handling."""
-
     @pytest.fixture
     def connected_client(self) -> EtherealDataClient:
-        """Create mock-connected client."""
         client = EtherealDataClient()
         client._connected = True
         client._sio = MagicMock()
@@ -180,7 +140,6 @@ class TestSubscriptionHandling:
 
     @pytest.mark.asyncio
     async def test_subscribe_requires_connection(self) -> None:
-        """Subscribe raises error when not connected."""
         client = EtherealDataClient()
 
         with pytest.raises(ConnectionError, match="Not connected"):
@@ -191,7 +150,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Subscribe raises error for invalid symbol."""
         with pytest.raises(ValueError, match="Unsupported symbol"):
             await connected_client.subscribe("INVALID", [EtherealChannel.MARKET_PRICE])
 
@@ -200,7 +158,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Subscribe creates subscription state."""
         await connected_client.subscribe(
             "BTCUSD",
             [EtherealChannel.MARKET_PRICE],
@@ -215,7 +172,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Subscribe stores provided callbacks."""
         price_callback = MagicMock()
         book_callback = MagicMock()
 
@@ -235,7 +191,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Subscribe emits subscription message to server."""
         await connected_client.subscribe(
             "BTCUSD",
             [EtherealChannel.MARKET_PRICE],
@@ -251,7 +206,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Subscribe emits for each channel."""
         await connected_client.subscribe(
             "BTCUSD",
             [EtherealChannel.MARKET_PRICE, EtherealChannel.BOOK_DEPTH],
@@ -264,7 +218,6 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Unsubscribe removes subscription state."""
         await connected_client.subscribe(
             "BTCUSD",
             [EtherealChannel.MARKET_PRICE],
@@ -279,17 +232,13 @@ class TestSubscriptionHandling:
         self,
         connected_client: EtherealDataClient,
     ) -> None:
-        """Unsubscribe for nonexistent symbol does nothing."""
         # Should not raise
         await connected_client.unsubscribe("BTCUSD")
 
 
 class TestMessageHandling:
-    """Tests for WebSocket message handling."""
-
     @pytest.fixture
     def client_with_subscription(self) -> EtherealDataClient:
-        """Create client with BTCUSD subscription."""
         client = EtherealDataClient()
         client._connected = True
         from vibe_quant.ethereal.data_client import SubscriptionState
@@ -302,7 +251,6 @@ class TestMessageHandling:
         self,
         client_with_subscription: EtherealDataClient,
     ) -> None:
-        """BookDepth handler calls registered callback."""
         callback = MagicMock()
         client_with_subscription._subscriptions["BTCUSD"].book_depth_callback = callback
         client_with_subscription._subscriptions["BTCUSD"].channels.add(EtherealChannel.BOOK_DEPTH)
@@ -326,7 +274,6 @@ class TestMessageHandling:
         self,
         client_with_subscription: EtherealDataClient,
     ) -> None:
-        """BookDepth handler ignores unknown symbols."""
         callback = MagicMock()
         client_with_subscription._subscriptions["BTCUSD"].book_depth_callback = callback
 
@@ -345,7 +292,6 @@ class TestMessageHandling:
         self,
         client_with_subscription: EtherealDataClient,
     ) -> None:
-        """MarketPrice handler calls registered callback."""
         callback = MagicMock()
         client_with_subscription._subscriptions["BTCUSD"].market_price_callback = callback
         client_with_subscription._subscriptions["BTCUSD"].channels.add(EtherealChannel.MARKET_PRICE)
@@ -369,7 +315,6 @@ class TestMessageHandling:
         self,
         client_with_subscription: EtherealDataClient,
     ) -> None:
-        """FundingRate handler calls registered callback."""
         callback = MagicMock()
         client_with_subscription._subscriptions["BTCUSD"].funding_rate_callback = callback
         client_with_subscription._subscriptions["BTCUSD"].channels.add(EtherealChannel.FUNDING_RATE)
@@ -402,11 +347,8 @@ def _create_mock_sio() -> MagicMock:
 
 
 class TestConnectionLifecycle:
-    """Tests for connection lifecycle management."""
-
     @pytest.mark.asyncio
     async def test_connect_creates_socket(self) -> None:
-        """Connect creates Socket.IO client."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio_class.return_value = mock_sio
@@ -419,7 +361,6 @@ class TestConnectionLifecycle:
 
     @pytest.mark.asyncio
     async def test_connect_uses_websocket_transport(self) -> None:
-        """Connect uses websocket transport."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio_class.return_value = mock_sio
@@ -432,7 +373,6 @@ class TestConnectionLifecycle:
 
     @pytest.mark.asyncio
     async def test_connect_raises_on_failure(self) -> None:
-        """Connect raises ConnectionError on failure."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio.connect = AsyncMock(side_effect=Exception("Connection refused"))
@@ -445,7 +385,6 @@ class TestConnectionLifecycle:
 
     @pytest.mark.asyncio
     async def test_disconnect_clears_state(self) -> None:
-        """Disconnect clears subscriptions and connection state."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio_class.return_value = mock_sio
@@ -459,7 +398,6 @@ class TestConnectionLifecycle:
 
     @pytest.mark.asyncio
     async def test_context_manager(self) -> None:
-        """Async context manager connects and disconnects."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio_class.return_value = mock_sio
@@ -471,11 +409,8 @@ class TestConnectionLifecycle:
 
 
 class TestReconnection:
-    """Tests for auto-reconnection behavior."""
-
     @pytest.mark.asyncio
     async def test_reconnect_resets_count_on_success(self) -> None:
-        """Successful connection resets reconnect count."""
         with patch("vibe_quant.ethereal.data_client.socketio.AsyncClient") as mock_sio_class:
             mock_sio = _create_mock_sio()
             mock_sio_class.return_value = mock_sio
@@ -488,7 +423,6 @@ class TestReconnection:
 
     @pytest.mark.asyncio
     async def test_max_reconnect_attempts_respected(self) -> None:
-        """Reconnect loop stops after max attempts."""
         client = EtherealDataClient(
             max_reconnect_attempts=2,
             reconnect_delay=0.01,

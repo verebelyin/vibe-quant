@@ -14,7 +14,6 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -26,9 +25,6 @@ from vibe_quant.db.state_manager import (
     StateManager,
     shadow_update_lock,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 _REPO = Path(__file__).resolve().parents[2]
 _PREREG = "Pre-registered: forward Sharpe > 1 on BTC 4h after costs."  # >= 40 chars
@@ -60,13 +56,6 @@ def _row(**over: object) -> dict[str, object]:
     }
     row.update(over)
     return row
-
-
-@pytest.fixture
-def sm(tmp_path: Path) -> Iterator[StateManager]:
-    mgr = StateManager(tmp_path / "state.db")
-    yield mgr
-    mgr.close()
 
 
 def _snapshot(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
@@ -315,21 +304,20 @@ def test_list_and_days_round_trip(sm: StateManager) -> None:
 
 
 @pytest.mark.parametrize(
-    ("new_days", "fields", "events", "error"),
+    ("new_days", "fields", "events"),
     [
         # duplicate stored day (rerun over a committed day)
-        ([(20416, 0.01), (20415, 0.02)], {"state": "stalled"}, [], sqlite3.IntegrityError),
+        ([(20416, 0.01), (20415, 0.02)], {"state": "stalled"}, []),
         # NaN return is stored as NULL -> NOT NULL fails after the first day went in
-        ([(20416, 0.01), (20417, float("nan"))], {"state": "stalled"}, [], sqlite3.IntegrityError),
+        ([(20416, 0.01), (20417, float("nan"))], {"state": "stalled"}, []),
         # last statement (an event) violates its CHECK after days + fields went in
         (
             [(20416, 0.01)],
             {"state": "futile"},
             [{"kind": "state_change", "message": "ok"}, {"kind": "bogus", "message": "x"}],
-            sqlite3.IntegrityError,
         ),
         # invalid state CHECK on the UPDATE after the days
-        ([(20416, 0.01)], {"state": "running"}, [], sqlite3.IntegrityError),
+        ([(20416, 0.01)], {"state": "running"}, []),
     ],
 )
 def test_commit_is_all_or_nothing(
@@ -337,14 +325,13 @@ def test_commit_is_all_or_nothing(
     new_days: list[tuple[int, float]],
     fields: dict[str, object],
     events: list[dict[str, object]],
-    error: type[Exception],
 ) -> None:
     sid = sm.insert_shadow_strategy(_row())
     sm.commit_shadow_update(
         sid, new_days=[(20415, 0.005)], fields={"committed_through": "2026-11-23"}, events=[]
     )
     before = _snapshot(sm.conn)
-    with pytest.raises(error):
+    with pytest.raises(sqlite3.IntegrityError):
         sm.commit_shadow_update(sid, new_days=new_days, fields=fields, events=events)
     assert _snapshot(sm.conn) == before
     # the connection is usable afterwards (no transaction left open)
@@ -496,8 +483,8 @@ def test_alert_and_seen_bookkeeping(sm: StateManager) -> None:
         ("real", 0, "data gap at 2026-11-20 (BTCUSDT)"),
         ("bt", 1, "passed"),
     ]
-    assert sm.mark_shadow_alert_sent([pending[0]["id"]]) == 1
-    assert sm.mark_shadow_alert_sent([pending[0]["id"]]) == 0  # stamped once
+    assert sm.mark_shadow_alert_sent(pending[0]["id"]) == 1
+    assert sm.mark_shadow_alert_sent(pending[0]["id"]) == 0  # stamped once
     assert [p["name"] for p in sm.pending_shadow_alerts()] == ["bt"]
     assert sm.mark_shadow_events_seen() == 2  # state changes only; notes never count
     assert sm.mark_shadow_events_seen() == 0

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_discovery_pipeline import _mock_backtest as _mock_metrics
 from vibe_quant.discovery.fitness import evaluate_population, preserve_global_random
 from vibe_quant.discovery.operators import StrategyChromosome, initialize_population
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
@@ -27,38 +28,13 @@ if TYPE_CHECKING:
 @pytest.fixture(autouse=True)
 def _restore_entry_global_random() -> Iterator[None]:
     """Hand the process-global ``random`` back to the next test untouched."""
-    entry = random.getstate()
-    try:
+    with preserve_global_random():
         yield
-    finally:
-        random.setstate(entry)
 
 
 # ---------------------------------------------------------------------------
 # Backtest functions (module level: picklable by the spawn start method)
 # ---------------------------------------------------------------------------
-
-
-def _mock_metrics(chrom: StrategyChromosome) -> dict[str, Any]:
-    n_genes = len(chrom.entry_genes) + len(chrom.exit_genes)
-    total_return = 0.5 + n_genes * 0.05
-    total_trades = 150
-    r = random.Random(n_genes)
-    mean_ret = total_return / total_trades
-    trade_returns = tuple(r.gauss(mean_ret, mean_ret * 0.3) for _ in range(total_trades))
-    return {
-        "sharpe_ratio": 2.0 + n_genes * 0.1,
-        "max_drawdown": 0.08,
-        "profit_factor": 2.0,
-        "total_trades": total_trades,
-        "total_return": total_return,
-        "trade_returns": trade_returns,
-    }
-
-
-def _pure_bt(chrom: StrategyChromosome) -> dict[str, Any]:
-    """Deterministic metrics; its own ``Random`` only, no global draws."""
-    return _mock_metrics(chrom)
 
 
 def _reseeding_bt(chrom: StrategyChromosome) -> dict[str, Any]:
@@ -165,7 +141,7 @@ def test_seeded_genomes_equal_across_worker_counts() -> None:
     """Reseeding NT backtests cannot change a seeded sequential trajectory."""
     saved = random.getstate()
     try:
-        pure = _seeded_run(_pure_bt, None)
+        pure = _seeded_run(_mock_metrics, None)
         reseeded_sequential = _seeded_run(_reseeding_bt, None)
         reseeded_parallel = _seeded_run(_reseeding_bt, 2)
     finally:

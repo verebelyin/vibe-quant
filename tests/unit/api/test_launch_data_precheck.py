@@ -16,30 +16,28 @@ is a per-test tmp path (the worktree's ``data/catalog`` is a symlink into the re
 datasets). ``@pytest.mark.real_data_precheck`` opts out of the suite-wide stub in
 ``tests/unit/conftest.py``.
 
-regression: vibe-quant-b5xfj
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator  # noqa: TCH003
 from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
+from tests.unit.api.test_backtest_initial_balance import _run_count
+from tests.unit.api.test_discovery_concurrency import _insert_running_discovery
 from tests.unit.api.test_liquidation_launch import _PopenPatch
 from vibe_quant.api import data_precheck
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.data import fill_ticks as fill_ticks_mod
-from vibe_quant.db.state_manager import StateManager
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 from vibe_quant.dsl import aux_data
 from vibe_quant.dsl.aux_data import AuxDataUnavailableError
 from vibe_quant.errors import MissingBarDataError
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 
 pytestmark = pytest.mark.real_data_precheck
 
@@ -86,9 +84,6 @@ _DSL_UNUSED_PARAM: dict[str, object] = {
 # so only the override can drive the fill-tick check (S3).
 _DSL_1M: dict[str, object] = {**_DSL_4H, "name": "data_precheck_1m", "timeframe": "1m"}
 
-# 1h primary: screening_fill_mode's tick timeframe is 1h, never the 4h default (SF-b).
-_DSL_1H: dict[str, object] = {**_DSL_4H, "name": "data_precheck_1h", "timeframe": "1h"}
-
 # A 1d strategy that also loads 1h bars: the FINEST loaded timeframe (1h) is the
 # tick timeframe, so an ignored additional_timeframes list would resolve 1d (SF-b).
 _DSL_1D_PLUS_1H: dict[str, object] = {
@@ -109,56 +104,6 @@ def _tmp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     catalog = tmp_path / "catalog"
     monkeypatch.setattr(data_precheck, "DEFAULT_CATALOG_PATH", catalog)
     return catalog
-
-
-@pytest.fixture()
-async def client(
-    tmp_path: Path,
-) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_path / "test.db")
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
-def _run_count(state: StateManager) -> int:
-    return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
-
-
-def _insert_running_discovery(state: StateManager, job_mgr: BacktestJobManager, pid: int) -> int:
-    """A running discovery job, as a concurrent launch leaves it behind (M16)."""
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=["BTCUSDT"],
-        timeframe="4h",
-        start_date="2025-03-07",
-        end_date="2026-03-07",
-        parameters={"population": 12, "generations": 10},
-    )
-    job_mgr.conn.execute(
-        """INSERT INTO background_jobs
-           (run_id, pid, job_type, status, started_at, heartbeat_at)
-           VALUES (?, ?, 'discovery', 'running', datetime('now'), datetime('now'))""",
-        (run_id, pid),
-    )
-    job_mgr.conn.commit()
-    return run_id
 
 
 def _spy_ok(calls: list[tuple[object, ...]]) -> Any:
@@ -183,9 +128,6 @@ def _screen_body(
     }
     body.update(extra)
     return body
-
-
-# --- D1: discovery fill ticks ---
 
 
 @pytest.mark.parametrize("symbol", ["BTCUSDT", "BNBUSDT"])
@@ -225,9 +167,6 @@ async def test_discovery_fill_tick_gap_is_422_without_a_run_row(
     assert _run_count(state) == 0
 
 
-# --- D2: discovery context-indicator aux data ---
-
-
 async def test_discovery_aux_gap_is_422_without_a_run_row(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
     monkeypatch: pytest.MonkeyPatch,
@@ -258,9 +197,6 @@ async def test_discovery_aux_gap_is_422_without_a_run_row(
     assert popen.call_count == 0
     assert job_mgr.list_active_jobs() == []
     assert _run_count(state) == 0
-
-
-# --- D3/D4/D5: discovery data that is present, unused timeframes, default pool ---
 
 
 async def test_discovery_with_covered_data_launches_201(
@@ -332,9 +268,6 @@ async def test_discovery_default_pool_preflights_no_context_indicator(
         assert context not in seen[0]
 
 
-# --- S1/S2: screening ---
-
-
 async def test_screening_fill_tick_gap_is_422_without_a_run_row(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
     _tmp_catalog: Path,
@@ -394,9 +327,6 @@ async def test_screening_aux_gap_is_422_without_a_run_row(
     assert _run_count(state) == 0
 
 
-# --- O1: ordering ---
-
-
 async def test_existing_422s_win_over_the_data_precheck(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
     monkeypatch: pytest.MonkeyPatch,
@@ -454,8 +384,7 @@ async def test_data_precheck_runs_before_the_mark_precheck(
     from vibe_quant.api import mark_precheck
 
     mark_calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(mark_precheck, "precheck_discovery", _spy_ok(mark_calls))
-    monkeypatch.setattr(mark_precheck, "precheck_screening", _spy_ok([]))
+    monkeypatch.setattr(mark_precheck, "precheck_screening", _spy_ok(mark_calls))
 
     def _resolve(*args: object) -> object:
         raise MissingBarDataError("fill ticks for BTCUSDT 1d do not cover the run window: no ticks")
@@ -493,11 +422,11 @@ async def test_mode_off_launch_rechecks_capacity_after_the_data_precheck(
     """
     ac, state, job_mgr = client
     for i in range(4):
-        _insert_running_discovery(state, job_mgr, 99900 + i)
+        _insert_running_discovery(state, job_mgr, i)
     assert _run_count(state) == 4
 
     def _fill_up(*args: object) -> None:
-        _insert_running_discovery(state, job_mgr, 99999)
+        _insert_running_discovery(state, job_mgr, 99)
 
     monkeypatch.setattr(data_precheck, "precheck_discovery_data", _fill_up)
 
@@ -809,33 +738,6 @@ async def test_discovery_data_precheck_runs_off_the_event_loop(
 
 
 # --- SF(b): the screening tick timeframe is the DSL's finest LOADED timeframe ---
-
-
-async def test_screening_1h_dsl_resolves_1h_ticks_not_4h(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager],
-    _tmp_catalog: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SF(b): a 1h strategy's tick set is its own 1h, not the 4h the request names."""
-    ac, state, job_mgr = client
-    resolved: list[tuple[object, ...]] = []
-
-    def _resolve(*args: object) -> object:
-        resolved.append(args)
-        raise MissingBarDataError("fill ticks for BTCUSDT 1h do not cover the run window: no ticks")
-
-    monkeypatch.setattr(fill_ticks_mod, "resolve_fill_ticks", _resolve)
-    monkeypatch.setattr(aux_data, "preflight", _spy_ok([]))
-
-    body = _screen_body(state, _DSL_1H, name="screen_1h")
-    with _PopenPatch(job_mgr) as popen:
-        r = await ac.post("/api/backtest/screening", json=body)
-
-    assert r.status_code == 422, r.text
-    assert "fill ticks for BTCUSDT 1h" in r.json()["detail"]
-    assert resolved == [(["BTCUSDT"], "1h", "2025-01-01", "2025-02-01", _tmp_catalog)]
-    assert popen.call_count == 0
-    assert _run_count(state) == 0
 
 
 async def test_screening_additional_timeframe_drives_the_tick_timeframe(

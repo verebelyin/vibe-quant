@@ -22,7 +22,6 @@ from __future__ import annotations
 import itertools
 import json
 import math
-import sqlite3
 import statistics
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -35,6 +34,7 @@ import pytest
 
 import vibe_quant.portfolio.__main__ as carry_cli
 import vibe_quant.portfolio.research as research
+from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.data.mark_bars import MarkSeries
 from vibe_quant.overfitting.dsr import (
@@ -63,6 +63,8 @@ from vibe_quant.validation.funding import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
 
 _MIN = 60 * 10**9
 _HOUR = 3_600 * 10**9
@@ -116,21 +118,19 @@ def _inputs(
     instruments = {symbol: create_instrument(symbol) for symbol in _SYMBOLS}
     path = tmp_path / f"raw_{name}.db"
     clear_rate_cache()
-    conn = sqlite3.connect(str(path))
-    conn.execute(
-        """CREATE TABLE raw_funding_rates (
-            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, funding_time INTEGER NOT NULL,
-            funding_rate REAL NOT NULL, mark_price REAL, source TEXT,
-            UNIQUE(symbol, funding_time))"""
-    )
-    for symbol in _SYMBOLS:
-        for boundary in boundaries:
-            conn.execute(
-                "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-                (symbol, boundary // 1_000_000 + _JITTER_MS, rate_fn(symbol, boundary)),
+    archive = RawDataArchive(path)
+    try:
+        for symbol in _SYMBOLS:
+            archive.insert_funding_rates(
+                symbol,
+                [
+                    (boundary // 1_000_000 + _JITTER_MS, rate_fn(symbol, boundary))
+                    for boundary in boundaries
+                ],
+                "test",
             )
-    conn.commit()
-    conn.close()
+    finally:
+        archive.close()
     return CarryInputs(
         spec=spec,
         decisions=decisions,
@@ -164,11 +164,6 @@ def _inputs(
             for symbol in _SYMBOLS
         },
     )
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    clear_rate_cache()
 
 
 def _cache_snapshot() -> dict[tuple[str, str], tuple[list[int], list[float]]]:
@@ -812,7 +807,7 @@ def _patch_inputs(monkeypatch: pytest.MonkeyPatch, inputs: CarryInputs) -> None:
     monkeypatch.setattr(carry_cli, "load_carry_inputs", lambda spec, catalog, archive: inputs)
 
 
-def _evaluate_args(tmp_path: Path, *extra: str, out: Path | None = None) -> list[str]:
+def _evaluate_args(*extra: str, out: Path | None = None) -> list[str]:
     args = [
         "evaluate",
         "--symbols",
@@ -840,7 +835,6 @@ def test_cli_evaluate_writes_research_json(
 
     code = carry_cli.main(
         _evaluate_args(
-            tmp_path,
             "--trials",
             str(tmp_path / "trials.jsonl"),
             out=out_dir,
@@ -880,9 +874,7 @@ def test_cli_evaluate_strategy_ruined_exits_2(
     monkeypatch.setattr(research, "simulate_reference", boom)
     out_dir = tmp_path / "research"
 
-    code = carry_cli.main(
-        _evaluate_args(tmp_path, "--trials", str(tmp_path / "t.jsonl"), out=out_dir)
-    )
+    code = carry_cli.main(_evaluate_args("--trials", str(tmp_path / "t.jsonl"), out=out_dir))
 
     captured = capsys.readouterr()
     assert code == 2
@@ -922,7 +914,7 @@ def test_evaluate_then_run_on_default_paths(
     _patch_inputs(monkeypatch, inputs)
     portfolio = _root_at(monkeypatch, tmp_path / "root1")
 
-    assert carry_cli.main(_evaluate_args(tmp_path)) == 0
+    assert carry_cli.main(_evaluate_args()) == 0
     assert carry_cli.main(_run_args()) == 0
     assert capsys.readouterr().err == ""
 
@@ -952,7 +944,7 @@ def test_run_then_evaluate_on_default_paths(
     assert carry_cli.main(_run_args()) == 0
     run_dir = next(portfolio.glob("*/summary.json")).parent
     before = sorted(path.name for path in run_dir.iterdir())
-    assert carry_cli.main(_evaluate_args(tmp_path)) == 0
+    assert carry_cli.main(_evaluate_args()) == 0
     assert capsys.readouterr().err == ""
 
     assert sorted(path.name for path in run_dir.iterdir()) == before  # no research.json inside
@@ -977,7 +969,7 @@ def test_cli_evaluate_rejects_draws_below_one(
     inputs = _inputs(tmp_path, name="draws")
     _patch_inputs(monkeypatch, inputs)
     out_dir = tmp_path / "research"
-    args = _evaluate_args(tmp_path, out=out_dir)
+    args = _evaluate_args(out=out_dir)
     args[args.index("--draws") + 1] = draws
 
     code = carry_cli.main(args)
@@ -1000,7 +992,7 @@ def test_cli_evaluate_research_json_requires_force(
     existing = out_dir / "research.json"
     existing.write_text("old")
 
-    code = carry_cli.main(_evaluate_args(tmp_path, out=out_dir))
+    code = carry_cli.main(_evaluate_args(out=out_dir))
 
     captured = capsys.readouterr()
     assert code == 2
@@ -1010,7 +1002,7 @@ def test_cli_evaluate_research_json_requires_force(
 
     assert (
         carry_cli.main(
-            _evaluate_args(tmp_path, "--force", "--trials", str(tmp_path / "t.jsonl"), out=out_dir)
+            _evaluate_args("--force", "--trials", str(tmp_path / "t.jsonl"), out=out_dir)
         )
         == 0
     )
@@ -1048,7 +1040,7 @@ def test_evaluate_ensures_own_trial(
     hash_b = replace(inputs.spec, band=0.2).spec_hash()
 
     def num_trials(*extra: str) -> int:
-        assert carry_cli.main(_evaluate_args(tmp_path, *extra)) == 0
+        assert carry_cli.main(_evaluate_args(*extra)) == 0
         out = capsys.readouterr()
         assert out.err == ""
         research_dir = Path(out.out.split(" out=")[1].split(" wall=")[0])
@@ -1122,11 +1114,11 @@ def test_same_hash_one_trial(
     assert carry_cli.main(_run_args("--out", str(tmp_path / "run1"), *trials_args)) == 0
     assert len(ledger.read_text().splitlines()) == 1
     out_dir = tmp_path / "research"
-    assert carry_cli.main(_evaluate_args(tmp_path, *trials_args, out=out_dir)) == 0
+    assert carry_cli.main(_evaluate_args(*trials_args, out=out_dir)) == 0
     assert len(ledger.read_text().splitlines()) == 1  # evaluate found the run's completion
     assert carry_cli.main(_run_args("--out", str(tmp_path / "run2"), *trials_args)) == 0
     assert _ledger(ledger) == [(inputs.spec.spec_hash(), "completed")] * 2
-    assert carry_cli.main(_evaluate_args(tmp_path, "--force", *trials_args, out=out_dir)) == 0
+    assert carry_cli.main(_evaluate_args("--force", *trials_args, out=out_dir)) == 0
     assert capsys.readouterr().err == ""
     assert json.loads((out_dir / "research.json").read_text())["dsr_num_trials"] == 4
     assert len(ledger.read_text().splitlines()) == 2
@@ -1171,6 +1163,24 @@ def _climb(first_ms: int, last_ms: int, base: float) -> list[tuple[float | int, 
     ]
 
 
+def _trend_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, first: int, last: int
+) -> Path:
+    """A 1h trend archive on ``tmp_path/name`` (BTC flat base, ETH climbing) + its snapshot."""
+    from tests.unit.test_carry_bars import hourly, use_snapshot, write_archive
+
+    archive = tmp_path / name
+    if not archive.exists():
+        write_archive(
+            archive,
+            {"BTCUSDT": hourly(first, last, 100.0), "ETHUSDT": _climb(first, last, 50.0)},
+            dict.fromkeys(_T_PAIR, first),
+            funding_to_ms=last,
+        )
+    use_snapshot(tmp_path, monkeypatch, archive)
+    return archive
+
+
 def _trend_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1185,19 +1195,11 @@ def _trend_inputs(
 ) -> CarryInputs:
     """A 1h trend run on a tmp archive: BTC a 500-hour sawtooth (its signal and the
     BTC regime change sign), ETH climbing; 8h funding throughout."""
-    from tests.unit.test_carry_bars import hourly, ms, use_snapshot, write_archive
+    from tests.unit.test_carry_bars import ms
     from vibe_quant.portfolio.ticks import load_carry_inputs
 
     first, last = ms("2023-09-01T00:00:00"), ms(end) + 5 * 86_400_000
-    archive = tmp_path / name
-    if not archive.exists():
-        write_archive(
-            archive,
-            {"BTCUSDT": hourly(first, last, 100.0), "ETHUSDT": _climb(first, last, 50.0)},
-            dict.fromkeys(_T_PAIR, first),
-            funding_to_ms=last,
-        )
-    use_snapshot(tmp_path, monkeypatch, archive)
+    archive = _trend_archive(tmp_path, monkeypatch, name, first, last)
     spec = CarrySpec.from_dates(
         _T_PAIR,
         start,
@@ -1227,22 +1229,14 @@ def _lagged_trend_inputs(
     """A ``lag``-day NC1 fixture: the trend book spans ``start..end`` and its closes are
     the earlier load's from ``start - lag`` days (``extend_closes``, as NC1 builds it), so
     every lagged signal is defined and the mask has no mismatches."""
-    from tests.unit.test_carry_bars import hourly, ms, use_snapshot, write_archive
+    from tests.unit.test_carry_bars import ms
     from vibe_quant.portfolio.ticks import load_carry_inputs
 
     start_day = datetime.fromisoformat(start).replace(tzinfo=UTC)
     first = ms((start_day - timedelta(days=lag + 170)).date().isoformat())
     earlier = (start_day - timedelta(days=lag)).date().isoformat()
     last = ms(end) + 5 * 86_400_000
-    archive = tmp_path / name
-    if not archive.exists():
-        write_archive(
-            archive,
-            {"BTCUSDT": hourly(first, last, 100.0), "ETHUSDT": _climb(first, last, 50.0)},
-            dict.fromkeys(_T_PAIR, first),
-            funding_to_ms=last,
-        )
-    use_snapshot(tmp_path, monkeypatch, archive)
+    archive = _trend_archive(tmp_path, monkeypatch, name, first, last)
 
     def load(begin: str) -> CarryInputs:
         spec = CarrySpec.from_dates(
@@ -1442,7 +1436,7 @@ def test_rotation_null_draws_are_seeded() -> None:
     import random
 
     assert research.draw_fraction(0, 3) == random.Random(3).random()
-    assert research.draw_fraction(7, 0) == research.draw_fraction(7, 0)
+    assert research.draw_fraction(7, 0) == random.Random(7).random()
     assert research.draw_fraction(0, 1) != research.draw_fraction(0, 2)
 
 
@@ -1710,15 +1704,8 @@ def test_signal_table_lags_only_the_signal(tmp_path: Path, monkeypatch: pytest.M
     those of D. A lagged window without history is counted as a mask mismatch."""
     from vibe_quant.portfolio.signal import trend_signal
 
-    base = _trend_inputs(tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT")
-    longer = _trend_inputs(
-        tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT", start="2024-02-25"
-    )
+    inputs, base, longer = _lag_inputs(tmp_path, monkeypatch)
     assert longer.spec == research.lag_spec(base.spec, 5)
-    assert base.trend_closes is not None and longer.trend_closes is not None
-    inputs = replace(
-        base, trend_closes=research.extend_closes(base.trend_closes, longer.trend_closes)
-    )
     native, _ = research.signal_table(inputs)
     lagged, mismatches = research.signal_table(inputs, lag_days=5)
     closes = inputs.trend_closes
@@ -2193,16 +2180,21 @@ def test_regime_gate_and_duty_at_zero() -> None:
     assert stats["filter_duty"] == 1 / 3
 
 
-def _lag_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CarryInputs:
-    """The filter fixture with closes reaching 5 days earlier (a 5-day NC1 lag)."""
+def _lag_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[CarryInputs, CarryInputs, CarryInputs]:
+    """The filter fixture with closes reaching 5 days earlier (a 5-day NC1 lag).
+
+    Returns ``(inputs, base, longer)``: the lagged inputs and the two loads they extend."""
     base = _trend_inputs(tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT")
     longer = _trend_inputs(
         tmp_path, monkeypatch, direction="long_flat", trend_filter="BTCUSDT", start="2024-02-25"
     )
     assert base.trend_closes is not None and longer.trend_closes is not None
-    return replace(
+    inputs = replace(
         base, trend_closes=research.extend_closes(base.trend_closes, longer.trend_closes)
     )
+    return inputs, base, longer
 
 
 def test_lagged_evaluate_never_touches_the_ledger(
@@ -2211,7 +2203,7 @@ def test_lagged_evaluate_never_touches_the_ledger(
     """B1: the lag is not in the spec hash, so a lagged (NC1) evaluate must not write the
     trial ledger -- neither its completion nor a ruin. A real evaluate afterwards records
     the REAL (unlagged) metrics under the spec hash."""
-    inputs = _lag_inputs(tmp_path, monkeypatch)
+    inputs, _, _ = _lag_inputs(tmp_path, monkeypatch)
     spec_hash = inputs.spec.spec_hash()
     family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
     ledger = tmp_path / "t.jsonl"
@@ -2420,7 +2412,7 @@ def test_lagged_evaluate_verdict_is_calibration(
 ) -> None:
     """N2: a lagged (NC1) evaluate reports verdict "calibration" even when every
     criterion passes; the per-criterion results stay."""
-    inputs = _lag_inputs(tmp_path, monkeypatch)
+    inputs, _, _ = _lag_inputs(tmp_path, monkeypatch)
     family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"sharpe": {"op": ">=", "bar": -1e9}}))

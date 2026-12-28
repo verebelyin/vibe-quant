@@ -131,12 +131,12 @@ def _marks(price: float) -> MarkSeries:
     return MarkSeries(ts=ts, low=values, high=values, close=values, open=values)
 
 
-def _ticks(decisions: Sequence[int] = (D0, D1)) -> dict[str, tuple[PriceTick, ...]]:
+def _ticks() -> dict[str, tuple[PriceTick, ...]]:
     """Per decision: the sizing tick (``D-1 ms``) then the fill tick (``D+59.999 s``)."""
     return {
         symbol: tuple(
             tick
-            for index, decision_ns in enumerate(decisions)
+            for index, decision_ns in enumerate((D0, D1))
             for tick in (
                 PriceTick(decision_ns - 1_000_000, _SIZING[symbol][index]),
                 PriceTick(decision_ns + _BAR_TS_INIT, _FILL[symbol][index]),

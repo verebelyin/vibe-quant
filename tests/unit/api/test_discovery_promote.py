@@ -1,46 +1,22 @@
-"""Tests for discovery promote & replay endpoints."""
-
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator  # noqa: TCH003
-from pathlib import Path  # noqa: TCH003
+from typing import TYPE_CHECKING
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
 
+if TYPE_CHECKING:
+    from httpx import AsyncClient
+
+    from vibe_quant.db.state_manager import StateManager
+
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path) -> AsyncIterator[tuple[AsyncClient, StateManager]]:
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
+def client(api_client: tuple[AsyncClient, StateManager, BacktestJobManager]):
+    ac, state_mgr, _ = api_client
+    return ac, state_mgr
 
 
 def _create_discovery_run_with_results(
@@ -63,7 +39,6 @@ def _create_discovery_run_with_results(
     )
     state.update_backtest_run_status(run_id, "completed")
 
-    # Insert discovery results with genome DSL
     genome_dsl = {
         "name": "ga_winner_1",
         "strategy_type": "momentum",
@@ -102,9 +77,6 @@ def _create_discovery_run_with_results(
     return run_id
 
 
-# --- Promote tests ---
-
-
 async def test_promote_creates_strategy_and_launches_screening(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
@@ -119,14 +91,12 @@ async def test_promote_creates_strategy_and_launches_screening(
     assert data["strategy_id"] >= 1
     assert data["run_id"] >= 1
 
-    # Verify strategy was created in DB
     row = state.conn.execute(
         "SELECT name FROM strategies WHERE id = ?", (data["strategy_id"],)
     ).fetchone()
     assert row is not None
     assert row[0] == "ga_winner_1"
 
-    # Verify backtest run was created
     bt_run = state.get_backtest_run(data["run_id"])
     assert bt_run is not None
     assert bt_run["run_mode"] == "screening"
@@ -283,9 +253,6 @@ async def test_promote_allows_1m_short_with_opposing_regime_pass(
     assert r.json()["name"] == "ga_short_1m_pass"
 
 
-# --- Replay tests ---
-
-
 async def test_replay_creates_run_with_dsl_override(
     client: tuple[AsyncClient, StateManager],
 ) -> None:
@@ -298,15 +265,11 @@ async def test_replay_creates_run_with_dsl_override(
     assert data["original_run_id"] == run_id
     assert data["replay_run_id"] >= 1
 
-    # Verify backtest run has dsl_override in parameters
     bt_run = state.get_backtest_run(data["replay_run_id"])
     assert bt_run is not None
     assert bt_run["run_mode"] == "screening"
     assert bt_run["strategy_id"] is None
-    params = bt_run.get("parameters", {})
-    if isinstance(params, str):
-        params = json.loads(params)
-    assert "dsl_override" in params
+    assert "dsl_override" in bt_run["parameters"]
 
 
 async def test_replay_metrics_note_absent_for_single_window(
@@ -341,10 +304,7 @@ async def test_replay_metrics_note_for_multi_window_fitness(
 
     bt_run = state.get_backtest_run(r.json()["replay_run_id"])
     assert bt_run is not None
-    params = bt_run.get("parameters", {})
-    if isinstance(params, str):
-        params = json.loads(params)
-    assert "worst-of-3" in str(params.get("replay_note"))
+    assert "worst-of-3" in str(bt_run["parameters"].get("replay_note"))
 
 
 async def test_replay_invalid_index(client: tuple[AsyncClient, StateManager]) -> None:
@@ -359,9 +319,6 @@ async def test_replay_not_found(client: tuple[AsyncClient, StateManager]) -> Non
     ac, _ = client
     r = await ac.post("/api/discovery/results/9999/replay/0")
     assert r.status_code == 404
-
-
-# --- promote by DSL content, validate on holdout (regression: vibe-quant-e70tl.1) ---
 
 
 def _genome_dsl(name: str, threshold: int) -> dict[str, object]:
@@ -412,7 +369,6 @@ async def test_promote_same_name_different_dsl_creates_new_strategy(
         k: v for k, v in expected2.items() if k != "name"
     }
     assert stored2["name"] == "genome_abc123_2"
-    # #0's row still holds #0's DSL
     assert _stored_dsl(state, sid0)["entry_conditions"] == {"long": ["rsi_entry_0 < 30"]}
 
 
@@ -473,10 +429,7 @@ async def test_promote_validation_uses_holdout_range_by_default(
     bt_run = state.get_backtest_run(data["run_id"])
     assert bt_run is not None
     assert (bt_run["start_date"], bt_run["end_date"]) == ("2024-10-19", "2025-01-01")
-    params = bt_run["parameters"]
-    if isinstance(params, str):
-        params = json.loads(params)
-    assert params["promote_source"]["date_range"] == "holdout"
+    assert bt_run["parameters"]["promote_source"]["date_range"] == "holdout"
 
 
 async def test_promote_validation_full_range_is_explicit_opt_in(
@@ -604,9 +557,6 @@ async def test_promote_without_strategy_type_defaults_to_momentum(
     ).fetchone()
     assert row is not None
     assert row[0] == "momentum"
-
-
-# --- Fee schedule inheritance ---
 
 
 def _popen_patches():
@@ -750,8 +700,6 @@ async def test_replay_legacy_run_is_no_bnb_and_says_so(
     assert child["parameters"]["fee_schedule_source"] == "legacy_default_vip0"
 
 
-# --- The 1m opposing-regime gate follows the SHORT SIDE of the
-# --- entry, not only direction=short -----------------------------------------
 #
 # A direction=both chromosome now carries its own short_* genes (T1-T3), so it
 # CAN short and must clear the gate (R23/R26). Legacy both champions stored
@@ -1089,9 +1037,6 @@ async def test_promote_allows_non_1m_both_champion_without_proof(
     assert r.json()["name"] == "ga_both_4h"
 
 
-# --- ADAPTIVE_RSI alpha floor (bead vibe-quant-b9uet): an old champion fails closed ---
-
-
 def _old_arsi_champion(state: StateManager) -> int:
     dsl = _genome_dsl("genome_old_arsi", 30)
     dsl["indicators"] = {
@@ -1102,28 +1047,20 @@ def _old_arsi_champion(state: StateManager) -> int:
     return _create_discovery_run_with_results(state, top_strategies=[{"dsl": dsl, "score": 0.9}])
 
 
-def _row_counts(state: StateManager) -> tuple[int, int]:
-    strategies = state.conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0]
-    runs = state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0]
-    return strategies, runs
-
-
 @pytest.mark.parametrize("action", ["promote", "replay"])
 async def test_old_champion_below_alpha_floor_is_refused_without_rows(
     client: tuple[AsyncClient, StateManager], action: str
 ) -> None:
     ac, state = client
     run_id = _old_arsi_champion(state)
-    before = _row_counts(state)
+    before = _table_counts(state)
 
     r = await ac.post(f"/api/discovery/results/{run_id}/{action}/0")
 
     assert r.status_code == 422
     assert "ADAPTIVE_RSI alpha must be between 0.7 and 1.0 (got 0.3)" in r.text
-    assert _row_counts(state) == before
+    assert _table_counts(state) == before
 
-
-# --- Timing-null recheck on promote (vibe-quant-clmmc.14 B15) ---
 
 _NULL_POLICY = {"enforced": True, "draws": 500, "pct": 0.95, "exposure_max": 0.9, "base_seed": 7}
 

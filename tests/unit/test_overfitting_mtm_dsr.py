@@ -97,7 +97,11 @@ def _discovery_db(
 def _run_dsr(db: Path, run_id: int, **kwargs: Any) -> Any:
     p = OverfittingPipeline(db)
     try:
-        res = p.run(run_id=run_id, config=FilterConfig.dsr_only(), **kwargs)
+        res = p.run(
+            run_id=run_id,
+            config=FilterConfig(enable_wfa=False, enable_purged_kfold=False),
+            **kwargs,
+        )
         row = p.conn.execute(
             "SELECT passed_deflated_sharpe FROM sweep_results WHERE run_id = ?", (run_id,)
         ).fetchone()
@@ -313,10 +317,10 @@ def test_effective_rule_recheck_uses_gate_n(tmp_path: Path, gate_n: int, expecte
     )
     cand, _ = _run_dsr(db, rid)
     assert cand.dsr_result is not None
-    assert cand.dsr_result.num_trials == expected
     ref = DeflatedSharpeRatio().calculate(
         deannualize_sharpe(MTM_SR_ANN), expected, T_DAYS, 0.0, 3.0
     )
+    assert cand.dsr_result.expected_max_sharpe == ref.expected_max_sharpe
     assert cand.dsr_result.p_value == pytest.approx(ref.p_value, rel=1e-12)
     other = DeflatedSharpeRatio().calculate(deannualize_sharpe(MTM_SR_ANN), 40, T_DAYS, 0.0, 3.0)
     assert ref.p_value != other.p_value  # the two Ns are distinguishable
@@ -329,10 +333,13 @@ def test_effective_rule_keeps_candidate_floor(tmp_path: Path) -> None:
     )
     p = OverfittingPipeline(db)
     try:
-        res = p.run(run_id=rid, config=FilterConfig.dsr_only())
+        res = p.run(run_id=rid, config=FilterConfig(enable_wfa=False, enable_purged_kfold=False))
     finally:
         p.close()
-    assert [c.dsr_result.num_trials for c in res.candidates if c.dsr_result] == [5] * 5
+    ref = DeflatedSharpeRatio().calculate(deannualize_sharpe(MTM_SR_ANN), 5, T_DAYS, 0.0, 3.0)
+    assert [c.dsr_result.expected_max_sharpe for c in res.candidates if c.dsr_result] == [
+        ref.expected_max_sharpe
+    ] * 5
 
 
 @pytest.mark.parametrize(
@@ -354,8 +361,8 @@ def test_recheck_falls_back_to_evaluated(tmp_path: Path, dsr_trials: dict[str, A
     db, rid = _discovery_db(tmp_path, evaluated=40, record=_record(), dsr_trials=dsr_trials)
     cand, _ = _run_dsr(db, rid)
     assert cand.dsr_result is not None
-    assert cand.dsr_result.num_trials == 40
     ref = DeflatedSharpeRatio().calculate(deannualize_sharpe(MTM_SR_ANN), 40, T_DAYS, 0.0, 3.0)
+    assert cand.dsr_result.expected_max_sharpe == ref.expected_max_sharpe
     assert cand.dsr_result.p_value == pytest.approx(ref.p_value, rel=1e-12)
 
 
@@ -655,12 +662,7 @@ def test_cli_dsr_recheck_of_pre_migration_db_promotes_and_judges(tmp_path: Path)
     and judged (passes at N=10)."""
     from vibe_quant.overfitting.__main__ import main
 
-    db, rid = _discovery_db(tmp_path, evaluated=10, record=_record())
-    raw = sqlite3.connect(str(db))
-    for col in MTM_COLUMNS:
-        raw.execute(f"ALTER TABLE sweep_results DROP COLUMN {col}")
-    raw.commit()
-    raw.close()
+    db, rid = _old_schema_db(tmp_path)
 
     assert main(["run", "--run-id", str(rid), "--db", str(db), "--filters", "dsr"]) == 0
 
@@ -711,12 +713,12 @@ def test_incomplete_migration_fails_closed_and_next_call_retries(
     with pytest.raises(sqlite3.ProgrammingError):  # the failed connection was closed
         seen[0].execute("SELECT 1")
     with pytest.raises(RuntimeError, match="migration incomplete"):  # still failing closed
-        p.run(run_id=rid, config=FilterConfig.dsr_only())
+        p.run(run_id=rid, config=FilterConfig(enable_wfa=False, enable_purged_kfold=False))
     assert p._conn is None
 
     monkeypatch.setattr(pl, "migrate_add_columns", real)
     try:
-        res = p.run(run_id=rid, config=FilterConfig.dsr_only())
+        res = p.run(run_id=rid, config=FilterConfig(enable_wfa=False, enable_purged_kfold=False))
     finally:
         p.close()
     assert res.candidates[0].passed_dsr is True  # champion promoted from its record, judged

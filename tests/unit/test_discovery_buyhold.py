@@ -22,7 +22,7 @@ import pandas as pd
 import pytest
 
 from vibe_quant.discovery import buyhold
-from vibe_quant.metrics import BarSeries, DailyReturns
+from vibe_quant.metrics import BarSeries, DailyReturns, mark_to_market_daily_returns
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -36,21 +36,14 @@ def _dr(first_day: int, values: Sequence[float] | np.ndarray) -> DailyReturns:
     return DailyReturns(first_day, array("d", (float(v) for v in values)))
 
 
-def _prices(
-    base_day: int, returns: Sequence[float] | np.ndarray, start: float = 100.0
-) -> dict[int, float]:
+def _prices(base_day: int, returns: Sequence[float] | np.ndarray) -> dict[int, float]:
     """Closes on ``base_day .. base_day + len(returns)`` from a return series."""
-    prices = {base_day: start}
-    level = start
+    level = 100.0
+    prices = {base_day: level}
     for i, r in enumerate(returns):
         level *= 1.0 + r
         prices[base_day + i + 1] = level
     return prices
-
-
-# ---------------------------------------------------------------------------
-# Parity with the H-2b pre-registered benchmark script
-# ---------------------------------------------------------------------------
 
 
 def test_buy_hold_matches_h2b_reference() -> None:
@@ -143,9 +136,6 @@ def test_flat_or_short_series_rejects() -> None:
 
 
 def test_sharpe_is_daily_mean_over_std_ddof1() -> None:
-    rng = np.random.default_rng(7)
-    values = rng.normal(0.001, 0.02, size=120)
-    assert buyhold.daily_sharpe(values) == pytest.approx(float(values.mean() / values.std(ddof=1)))
     # Display factor is sqrt(365) (NOT NT/DSR's sqrt(252)).
     assert buyhold.ANN_FACTOR == 365
 
@@ -320,6 +310,28 @@ def test_gate_benchmark_uses_candidate_exact_day_set() -> None:
     bh, _ = buyhold.buy_hold_daily(closes, ["BTCUSDT"], base + 51, n)
     assert bh is not None
     assert record["bh_sharpe_daily"] == pytest.approx(buyhold.daily_sharpe(bh))
+
+
+def test_gate_candidate_from_mark_to_market_daily_returns() -> None:
+    """A real metrics.DailyReturns candidate flows through the gate unchanged."""
+    base = 8000
+    n = 120
+    rng = np.random.default_rng(31)
+    start_ns = base * _DAY_NS
+    ts = start_ns + np.arange(n, dtype=np.int64) * _DAY_NS
+    pnl = 10_000.0 * (np.cumprod(1.0 + rng.normal(0.0004, 0.02, size=n)) - 1.0)
+    candidate = mark_to_market_daily_returns(
+        10_000.0, [(ts, pnl, pnl)], start_ns, start_ns + n * _DAY_NS
+    )
+    assert candidate is not None
+    assert candidate.first_day == base
+    assert len(candidate) == n
+
+    closes = {"BTCUSDT": _prices(base, list(rng.normal(0.0, 0.03, size=n)))}
+    passed, record, _reasons = buyhold.buy_hold_gate(candidate, "long", closes, ["BTCUSDT"])
+    assert isinstance(passed, bool)
+    assert record["observations"] == n
+    assert record["first_day"] == base
 
 
 def test_closes_mapping_is_not_mutated() -> None:

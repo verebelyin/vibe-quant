@@ -90,7 +90,6 @@ def d1_position(
     order_id: str = "SL-1",
     order_type: Any = OrderType.STOP_MARKET,
     exit_px: float = SL_LEVEL,
-    exit_qty: float = 1.0,
     n_min: int = D1_CLOSE_MIN,
     instrument: str = BTC,
 ) -> StubPos:
@@ -101,7 +100,7 @@ def d1_position(
         Fill(
             n,
             OrderSide.SELL,
-            exit_qty,
+            1.0,
             exit_px,
             0.0,
             order_type,
@@ -137,10 +136,8 @@ def last_bars_catalog(tmp_path: Path, bars: Bars) -> Path:
     return catalog
 
 
-def d1_runner(
-    tmp_path: Path, mode: str, catalog: Path | None, *, leverage: float = 10.0
-) -> NTScreeningRunner:
-    runner = screening_runner(tmp_path, mode, catalog, leverage=leverage)
+def d1_runner(tmp_path: Path, mode: str, catalog: Path | None) -> NTScreeningRunner:
+    runner = screening_runner(tmp_path, mode, catalog)
     runner._all_timeframes = {"1d"}
     return runner
 
@@ -150,14 +147,13 @@ def extract(
     positions: list[StubPos],
     bars: Bars,
     orders: dict[str, Any],
-    balance: float = BALANCE,
 ) -> Any:
     engine = engine_with_orders(positions, bars, orders)
-    return runner._extract_metrics({}, bt_result(len(positions)), engine, time.time(), balance)
+    return runner._extract_metrics({}, bt_result(len(positions)), engine, time.time(), BALANCE)
 
 
-def sl_orders(accepted_at: int | None = None) -> dict[str, Any]:
-    return {"SL-1": stop_order(accepted_at=at(60) if accepted_at is None else accepted_at)}
+def sl_orders() -> dict[str, Any]:
+    return {"SL-1": stop_order(accepted_at=at(60))}
 
 
 # --------------------------------------------------- The refined window edge
@@ -280,11 +276,11 @@ def test_open_position_funding_unchanged(tmp_path: Path, monkeypatch: pytest.Mon
     bars = BEFORE_0800
     catalog = last_bars_catalog(tmp_path, bars)
     runner = d1_runner(tmp_path, "off", catalog)
-    m = extract(runner, [open_position()], bars, {}, balance=BALANCE)
+    m = extract(runner, [open_position()], bars, {})
 
     monkeypatch.setattr(nt_runner, "funding_refine_instruments", lambda *_a, **_k: frozenset())
     runner2 = d1_runner(tmp_path, "off", catalog)
-    m2 = extract(runner2, [open_position()], bars, {}, balance=BALANCE)
+    m2 = extract(runner2, [open_position()], bars, {})
 
     assert m.total_funding > 0.0
     assert m.total_funding == m2.total_funding
@@ -322,10 +318,10 @@ def test_4h_mode_off_unchanged_and_import_isolated() -> None:
         "p=P(); p.ts_opened=START+H; n=START+16*H-1_000_000; p.ts_closed=n\n"
         "p.events=[F(p.ts_opened, OrderSide.BUY, 1.0, 40000.0, OrderType.MARKET),\n"
         "          F(n, OrderSide.SELL, 1.0, 39500.0, OrderType.STOP_MARKET, ClientOrderId('SL-1'))]\n"
-        "cache=NS(positions=lambda: [p], position_snapshots=list, bars=list)\n"
+        "cache=NS(positions=lambda: [p], position_snapshots=list, bars=lambda _bt: [])\n"
         "engine=NS(kernel=NS(cache=cache))\n"
         "r=NTScreeningRunner({}, ['BTCUSDT'], '2025-01-01', '2025-01-02')\n"
-        "r._all_timeframes={'4h'}\n"
+        "r._all_timeframes={'4h'}; r._resolved_catalog_path=None\n"
         "bt=NS(total_positions=1, elapsed_time=0.0, stats_pnls={}, stats_returns={})\n"
         "r._extract_metrics({}, bt, engine, time.time(), 1000.0)\n"
         "bad=sorted(m for m in sys.modules if m=='vibe_quant.liquidation' or m.startswith('vibe_quant.liquidation.'))\n"
@@ -453,10 +449,8 @@ def test_1d_mode_on_identity_equals_mode_off(tmp_path: Path) -> None:
     refines the same exit) equals the mode-off run field for field; both pay 0.0."""
     bars = BEFORE_0800
     catalog = marks_and_last(tmp_path, bars)
-    off = extract(d1_runner(tmp_path, "off", catalog), [d1_position()], bars, sl_orders(), BALANCE)
-    on = extract(
-        d1_runner(tmp_path, "isolated", catalog), [d1_position()], bars, sl_orders(), BALANCE
-    )
+    off = extract(d1_runner(tmp_path, "off", catalog), [d1_position()], bars, sl_orders())
+    on = extract(d1_runner(tmp_path, "isolated", catalog), [d1_position()], bars, sl_orders())
 
     assert equal_metrics(on, off)
     assert on.total_funding == 0.0
@@ -499,9 +493,7 @@ def test_1d_mode_on_scan_funding_stops_at_refined_close(
     closed = d1_position()
     closed.realized_pnl = -500.0  # the stub's NT realized PnL must match its fills
     runner = d1_runner(tmp_path, "isolated", catalog)
-    m = extract(
-        runner, [closed, open_position(open_min=D1_CLOSE_MIN + 600)], bars, sl_orders(), BALANCE
-    )
+    m = extract(runner, [closed, open_position(open_min=D1_CLOSE_MIN + 600)], bars, sl_orders())
 
     refined = at(471) - ONE_MS
     # the closed position's funding has NO payment after its refined exit (here: none at all)
@@ -594,11 +586,9 @@ def interval_archive(
     return path
 
 
-def every(
-    hours: int, *, offset_h: int = 0, first_h: int = -24, last_h: int = 120
-) -> list[tuple[int, int]]:
-    """Settlement rows every ``hours`` h from START+first_h to START+last_h, ``hours`` interval."""
-    return [(START_MS + t * H_MS, hours) for t in range(first_h + offset_h, last_h, hours)]
+def every(hours: int, *, offset_h: int = 0) -> list[tuple[int, int]]:
+    """Settlement rows every ``hours`` h from START-24h to START+120h, ``hours`` interval."""
+    return [(START_MS + t * H_MS, hours) for t in range(-24 + offset_h, 120, hours)]
 
 
 def refine_set(

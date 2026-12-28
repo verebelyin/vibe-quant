@@ -46,7 +46,7 @@ def _base(
     return {"key": key, "ledger": ledger, "K": k, "cell": dict(cell or CELL), "next_win": False}
 
 
-def _stub_factory(rets: list[float], trades: int = 100) -> Any:
+def _stub_factory(rets: list[float]) -> Any:
     """A factory handing out the next window return in call order (the gate asks per window)."""
     order = iter(range(len(rets)))
 
@@ -56,10 +56,8 @@ def _stub_factory(rets: list[float], trades: int = 100) -> Any:
         def fn(_chrom: Any) -> dict[str, float | int]:
             return {
                 "total_return": ret,
-                "total_trades": trades,
+                "total_trades": 100,
                 "sharpe_ratio": 1.0,
-                "max_drawdown": 0.1,
-                "profit_factor": 1.5,
             }
 
         return fn
@@ -73,6 +71,26 @@ def _winner(key: str) -> dict[str, Any]:
 
 def _rows(path: Path, rows: list[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def _ok(key: str) -> dict[str, Any]:
+    return {
+        **_base(6, key=key),
+        "step": 30,
+        "windows": 6,
+        "rets": [0.1] * 6,
+        "trades": [100] * 6,
+        "profitable": 6,
+        "passed": True,
+        "error": None,
+    }
+
+
+class _Done:
+    returncode = 0
+
+    def poll(self) -> int:
+        return 0
 
 
 NEXT = {"start": "2026-01-01", "end": "2026-07-01", "ret": -0.1, "trades": 60}
@@ -200,16 +218,7 @@ def test_data_gap_fails_report_closed(tmp_path: Path, capsys: pytest.CaptureFixt
     assert gap["error"].startswith("DataUnavailableError: no 1m bars")
     assert (gap["rets"], gap["windows"], gap["passed"]) == ([], 0, False)
 
-    ok = {
-        **_base(6, key="ok"),
-        "step": 30,
-        "windows": 6,
-        "rets": [0.1] * 6,
-        "trades": [100] * 6,
-        "profitable": 6,
-        "passed": True,
-        "error": None,
-    }
+    ok = _ok("ok")
     result = tmp_path / "r.jsonl"
     _rows(result, [ok, gap])
     rc = wfa_null.main(["report", "--result", str(result)])
@@ -266,29 +275,8 @@ def test_resume_skips_done_rows(
         ],
     )
     result = tmp_path / "r.jsonl"
-    _rows(
-        result,
-        [
-            {
-                **_base(6, key="k"),
-                "step": 30,
-                "windows": 6,
-                "rets": [0.1] * 6,
-                "trades": [100] * 6,
-                "profitable": 6,
-                "passed": True,
-                "error": None,
-                "next_win": False,
-            }
-        ],
-    )
+    _rows(result, [_ok("k")])
     launched: list[tuple[str, int]] = []
-
-    class _Done:
-        returncode = 0
-
-        def poll(self) -> int:
-            return 0
 
     def _launch(spec: dict[str, Any]) -> Any:
         launched.append((spec["key"], spec["K"]))
@@ -346,12 +334,6 @@ def test_run_forwards_the_next_window_win(tmp_path: Path, monkeypatch: pytest.Mo
         ],
     )
     launched: list[dict[str, Any]] = []
-
-    class _Done:
-        returncode = 0
-
-        def poll(self) -> int:
-            return 0
 
     def _launch(spec: dict[str, Any]) -> Any:
         launched.append(spec)

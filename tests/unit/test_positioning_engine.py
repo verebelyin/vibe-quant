@@ -12,27 +12,19 @@ from __future__ import annotations
 import math
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
-from vibe_quant.data.archive import MetricsFileMeta, MetricsRow, RawDataArchive
+from tests.fixtures.metrics_archive import insert_metrics_day
+from vibe_quant.data.archive import MetricsRow, RawDataArchive
 from vibe_quant.dsl import aux_data
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 START, END = "2025-06-02", "2025-06-03"
 pytestmark = pytest.mark.skipif(
     not Path("data/catalog/data/bar/ZECUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL").is_dir(),
     reason="ZEC 1m catalog data not available",
 )
-
-
-@pytest.fixture
-def clean() -> Iterator[None]:
-    yield
-    aux_data.configure(None, None)
 
 
 def _oscillating_archive(path: Path) -> Path:
@@ -48,17 +40,7 @@ def _oscillating_archive(path: Path) -> Path:
                 oi = 1e6 * (1 + 0.01 * math.sin(2 * math.pi * k / 24))
                 ms = int((t0 + k * timedelta(minutes=5)).timestamp()) * 1000
                 rows.append((ms, oi, None, None, None, None, None))
-            meta = MetricsFileMeta(
-                filename=f"ZECUSDT-metrics-{day}.zip",
-                md5=f"md5-{day}",
-                sha256="0" * 64,
-                size=1,
-                vision_last_modified=None,
-                csv_rows=len(rows),
-                status="ok",
-                detail=None,
-            )
-            assert archive.insert_metrics_file("ZECUSDT", day, meta, rows) == 288
+            assert insert_metrics_day(archive, "ZECUSDT", day, rows) == 288
     finally:
         archive.close()
     return path
@@ -76,7 +58,7 @@ def _oi_dsl() -> dict[str, Any]:
     }
 
 
-def test_oi_change_trades_screening_and_validation(tmp_path: Path, clean: None) -> None:
+def test_oi_change_trades_screening_and_validation(tmp_path: Path) -> None:
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.dsl.parser import validate_strategy_dict
     from vibe_quant.screening.nt_runner import NTScreeningRunner

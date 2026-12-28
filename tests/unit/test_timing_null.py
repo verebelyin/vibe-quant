@@ -226,6 +226,8 @@ def test_moved_kernel_keeps_the_report_numbers(monkeypatch: pytest.MonkeyPatch) 
         0.0005,
         500,
         np.random.default_rng(7),
+        np.zeros(40, dtype=np.int64),
+        1,
     )[0]
     assert tn.null_percentile(-0.001, null) == 0.98
     spec = importlib.util.spec_from_file_location(
@@ -356,8 +358,10 @@ def test_pooled_compound_uses_the_aggregate_for_real_and_null() -> None:
     assert rec.null_median == 0.0 and rec.percentile == 0.0
 
 
-def test_triples_kept_in_every_draw(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 3 long + 2 short by count (60/40) and 60/40 by held bars: both mixes are pinned
+def _five_spans_tape() -> tuple[tn.WindowTape, list[tn.TradeSpan]]:
+    """A seeded 240-bar walk and five spans: 3 long + 2 short by count, 60/40 by held bars."""
+    rng = np.random.default_rng(3)
+    tape = _tape(100.0 + rng.normal(0, 1, 240).cumsum())
     spans = [
         _span(1, 0.2, 0, 20),
         _span(-1, 0.4, 25, 22),
@@ -365,6 +369,11 @@ def test_triples_kept_in_every_draw(monkeypatch: pytest.MonkeyPatch) -> None:
         _span(-1, 0.3, 80, 18),
         _span(1, 0.25, 100, 15),
     ]
+    return tape, spans
+
+
+def test_triples_kept_in_every_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    tape, spans = _five_spans_tape()
     want = Counter((sp.hold_bars, sp.side, sp.frac) for sp in spans)
     seen: list[Counter[tuple[int, int, float]]] = []
     real_sim = tn.sim_daily
@@ -376,14 +385,9 @@ def test_triples_kept_in_every_draw(monkeypatch: pytest.MonkeyPatch) -> None:
         return real_sim(tape, placed, costs, b0)
 
     monkeypatch.setattr(tn, "sim_daily", spy)
-    rng = np.random.default_rng(3)
-    tape = _tape(100.0 + rng.normal(0, 1, 240).cumsum())
     rec = _check({"BTCUSDT": [tape]}, {"BTCUSDT": [spans]}, draws=500)
     assert len(seen) == 500 and rec.draws == 500
     assert all(c == want for c in seen)
-    assert sum(1 for sp in spans if sp.side == 1) == 3
-    assert sum(sp.hold_bars for sp in spans if sp.side == 1) == 60
-    assert sum(sp.hold_bars for sp in spans if sp.side == -1) == 40
 
 
 def test_single_symbol_draws_are_bit_identical_to_main() -> None:
@@ -395,15 +399,7 @@ def test_single_symbol_draws_are_bit_identical_to_main() -> None:
         {"BTCUSDT": [[_span(1 if k % 2 else -1, 0.5, 10 * k, 3) for k in range(12)]]},
         draws=20,
     )
-    rng = np.random.default_rng(3)
-    walk = _tape(100.0 + rng.normal(0, 1, 240).cumsum())
-    five = [
-        _span(1, 0.2, 0, 20),
-        _span(-1, 0.4, 25, 22),
-        _span(1, 0.1, 50, 25),
-        _span(-1, 0.3, 80, 18),
-        _span(1, 0.25, 100, 15),
-    ]
+    walk, five = _five_spans_tape()
     placed: list[list[tuple[int, float, int, int]]] = []
     real_sim = tn.sim_daily
 
@@ -653,10 +649,10 @@ def _rows(start: str, end: str, step_h: int = 8) -> list[tuple[int, float, int]]
     return out
 
 
-def _with_costs(tape: tn.WindowTape, calc: FundingCalculator, tick: float = 0.1) -> tn.WindowTape:
+def _with_costs(tape: tn.WindowTape, calc: FundingCalculator) -> tn.WindowTape:
     iid = f"{tape.symbol}-PERP.BINANCE"
     ts, unit = tn.funding_table(calc, iid, tape.start_ns, int(tape.ts[-1]))
-    return dataclasses.replace(tape, tick=tick, funding_ts=ts, funding_unit=unit)
+    return dataclasses.replace(tape, tick=0.1, funding_ts=ts, funding_unit=unit)
 
 
 def _no_funding(tape: tn.WindowTape, tick: float | None = 0.1) -> tn.WindowTape:

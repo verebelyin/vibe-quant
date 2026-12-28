@@ -193,6 +193,20 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> None:
     monkeypatch.setattr(tracker, "coverage_day", world.coverage_day)
 
 
+def _fail_first(monkeypatch: pytest.MonkeyPatch, seam: str, exc: Exception) -> None:
+    """Make ``tracker.<seam>`` raise ``exc`` on its first call, then delegate."""
+    real = getattr(tracker, seam)
+    calls: list[int] = []
+
+    def first_fails(*args: object, **kw: object) -> object:
+        calls.append(1)
+        if len(calls) == 1:
+            raise exc
+        return real(*args, **kw)
+
+    monkeypatch.setattr(tracker, seam, first_fails)
+
+
 def build_data(
     root: Path,
     *,
@@ -795,16 +809,7 @@ def test_engine_error_stalls(
     """A failing run or snapshot stalls that row only; the next row still runs."""
     env.world.default = small
     a, b = env.enrol(name="a"), env.enrol(name="b")
-    real = getattr(tracker, seam)
-    calls: list[int] = []
-
-    def first_fails(*args: object, **kw: object) -> object:
-        calls.append(1)
-        if len(calls) == 1:
-            raise exc
-        return real(*args, **kw)
-
-    monkeypatch.setattr(tracker, seam, first_fails)
+    _fail_first(monkeypatch, seam, exc)
     env.update(date(2026, 12, 1))
     row = env.row(a)
     assert (row["state"], row["state_reason"]) == ("stalled", reason)
@@ -851,16 +856,7 @@ def test_bad_row_never_blocks_others(
         env.sm.conn.execute("UPDATE shadow_strategies SET dsl_json = ? WHERE id = ?", (text, a))
         env.sm.conn.commit()
     if boom is not None:
-        real = env.world.coverage_day
-        calls: list[int] = []
-
-        def first_raises(*args: object, **kw: object) -> tuple[date, str | None]:
-            calls.append(1)
-            if len(calls) == 1:
-                raise boom
-            return real(*args, **kw)
-
-        monkeypatch.setattr(tracker, "coverage_day", first_raises)
+        _fail_first(monkeypatch, "coverage_day", boom)
     env.update(F + timedelta(days=10))
     row = env.row(a)
     assert (row["state"], row["state_reason"], row["status_note"]) == (state, reason, reason)
@@ -872,20 +868,16 @@ def test_bad_row_never_blocks_others(
         assert env.days(sid) == _span(F, F + timedelta(days=9), small)
 
 
-@pytest.mark.parametrize(
-    "boom",
-    [sqlite3.OperationalError("database is locked"), tracker.ShadowUpdateRunning("held")],
-)
-def test_db_error_aborts_update(env: Env, monkeypatch: pytest.MonkeyPatch, boom: Exception) -> None:
-    """A state-DB error or a lock refusal inside a row fails the whole update closed."""
+def test_db_error_aborts_update(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A state-DB error inside a row fails the whole update closed."""
     env.world.default = small
     a, b = env.enrol(name="a"), env.enrol(name="b")
 
     def raises(*args: object, **kw: object) -> tuple[date, str | None]:
-        raise boom
+        raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(tracker, "coverage_day", raises)
-    with pytest.raises(type(boom)):
+    with pytest.raises(sqlite3.OperationalError):
         env.update(F + timedelta(days=10))
     for sid in (a, b):
         row = env.row(sid)

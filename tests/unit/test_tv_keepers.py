@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
+from tests.unit.test_tv_oos_analysis import _load_module
+
 TV_DIR = Path(__file__).resolve().parents[2] / "scripts" / "research" / "tv_ports"
-_spec = importlib.util.spec_from_file_location("tv_keepers", TV_DIR / "keepers.py")
-assert _spec is not None and _spec.loader is not None
-kp = importlib.util.module_from_spec(_spec)
-sys.modules["tv_keepers"] = kp
-_spec.loader.exec_module(kp)
+kp = _load_module("tv_keepers", TV_DIR / "keepers.py")
 
 DAY = kp.oa.DAY_NS
 D0 = kp.oa.day_of("2026-01-01")

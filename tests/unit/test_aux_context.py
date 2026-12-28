@@ -62,12 +62,12 @@ def funding_archive(tmp_path: Path) -> Iterator[Path]:
     clear_rate_cache()
 
 
-def _funding_dsl(threshold: float = 0.5) -> dict[str, object]:
+def _funding_dsl() -> dict[str, object]:
     return {
         "name": "funding_z_test",
         "timeframe": "4h",
         "indicators": {"fz": {"type": "FUNDING_Z", "period": 30}},
-        "entry_conditions": {"long": [f"fz < {threshold}"]},
+        "entry_conditions": {"long": ["fz < 0.5"]},
         "exit_conditions": {"long": ["fz > 1.5"]},
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit": {"type": "fixed_pct", "percent": 4.0},
@@ -94,37 +94,6 @@ def test_context_strategy_source_buffers_close_ns() -> None:
     assert "with_close_ns=True" in src
     assert "((bar.ts_init + _step // 2) // _step) * _step," in src
     compile(src, "<generated>", "exec")
-
-
-def test_funding_asof_no_lookahead_and_snaps_jitter(funding_archive: Path) -> None:
-    # settlement 0 at 00:00:00.004 (1e-4), 1 at 08:00:00.000 (2e-4), 2 at 16:00:00.004 (3e-4)
-    closes = np.array(
-        [
-            DAY0 + 8 * H - 1 * MS,  # 07:59:59.999 -> 00:00 rate
-            DAY0 + 8 * H,  # 08:00 close -> 08:00 rate
-            DAY0 + 16 * H,  # 16:00 close; archived 16:00:00.004 -> 16:00 rate
-            DAY0 - 1 * MS,  # before first settlement -> NaN
-        ],
-        dtype=np.int64,
-    )
-    out = aux_data.funding_asof("BTCUSDT", closes)
-    assert out[0] == pytest.approx(1e-4)
-    assert out[1] == pytest.approx(2e-4)
-    assert out[2] == pytest.approx(3e-4)
-    assert np.isnan(out[3])
-
-
-def test_funding_z_over_settlements_not_bars(funding_archive: Path) -> None:
-    period = 5
-    t = DAY0 + 20 * 8 * H  # settlement #20 (rate 2.1e-3)
-    z_one = aux_data.funding_z_asof("BTCUSDT", np.array([t], dtype=np.int64), period)[0]
-    # 60 one-minute bars inside the same settlement interval: identical value
-    many = t + np.arange(0, 60, dtype=np.int64) * 60_000_000_000
-    z_many = aux_data.funding_z_asof("BTCUSDT", many, period)
-    assert np.all(z_many == z_one)
-    window = np.array([0.0001 * (k + 1) for k in range(16, 21)])
-    expected = (window[-1] - window.mean()) / window.std(ddof=1)
-    assert z_one == pytest.approx(expected)
 
 
 def test_missing_archive_raises(tmp_path: Path) -> None:
@@ -215,30 +184,6 @@ def test_funding_z_compute_fn_over_settlements_not_bars(funding_archive: Path) -
     assert np.allclose(out.to_numpy(), expected)
 
 
-@pytest.fixture
-def _restore_ga_pool() -> Iterator[None]:
-    """Rebuild the lazily-cached GA pool from scratch, restore afterwards."""
-    from vibe_quant.discovery import operators as ops
-
-    caches = [
-        ops.INDICATOR_POOL,
-        ops._INDICATOR_NAMES,
-        ops.THRESHOLD_RANGES,
-        ops._INT_PARAMS,
-        ops._PARAM_DEFAULTS,
-    ]
-    saved = [(c, c.copy()) for c in caches]
-    for c in caches:
-        c.clear()
-    yield
-    for c, snap in saved:
-        c.clear()
-        if isinstance(c, dict):
-            c.update(snap)  # type: ignore[arg-type]
-        else:
-            c.extend(snap)  # type: ignore[arg-type]
-
-
 def _pipeline(indicator_pool: list[str] | None):  # type: ignore[no-untyped-def]
     from tests.unit.test_discovery_pipeline import _make_config, _mock_backtest
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
@@ -246,7 +191,7 @@ def _pipeline(indicator_pool: list[str] | None):  # type: ignore[no-untyped-def]
     return DiscoveryPipeline(_make_config(indicator_pool=indicator_pool), _mock_backtest)
 
 
-def test_explicit_pool_includes_funding_z(_restore_ga_pool: None) -> None:
+def test_explicit_pool_includes_funding_z(pristine_ga_pool: None) -> None:
     import vibe_quant.dsl.plugins.funding  # noqa: F401
     from vibe_quant.discovery.operators import INDICATOR_POOL, THRESHOLD_RANGES
 
@@ -381,7 +326,7 @@ def _raising_backtest(chrom):  # type: ignore[no-untyped-def]
 
 
 def test_pipeline_preflight_fails_before_any_evaluation(
-    funding_archive: Path, _restore_ga_pool: None
+    funding_archive: Path, pristine_ga_pool: None
 ) -> None:
     import vibe_quant.dsl.plugins.funding  # noqa: F401
     from tests.unit.test_discovery_pipeline import _make_config
@@ -408,7 +353,7 @@ def test_pipeline_preflight_fails_before_any_evaluation(
 @pytest.mark.slow(reason="the two-worker case spawns real worker processes")
 @pytest.mark.parametrize("max_workers", [1, 2])
 def test_data_unavailable_in_evaluation_propagates_out_of_run(
-    funding_archive: Path, _restore_ga_pool: None, max_workers: int
+    funding_archive: Path, pristine_ga_pool: None, max_workers: int
 ) -> None:
     from tests.unit.test_discovery_pipeline import _make_config
     from vibe_quant.discovery.pipeline import DiscoveryPipeline

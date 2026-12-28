@@ -15,8 +15,6 @@ from vibe_quant.dsl.indicators import (
 
 
 class TestIndicatorSpec:
-    """Tests for IndicatorSpec dataclass."""
-
     def test_asof_context_requires_single_output_context_compute_fn(self) -> None:
         """asof_context needs needs_context, a compute_fn and exactly one output."""
         compute = lambda df, params: df["close"]  # noqa: E731 — a callable is all the check needs
@@ -155,10 +153,7 @@ class TestIndicatorSpec:
 
 
 class TestIndicatorRegistry:
-    """Tests for IndicatorRegistry class."""
-
     def test_register_decorator(self) -> None:
-        """@register decorator adds indicator to registry."""
         registry = IndicatorRegistry()
 
         @registry.register("CUSTOM")
@@ -192,7 +187,6 @@ class TestIndicatorRegistry:
         assert registry.get("MyInd") is not None
 
     def test_register_name_mismatch_raises(self) -> None:
-        """Register with mismatched name raises ValueError."""
         registry = IndicatorRegistry()
 
         with pytest.raises(ValueError, match="Registered name .* != spec.name"):
@@ -208,7 +202,6 @@ class TestIndicatorRegistry:
                 )
 
     def test_list_indicators_sorted(self) -> None:
-        """list_indicators() returns sorted list."""
         registry = IndicatorRegistry()
         registry.register_spec(
             IndicatorSpec(
@@ -277,8 +270,6 @@ _BUILTIN_SPEC_PINS: dict[str, dict[str, object]] = {
 
 
 class TestBuiltinIndicators:
-    """Tests for built-in indicator registrations."""
-
     def test_builtin_spec_data(self) -> None:
         """Every built-in's execution path, params and outputs are pinned.
 
@@ -338,13 +329,11 @@ class TestNTIndicatorCreation:
     """Tests for create_nt_indicator (without NautilusTrader installed)."""
 
     def test_create_unknown_raises(self) -> None:
-        """create_nt_indicator raises for unknown indicator."""
         registry = IndicatorRegistry()
         with pytest.raises(ValueError, match="Unknown indicator"):
             registry.create_nt_indicator("UNKNOWN", {})
 
     def test_create_no_nt_class_raises(self) -> None:
-        """create_nt_indicator raises for indicator without NT class."""
         registry = IndicatorRegistry()
         registry.register_spec(
             IndicatorSpec(
@@ -360,8 +349,6 @@ class TestNTIndicatorCreation:
 
 
 class TestExtendedIndicatorSpecFields:
-    """Coverage for the callback-dispatch fields added by P1."""
-
     def test_spec_rejects_when_all_execution_paths_none(self) -> None:
         """__post_init__ rejects a spec with none of the three paths."""
         with pytest.raises(
@@ -402,7 +389,6 @@ class TestExtendedIndicatorSpecFields:
         assert all(isinstance(s, IndicatorSpec) for s in specs)
 
     def test_all_specs_on_singleton_matches_list_indicators(self) -> None:
-        """The singleton registry's all_specs() and list_indicators() agree."""
         names_from_specs = [s.name for s in indicator_registry.all_specs()]
         names_from_list = indicator_registry.list_indicators()
         assert names_from_specs == names_from_list

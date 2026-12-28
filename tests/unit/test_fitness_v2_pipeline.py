@@ -485,7 +485,7 @@ def test_v2_candidates_need_the_train_gate_and_a_positive_score(
 # --- R-c3-2: crowding and tournament compare OWN vs OWN --------------------------------------------
 
 
-def _own_final(chrom: StrategyChromosome, own: float, final: float) -> FitnessResult:
+def _own_final(own: float, final: float) -> FitnessResult:
     return _fr(own, neighbours=(0.0,), adjusted=final, ret=0.05 + own / 10)
 
 
@@ -497,9 +497,9 @@ def test_crowding_compares_own_against_own_and_elitism_reads_the_final(
     elite, parent, other = _chrom(0), _chrom(8), _chrom(16)
     pop = [elite, parent, other]
     fits = [
-        _own_final(elite, 0.5, 0.65),
-        _own_final(parent, 0.62, 0.55),
-        _own_final(other, 0.4, 0.4),
+        _own_final(0.5, 0.65),
+        _own_final(0.62, 0.55),
+        _own_final(0.4, 0.4),
     ]
     kid_p, kid_o = _chrom(9), _chrom(17)  # each next to its own parent
     kid_fit = {kid_p.uid: _fr(0.60), kid_o.uid: _fr(0.45)}
@@ -526,7 +526,7 @@ def test_tournament_selects_on_own_and_elitism_on_the_final(
 ) -> None:
     a, b = _chrom(0), _chrom(8)
     pop = [a, b]
-    fits = [_own_final(a, 0.62, 0.55), _own_final(b, 0.60, 0.60)]
+    fits = [_own_final(0.62, 0.55), _own_final(0.60, 0.60)]
     pipe = DiscoveryPipeline(
         _config(2, use_crowding=False, tournament_size=2, elite_count=1),
         NO_FN,

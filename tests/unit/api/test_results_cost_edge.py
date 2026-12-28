@@ -104,6 +104,8 @@ async def test_screening_run_without_a_recorded_edge(
 ) -> None:
     client, state = api
     run_id = _run(state, "screening")
-    state.save_sweep_result(run_id, {"parameters": {"x": 1}, "sharpe_ratio": 1.0, **columns})
+    state.save_sweep_results_batch(
+        run_id, [{"parameters": {"x": 1}, "sharpe_ratio": 1.0, **columns}]
+    )
 
     assert await _cost_edge(client, run_id) == expected

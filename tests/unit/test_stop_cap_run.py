@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.unit.test_discovery_notes_golden import GOLDENS, MOCK_ARGV, MOCK_CASES
+from tests.unit.test_discovery_run_spec import spec_from_argv
 from tests.unit.test_run_discovery import drive_run_discovery
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import run
@@ -190,7 +191,6 @@ def test_v2_plateau_neighbours_stay_inside_the_cap() -> None:
     import numpy as np
 
     from vibe_quant.discovery.pipeline import DiscoveryPipeline
-    from vibe_quant.discovery.run_spec import DiscoveryRunSpec
     from vibe_quant.metrics import DailyReturns
 
     seen: list[StrategyChromosome] = []
@@ -206,7 +206,7 @@ def test_v2_plateau_neighbours_stay_inside_the_cap() -> None:
             "mtm_daily_returns": DailyReturns(19000, array("d", x.tobytes())),
         }  # fmt: skip
 
-    spec = DiscoveryRunSpec.from_argv(
+    spec = spec_from_argv(
         ["--symbols", "ZECUSDT", "--fitness", "v2", "--evaluator", "nt", "--timeframe", "4h",
          "--start-date", "2024-01-01", "--end-date", "2025-01-01", "--train-test-split", "0",
          "--population-size", "20", "--max-generations", "3", "--elite-count", "2",

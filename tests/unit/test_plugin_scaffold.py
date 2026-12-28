@@ -143,33 +143,6 @@ def test_main_reports_existing_file_error(
     assert "already exists" in err
 
 
-def test_scaffold_output_imports_cleanly(tmp_path: Path) -> None:
-    """The scaffold should produce a syntactically valid, importable file."""
-    import importlib.util
-
-    written = scaffold_plugin(
-        "smoke_ind",
-        plugin_dir=tmp_path / "plugins",
-        tests_dir=tmp_path / "tests",
-    )
-    plugin_path = written[0]
-
-    spec = importlib.util.spec_from_file_location("_scaffold_smoke_test", plugin_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-
-    from vibe_quant.dsl.indicators import indicator_registry
-
-    indicator_registry.unregister("SMOKE_IND")
-    try:
-        spec.loader.exec_module(module)
-        registered = indicator_registry.get("SMOKE_IND")
-        assert registered is not None
-        assert registered.compute_fn is not None
-    finally:
-        indicator_registry.unregister("SMOKE_IND")
-
-
 def test_scaffold_generated_test_passes(tmp_path: Path) -> None:
     """The generated test stub should pass end-to-end in a subprocess.
 

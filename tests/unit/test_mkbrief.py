@@ -127,8 +127,7 @@ def _argv(
     args = ["--job", str(job), "--id", request_id, "--template", str(template)]
     if worktree is not None:
         args += ["--worktree", str(worktree)]
-    if scope is not None:
-        args += ["--scope", scope]
+    args += ["--scope", scope]
     return args + (extra or [])
 
 
@@ -239,8 +238,6 @@ def test_stacked_worktree_without_base_fails(
     assert not (tmp_path / "job" / "prompts" / "cc-rd-demo-1.md").exists()
 
 
-# --- the verifier and research brief templates render ------------------------------------------
-
 _PROMPTS = Path(__file__).resolve().parents[2] / "docs" / "orchestration" / "prompts"
 _PLACEHOLDER = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 
@@ -294,8 +291,6 @@ def board(board_server: BoardServer, monkeypatch: pytest.MonkeyPatch) -> BoardSe
 def _board_render(
     tmp_path: Path,
     request_id: str,
-    goal: str = "ship the board",
-    extra: list[str] | None = None,
     template: str = _GOAL_TEMPLATE,
 ) -> int:
     argv = _argv(
@@ -303,7 +298,7 @@ def _board_render(
         _template(tmp_path, template),
         request_id=request_id,
     )
-    argv += ["--set", f"GOAL={goal}", "--append", str(_BOARD_PROTO), *(extra or [])]
+    argv += ["--set", "GOAL=ship the board", "--append", str(_BOARD_PROTO)]
     rc: int = mkbrief.main(argv)
     return rc
 

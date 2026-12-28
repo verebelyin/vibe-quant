@@ -64,6 +64,7 @@ from vibe_quant.paper.command_channel import (
 )
 from vibe_quant.paper.guard import GuardState, HaltReason, RiskState
 from vibe_quant.paper.journal import FakeJournal
+from vibe_quant.paper.kill_switch_monitor import KillSwitchSnapshot
 from vibe_quant.paper.node import NodeState, PaperTradingNode, _GuardBridge
 from vibe_quant.paper.persistence import PaperCommand, PaperCommandQueue
 
@@ -677,18 +678,9 @@ def _transitions(trace: _Trace) -> list[str]:
     ]
 
 
-class _StaleSnapshot:
-    """A kill-switch read that is too old for ``resume`` (limit 2.0 s)."""
-
-    error_class = None
-    engaged = False
-    reason = None
-    last_ok_mono = 0.0
-    consecutive_failures = 0
-
-    @staticmethod
-    def age(_now: float) -> float:
-        return 30.0
+def _StaleSnapshot() -> KillSwitchSnapshot:
+    """A kill-switch read with no clean read yet (age inf), too old for ``resume``."""
+    return KillSwitchSnapshot(False, None, None, None, 0)
 
 
 async def test_block_lifts_after_recovered_batch(

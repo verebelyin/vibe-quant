@@ -12,7 +12,6 @@ closed to the legacy decision byte-for-byte; D5 the re-check reject names q95.
 
 from __future__ import annotations
 
-import json
 import math
 from array import array
 from typing import TYPE_CHECKING, Any
@@ -20,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_overfitting_mtm_dsr import _discovery_db as _mtm_discovery_db
 from vibe_quant.discovery.gate_chain import TrialBudget
 from vibe_quant.discovery.guardrails import (
     GuardrailConfig,
@@ -104,33 +103,13 @@ def _r7_record() -> dict[str, Any]:
 
 
 def _discovery_db(tmp_path: Path, *, dsr_trials: dict[str, Any]) -> tuple[Path, int]:
-    db = tmp_path / "disc.db"
-    sm = StateManager(db)
-    rid = sm.create_backtest_run(
-        None, "discovery", ["BTCUSDT"], "4h", "2022-01-01", "2026-03-17", {}
-    )
-    notes = {
-        "type": "discovery", "evaluated": 88, "symbols": ["BTCUSDT"],
-        "symbol_agg": "portfolio", "train_dates": ["2022-01-01", "2026-03-17"],
-        "top_strategies": [{"sharpe": 2.0, "dsr": _r7_record()}],
-        "dsr_trials": dsr_trials,
-    }  # fmt: skip
-    sm.save_backtest_result(
-        rid,
-        {
-            "sharpe_ratio": 2.0, "total_return": 0.4, "max_drawdown": 0.1,
-            "profit_factor": 1.5, "total_trades": 120, "skewness": 0.0,
-            "kurtosis": 3.0, "notes": json.dumps(notes),
-        },
-    )  # fmt: skip
-    sm.close()
-    return db, rid
+    return _mtm_discovery_db(tmp_path, evaluated=88, record=_r7_record(), dsr_trials=dsr_trials)
 
 
 def _run_recheck(db: Path, rid: int) -> Any:
     p = OverfittingPipeline(db)
     try:
-        res = p.run(run_id=rid, config=FilterConfig.dsr_only())
+        res = p.run(run_id=rid, config=FilterConfig(enable_wfa=False, enable_purged_kfold=False))
     finally:
         p.close()
     return res.candidates[0]

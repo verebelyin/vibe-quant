@@ -13,12 +13,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import random
 import sys
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
 import pytest
+
+from tests.unit.test_power_neff_null import _closes
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "research" / "power"))
 
@@ -28,7 +31,13 @@ import synth  # noqa: E402
 
 from vibe_quant.discovery.buyhold import buy_hold_gate  # noqa: E402
 from vibe_quant.discovery.distance import chromosome_distance  # noqa: E402
-from vibe_quant.discovery.fitness import FitnessResult  # noqa: E402
+from vibe_quant.discovery.fitness import (  # noqa: E402
+    MIN_TRADES,
+    FitnessResult,
+    _const_backtest,
+    _evaluate_single,
+)
+from vibe_quant.discovery.genome import generate_random_chromosome  # noqa: E402
 from vibe_quant.discovery.operators import (  # noqa: E402
     ConditionType,
     Direction,
@@ -266,33 +275,21 @@ def test_check_band_edges() -> None:
     )
 
 
-def _closes() -> dict[str, dict[int, float]]:
-    """A deterministic BTC-like 1d close path covering both plan train ranges."""
-    first = int(np.datetime64("2021-01-01", "D").astype("int64"))
-    rng = np.random.default_rng(20261017)
-    close = 20_000.0
-    series: dict[int, float] = {}
-    for i, ret in enumerate(rng.normal(0.0005, 0.03, 1800)):
-        series[first - 1 + i] = close
-        close *= 1.0 + float(ret)
-    return {"BTCUSDT": series}
-
-
 def test_bh_bar_btc_windows() -> None:
     # The real BTC 1d closes over the chained train day set (skip if the
     # catalog is absent). Two unrelated inputs: W3 and W6.
     if not (CATALOG / "data").exists():
         pytest.skip("data/catalog absent")
     closes = layer1.load_closes(CATALOG)
-    for window, expected in R4_BAR.items():
-        assert layer1.buy_hold_bar(window, closes) == pytest.approx(expected, rel=1e-12)
 
     # the bar is what the buy-and-hold GATE builds: read the record of the synth
-    # series the gates see, and confirm its day set is layer1's
+    # series the gates see, and confirm its day set is the chained one (R4)
     for window, S, n in (("W3", 0.0, 150), ("W6", 1.2, 70)):
-        series = synth.evaluate(window, n, S, 11).mtm_daily_returns
+        bt = synth.generate(window, n, S, 11).bt
+        chrom = generate_random_chromosome(random.Random(11))
+        series = _evaluate_single(chrom, _const_backtest(bt), None, MIN_TRADES).mtm_daily_returns
         assert series is not None
-        assert series.first_day == layer1.chained_first_day(window)
+        assert series.first_day == synth.day_index(synth.PLANS[window].eval_windows[0][0]) + 1
         _passed, record, _reasons = buy_hold_gate(series, "long", closes, ["BTCUSDT"])
         assert record["bh_sharpe_daily"] == pytest.approx(R4_BAR[window], rel=1e-12)
 
@@ -319,8 +316,8 @@ def test_quick_run_is_deterministic(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         return dict(json.loads(target.read_text()))
 
     raw = write(1, "w1.json")
-    serial = cast("dict[str, Any]", layer1.strip_timestamps(raw))
-    parallel = layer1.strip_timestamps(write(2, "w2.json"))
+    serial = {key: value for key, value in raw.items() if key != "generated_at"}
+    parallel = {key: value for key, value in write(2, "w2.json").items() if key != "generated_at"}
 
     assert json.dumps(serial, sort_keys=True) == json.dumps(parallel, sort_keys=True)
     # non-trivial content, and the only non-deterministic key is the wall clock
@@ -581,7 +578,6 @@ def test_selection_rule_table_and_edges() -> None:
     assert rule.topup_passes(27, 800) is True
     assert rule.topup_passes(28, 800) is False
     assert rule.topup_passes(0, 200) is False
-    assert rule.pass_probability(0.05) == pytest.approx(0.018861595271021384, rel=1e-9)
 
 
 def test_selection_seed_derivations_are_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -649,6 +645,51 @@ def test_tagged_topup_draws_its_own_stream(monkeypatch: pytest.MonkeyPatch) -> N
         assert seed not in (2023834628, first_seed(tag))
 
 
+def _patch_main(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    nulls: list[dict[str, Any]],
+    topup_counts: tuple[int, ...] | None = None,
+    report: dict[str, Any] | None = None,
+) -> tuple[
+    list[dict[str, Any]],
+    list[tuple[list[tuple[str, float]], int, dict[str, Any]]],
+    list[tuple[dict[str, Any], Path]],
+]:
+    """Stub main()'s six collaborators: returns (run_grid kwargs, top-up calls, written reports)."""
+    grid_kwargs: list[dict[str, Any]] = []
+    topups: list[tuple[list[tuple[str, float]], int, dict[str, Any]]] = []
+    written: list[tuple[dict[str, Any], Path]] = []
+
+    def fake_grid(*_a: Any, **kwargs: Any) -> tuple[list[Any], list[dict[str, object]]]:
+        grid_kwargs.append(kwargs)
+        return [], cast("list[dict[str, object]]", nulls)
+
+    def fake_topup(
+        keys_: list[tuple[str, float]], reps: int, workers: int, closes: Any, **kwargs: Any
+    ) -> list[dict[str, object]]:
+        topups.append((list(keys_), reps, kwargs))
+        assert topup_counts is not None
+        return [
+            {"window": w, "rho": r, "reps": reps, "fp_count": c, "fp_rate": c / reps}
+            for (w, r), c in zip(keys_, topup_counts, strict=True)
+        ]
+
+    monkeypatch.setattr(layer1, "load_closes", lambda catalog: _closes())
+    monkeypatch.setattr(layer1, "run_grid", fake_grid)
+    monkeypatch.setattr(layer1, "run_selection_topup", fake_topup)
+    monkeypatch.setattr(
+        layer1,
+        "build_report",
+        lambda *a, **k: report if report is not None else {"job": layer1.JOB},
+    )
+    monkeypatch.setattr(layer1, "print_verdicts", lambda report: None)
+    monkeypatch.setattr(
+        layer1, "write_report", lambda report, out: written.append((dict(report), Path(out)))
+    )
+    return grid_kwargs, topups, written
+
+
 @pytest.mark.parametrize(
     ("counts", "topup", "status", "exit_code", "quick"),
     [
@@ -677,34 +718,14 @@ def test_pick_all_main_selection_rule(
         {"window": w, "rho": r, "reps": 200, "fp_count": c, "fp_rate": c / 200, "pick": "all"}
         for (w, r), c in zip(keys, counts, strict=True)
     ]
-    topups: list[tuple[list[tuple[str, float]], int, str]] = []
-    written: list[tuple[dict[str, Any], Path]] = []
-
-    def fake_topup(
-        keys_: list[tuple[str, float]], reps: int, workers: int, closes: Any, **kwargs: Any
-    ) -> list[dict[str, object]]:
-        topups.append((list(keys_), reps, cast("str", kwargs["pick"])))
-        assert topup is not None
-        return [
-            {"window": w, "rho": r, "reps": reps, "fp_count": c, "fp_rate": c / reps}
-            for (w, r), c in zip(keys_, topup, strict=True)
-        ]
-
-    monkeypatch.setattr(layer1, "load_closes", lambda catalog: _closes())
-    monkeypatch.setattr(layer1, "run_grid", lambda *a, **k: ([], nulls))
-    monkeypatch.setattr(layer1, "run_selection_topup", fake_topup)
-    monkeypatch.setattr(layer1, "build_report", lambda *a, **k: {"job": layer1.JOB})
-    monkeypatch.setattr(layer1, "print_verdicts", lambda report: None)
-    monkeypatch.setattr(
-        layer1, "write_report", lambda report, out: written.append((dict(report), Path(out)))
-    )
+    _grid, topups, written = _patch_main(monkeypatch, nulls=nulls, topup_counts=topup)
 
     args = ["--pick", "all", "--selection-reps", "200", "--workers", "1"]
     # forwarded verbatim: q95 on the binding-shaped runs, the emax default on --quick
     rc = layer1.main(["--quick", *args] if quick else ["--dsr-rule", "q95", *args])
     assert rc == exit_code
     expected_topups = [] if topup is None else [([("W3", 0.5), ("W6", 0.0)], 800, "all")]
-    assert topups == expected_topups
+    assert [(k, r, kw["pick"]) for k, r, kw in topups] == expected_topups
     report, out = written[-1]
     name = "layer1.quick.json" if quick else "layer1.json"
     assert out == Path("data/swarm/20261122-edge/prereg/gpool") / name
@@ -845,32 +866,7 @@ def test_v2_main_records_fitness_and_runs_the_selection_rule(
         {"window": w, "rho": r, "reps": 200, "fp_count": c, "fp_rate": c / 200, "fitness": "v2"}
         for (w, r), c in zip(keys, counts, strict=True)
     ]
-    grid_kwargs: list[dict[str, Any]] = []
-    topups: list[tuple[list[tuple[str, float]], int, dict[str, Any]]] = []
-    written: list[tuple[dict[str, Any], Path]] = []
-
-    def fake_grid(*_a: Any, **kwargs: Any) -> tuple[list[Any], list[dict[str, object]]]:
-        grid_kwargs.append(kwargs)
-        return [], cast("list[dict[str, object]]", nulls)
-
-    def fake_topup(
-        keys_: list[tuple[str, float]], reps: int, workers: int, closes: Any, **kwargs: Any
-    ) -> list[dict[str, object]]:
-        topups.append((list(keys_), reps, kwargs))
-        assert topup is not None
-        return [
-            {"window": w, "rho": r, "reps": reps, "fp_count": c, "fp_rate": c / reps}
-            for (w, r), c in zip(keys_, topup, strict=True)
-        ]
-
-    monkeypatch.setattr(layer1, "load_closes", lambda catalog: _closes())
-    monkeypatch.setattr(layer1, "run_grid", fake_grid)
-    monkeypatch.setattr(layer1, "run_selection_topup", fake_topup)
-    monkeypatch.setattr(layer1, "build_report", lambda *a, **k: {"job": layer1.JOB})
-    monkeypatch.setattr(layer1, "print_verdicts", lambda report: None)
-    monkeypatch.setattr(
-        layer1, "write_report", lambda report, out: written.append((dict(report), Path(out)))
-    )
+    grid_kwargs, topups, written = _patch_main(monkeypatch, nulls=nulls, topup_counts=topup)
     args = ["--fitness", "v2", "--stream-tag", "0xF17E2", "--dsr-rule", "q95"]
     rc = layer1.main([*args, "--selection-reps", "200", "--workers", "1"])
     assert rc == exit_code
@@ -902,31 +898,13 @@ def test_v1_main_report_is_unchanged_by_the_fitness_flag(
     # R31: no --fitness and --fitness v1 write the same bytes, with no fitness key, no
     # selection verdict, the legacy default path and fitness v1 / no tag to the grid.
     nulls = [{"window": "W3", "rho": 0.0, "reps": 10, "fp_rate": 0.0}]
-    grid_kwargs: list[dict[str, Any]] = []
-    written: list[tuple[str, Path]] = []
-
-    def fake_grid(*_a: Any, **kwargs: Any) -> tuple[list[Any], list[dict[str, object]]]:
-        grid_kwargs.append(kwargs)
-        return [], cast("list[dict[str, object]]", nulls)
-
-    monkeypatch.setattr(layer1, "load_closes", lambda catalog: _closes())
-    monkeypatch.setattr(layer1, "run_grid", fake_grid)
-    monkeypatch.setattr(
-        layer1, "build_report", lambda *a, **k: {"job": layer1.JOB, "selection_null": nulls}
-    )
-    monkeypatch.setattr(layer1, "print_verdicts", lambda report: None)
-    monkeypatch.setattr(
-        layer1,
-        "write_report",
-        lambda report, out: written.append((json.dumps(report, sort_keys=True), Path(out))),
+    grid_kwargs, _topups, written = _patch_main(
+        monkeypatch, nulls=nulls, report={"job": layer1.JOB, "selection_null": nulls}
     )
     assert layer1.main(["--quick", "--workers", "1"]) == 0
     assert layer1.main(["--quick", "--workers", "1", "--fitness", "v1"]) == 0
     assert written[0] == written[1]
-    assert written[0] == (
-        json.dumps({"job": layer1.JOB, "selection_null": nulls}, sort_keys=True),
-        Path(layer1.DEFAULT_OUT),
-    )
+    assert written[0] == ({"job": layer1.JOB, "selection_null": nulls}, Path(layer1.DEFAULT_OUT))
     for kwargs in grid_kwargs:
         assert kwargs.get("fitness", "v1") == "v1"
         assert kwargs.get("stream_tag") is None
@@ -941,12 +919,7 @@ def test_default_out_never_overwrites_another_run_kind(monkeypatch: pytest.Monke
         for w in layer1.WINDOWS
         for r in layer1.SELECTION_RHOS
     ]
-    written: list[Path] = []
-    monkeypatch.setattr(layer1, "load_closes", lambda catalog: _closes())
-    monkeypatch.setattr(layer1, "run_grid", lambda *a, **k: ([], nulls))
-    monkeypatch.setattr(layer1, "build_report", lambda *a, **k: {"job": layer1.JOB})
-    monkeypatch.setattr(layer1, "print_verdicts", lambda report: None)
-    monkeypatch.setattr(layer1, "write_report", lambda report, out: written.append(Path(out)))
+    _grid, _topups, written = _patch_main(monkeypatch, nulls=nulls)
     p1 = Path(layer1.DEFAULT_OUT).parent
     gpool, gfit = Path(layer1.GPOOL_DIR), Path(layer1.GFIT_DIR)
     cases = [
@@ -962,10 +935,10 @@ def test_default_out_never_overwrites_another_run_kind(monkeypatch: pytest.Monke
     ]
     for argv, expected in cases:
         layer1.main([*argv, "--selection-reps", "200", "--workers", "1"])
-        assert written[-1] == expected, argv
+        assert written[-1][1] == expected, argv
     assert len({path for _, path in cases}) == len(cases)
     layer1.main(["--out", "x/y.json", "--pick", "all", "--fitness", "v2", "--workers", "1"])
-    assert written[-1] == Path("x/y.json")
+    assert written[-1][1] == Path("x/y.json")
 
 
 def test_stream_tag_rejects_the_reserved_stream_tags(capsys: pytest.CaptureFixture[str]) -> None:

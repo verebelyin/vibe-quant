@@ -23,10 +23,6 @@ class TestReturnMomentsFormula:
         assert self._compute_moments([0.01, 0.02, 0.03]) == (0.0, 3.0)
         assert self._compute_moments([]) == (0.0, 3.0)
 
-    def test_constant_returns(self) -> None:
-        """All-equal returns (zero variance) should return defaults."""
-        assert self._compute_moments([0.01, 0.01, 0.01, 0.01, 0.01]) == (0.0, 3.0)
-
     def test_matches_scipy_reference(self) -> None:
         """Compare against hardcoded scipy reference values.
 

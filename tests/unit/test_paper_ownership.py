@@ -139,8 +139,6 @@ def test_any_junk_makes_the_whole_record_unknown(owned_net: object, own_orders: 
 
 
 def test_valid_record_restores_exactly() -> None:
-    """The control: a valid record restores every id and amount digit for digit, and
-    saves back the same text."""
     raw = {"owned_net": {"BTCUSDT": "-0.400", "ETHUSDT": "0"}, "own_orders": {_OWN_SL: "0.400"}}
     ledger = OwnershipLedger.restore(raw)
 
@@ -269,7 +267,6 @@ async def _sl_filled_while_down(live: _Live) -> None:
 
 
 async def _own_stop_resting_flat(live: _Live) -> None:
-    """Binance flat, the bot's own stop still resting (in the saved ``own_orders``)."""
     sl = live.strategy.order_factory.stop_market(
         live.iid,
         OrderSide.SELL,
@@ -382,16 +379,6 @@ async def test_restart_reading_against_the_record(
     # R6/N5: an info alert (not an error), and the same line in /paper/status.
     assert info == ([("info", f"paper PAPER-007: {line}")] if cleared else [])
     assert (status is not None and line in status) is cleared
-
-
-def _own_stop_on_binance_only(cid: str, amount: str | None = "1.000") -> Any:
-    """Binance flat; ``cid`` rests on Binance as an algo stop, but NT's start-up algo read
-    failed (NT 1.231 drops every algo report on a BinanceError): NT's cache has no order."""
-
-    async def reconcile(live: _Live) -> None:
-        live.transport.rows[OPEN_ALGO].append(algo_row(cid, amount))
-
-    return reconcile
 
 
 @pytest.mark.parametrize(
@@ -611,11 +598,7 @@ async def test_runtime_flat_venue_still_holds(seeded: dict[str, Any]) -> None:  
 async def test_own_fill_moves_the_record_and_saves(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """R46/R47: the gate admits a two-order list (NT's own risk engine then denies one):
-    both ids are the bot's own. An own fill of 0.400 moves the record and saves one
-    checkpoint holding ``owned_net`` and the still-open own orders."""
-    from types import SimpleNamespace
-
+    """R46/R47: NT's risk engine can deny one leg after the gate admits both, and both ids still count as own."""
     from nautilus_trader.model.orders.list import OrderList
 
     async with owned_restart(
@@ -679,8 +662,6 @@ async def test_failing_checks_hold_and_log_the_class_only(
     """A raising admission report still forwards the order (its later events are then
     foreign: fail closed); a raising ownership check on an order event holds. Logs name
     the exception class only."""
-    from types import SimpleNamespace
-
     prior = {**_RUNNING, "owned_net": {}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         assert await first_check(paper, live, "0") is True
@@ -717,8 +698,6 @@ async def test_record_clear_event_failure_still_clears(
     seeded: dict[str, Any],  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The record clear's event write raising does not stop the clear (the check passes);
-    the log names the class only."""
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
 
@@ -736,16 +715,51 @@ async def test_record_clear_event_failure_still_clears(
 
 def _latest_saved(paper: Any) -> dict[str, Any]:
     """The newest saved checkpoint's ``node_status``, after every queued save landed."""
-    from vibe_quant.paper.persistence import StatePersistence
-
     paper._db_worker.submit(lambda: None).result(5)
-    store = StatePersistence(db_path=paper._persistence._db_path, trader_id="PAPER-007")
-    try:
-        saved = store.load_latest_checkpoint("PAPER-007")
-    finally:
-        store.close()
-    assert saved is not None
-    return dict(saved.node_status)
+    return _latest_saved_after_close({"db": paper._persistence._db_path})
+
+
+def _stop_close(live: _Live, last_qty: str, *, keep_cache: bool = False) -> Any:
+    """A stopping node whose on_stop close fills ``last_qty`` of the 0.010 long."""
+    guard = live.guard
+    assert guard is not None
+    close = live.strategy.order_factory.market(
+        live.iid, OrderSide.SELL, Quantity.from_str("0.010"), reduce_only=True
+    )
+
+    class _StoppingNode:
+        async def stop_async(_self) -> None:
+            # The guard (an actor) is stopped first: it no longer hears order events.
+            guard._listener.on_order_event = lambda event: None  # type: ignore[method-assign]
+            live.strategy.submit_order(close)
+            engine = live.kernel.exec_engine
+            engine.process(TestEventStubs.order_submitted(close, account_id=_ACCOUNT))
+            engine.process(
+                TestEventStubs.order_accepted(
+                    close, account_id=_ACCOUNT, venue_order_id=VenueOrderId("77")
+                )
+            )
+            engine.process(
+                TestEventStubs.order_filled(
+                    close,
+                    instrument=live.kernel.cache.instrument(live.iid),
+                    account_id=_ACCOUNT,
+                    venue_order_id=VenueOrderId("77"),
+                    last_qty=Quantity.from_str(last_qty),
+                    last_px=Price.from_str("11000.0"),
+                )
+            )
+            await live.drain()
+
+    if not keep_cache:
+        return _StoppingNode()
+
+    class _KeptNode(_StoppingNode):
+        # The real kernel's cache and portfolio: what NT keeps while it stops.
+        cache = live.kernel.cache
+        portfolio = live.kernel.portfolio
+
+    return _KeptNode()
 
 
 async def test_graceful_stop_close_fill_is_saved_and_the_next_start_is_quiet(
@@ -764,35 +778,7 @@ async def test_graceful_stop_close_fill_is_saved_and_the_next_start_is_quiet(
         guard = live.guard
         assert guard is not None
         guard._risk_engine = SimpleNamespace(execute=lambda command: None)
-        close = live.strategy.order_factory.market(
-            live.iid, OrderSide.SELL, Quantity.from_str("0.010"), reduce_only=True
-        )
-
-        class _StoppingNode:
-            async def stop_async(_self) -> None:
-                # The guard (an actor) is stopped first: it no longer hears order events.
-                guard._listener.on_order_event = lambda event: None  # type: ignore[method-assign]
-                live.strategy.submit_order(close)
-                engine = live.kernel.exec_engine
-                engine.process(TestEventStubs.order_submitted(close, account_id=_ACCOUNT))
-                engine.process(
-                    TestEventStubs.order_accepted(
-                        close, account_id=_ACCOUNT, venue_order_id=VenueOrderId("77")
-                    )
-                )
-                engine.process(
-                    TestEventStubs.order_filled(
-                        close,
-                        instrument=live.kernel.cache.instrument(live.iid),
-                        account_id=_ACCOUNT,
-                        venue_order_id=VenueOrderId("77"),
-                        last_qty=Quantity.from_str("0.010"),
-                        last_px=Price.from_str("11000.0"),
-                    )
-                )
-                await live.drain()
-
-        paper._trading_node = _StoppingNode()  # type: ignore[assignment]
+        paper._trading_node = _stop_close(live, "0.010")  # type: ignore[assignment]
         await paper._shutdown()
         saved = _latest_saved_after_close(seeded)
 
@@ -827,10 +813,7 @@ def _latest_saved_after_close(seeded: dict[str, Any]) -> dict[str, Any]:
 async def test_partial_stop_close_checkpoint_still_lists_position_orders_and_balance(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """B1: a stop with BTC 0.010 long; the on_stop close fills only 0.004 (Binance holds
-    0.006 unprotected). The newest checkpoint, saved after stop_async, is captured from
-    the real cache: it lists the 0.006 long, its orders and the balance, never an empty
-    snapshot (the stopped session's Positions page reads it)."""
+    """B1: the stopped session's Positions page reads this last checkpoint, so it must not be empty."""
     from vibe_quant.paper.persistence import StatePersistence
 
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
@@ -840,38 +823,9 @@ async def test_partial_stop_close_checkpoint_still_lists_position_orders_and_bal
         guard = live.guard
         assert guard is not None
         guard._risk_engine = SimpleNamespace(execute=lambda command: None)
-        close = live.strategy.order_factory.market(
-            live.iid, OrderSide.SELL, Quantity.from_str("0.010"), reduce_only=True
+        paper._trading_node = _stop_close(  # type: ignore[assignment]
+            live, "0.004", keep_cache=True
         )
-
-        class _StoppingNode:
-            # The real kernel's cache and portfolio: what NT keeps while it stops.
-            cache = live.kernel.cache
-            portfolio = live.kernel.portfolio
-
-            async def stop_async(_self) -> None:
-                guard._listener.on_order_event = lambda event: None  # type: ignore[method-assign]
-                live.strategy.submit_order(close)
-                engine = live.kernel.exec_engine
-                engine.process(TestEventStubs.order_submitted(close, account_id=_ACCOUNT))
-                engine.process(
-                    TestEventStubs.order_accepted(
-                        close, account_id=_ACCOUNT, venue_order_id=VenueOrderId("77")
-                    )
-                )
-                engine.process(
-                    TestEventStubs.order_filled(
-                        close,
-                        instrument=live.kernel.cache.instrument(live.iid),
-                        account_id=_ACCOUNT,
-                        venue_order_id=VenueOrderId("77"),
-                        last_qty=Quantity.from_str("0.004"),
-                        last_px=Price.from_str("11000.0"),
-                    )
-                )
-                await live.drain()
-
-        paper._trading_node = _StoppingNode()  # type: ignore[assignment]
         await paper._shutdown()
         # What NT's cache holds after the stop (this harness's cache is hedging: the
         # partial close is a second position beside the 0.010 one).

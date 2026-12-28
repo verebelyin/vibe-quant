@@ -9,58 +9,21 @@ refusal costs no run row and no job.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
-
-DSL = {
-    "name": "test_strategy",
-    "timeframe": "1h",
-    "indicators": {"rsi_14": {"type": "RSI", "period": 14}},
-    "entry_conditions": {"long": ["rsi_14 < 30"]},
-    "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-    "take_profit": {"type": "fixed_pct", "percent": 4.0},
-}
-
-
-@pytest.fixture()
-def api_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    db = tmp_path / "api.db"
-    monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", db)
-    monkeypatch.setattr(
-        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
-    )
-    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
-    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
-    return db
+from tests.unit.api.test_paper_trading import DSL
 
 
 class Ctx:
-    def __init__(
-        self,
-        ac: AsyncClient,
-        state: StateManager,
-        jobs: BacktestJobManager,
-        tmp: Path,
-    ) -> None:
-        self.ac = ac
-        self.state = state
-        self.jobs = jobs
-        self.tmp = tmp
-        self.launched: list[list[str]] = []
-        self.strategy_id = state.create_strategy("test_strategy", DSL)
+    def __init__(self, rig: Any) -> None:
+        self.ac = rig.ac
+        self.state = rig.state
+        self.jobs = rig.jobs
+        self.tmp = rig.tmp
+        self.launched: list[list[str]] = rig.launched
+        self.strategy_id = self.state.create_strategy("test_strategy", DSL)
         self.leverage_2 = self._run({"leverage": 2})
         self.default_run = self._run({})
 
@@ -83,31 +46,8 @@ class Ctx:
 
 
 @pytest.fixture()
-async def ctx(api_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ctx]:
-    app = create_app()
-    state = StateManager(db_path=api_env)
-    _ = state.conn
-    jobs = BacktestJobManager(db_path=api_env)
-    ws = ConnectionManager()
-    await ws.start()
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        c = Ctx(ac, state, jobs, tmp_path)
-
-        def fake_start_job(
-            run_id: int, job_type: str, command: list[str], log_file: str | None = None
-        ) -> int:
-            c.launched.append(command)
-            return 4242
-
-        monkeypatch.setattr(jobs, "start_job", fake_start_job)
-        yield c
-    await ws.stop()
-    jobs.close()
-    state.close()
+def ctx(paper_api_rig: Any) -> Ctx:
+    return Ctx(paper_api_rig)
 
 
 async def test_start_422_before_row_and_credentials(

@@ -118,8 +118,8 @@ class _Sent:
 class _Clock:
     """Injected ``now_ms``: only the test moves time (the watcher's backoff is real)."""
 
-    def __init__(self, ms: int = 1_700_000_000_000) -> None:
-        self.ms = ms
+    def __init__(self) -> None:
+        self.ms = 1_700_000_000_000
 
     def __call__(self) -> int:
         return self.ms
@@ -171,7 +171,6 @@ def _age(journal: SessionJournal, bot: TelegramBot, seconds: float) -> None:
 async def test_venue_failure_and_recovery_survive_a_recent_error(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """lost + restored after an unrelated ERROR; repeat ticks silent; a 2nd episode too."""
     sent = _Sent()
     bot = sent.bot()
     node = await _initialized(seeded)
@@ -223,7 +222,6 @@ async def test_liquidation_degraded_and_recovered_survive_a_recent_error(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """degraded after an unrelated ERROR (4th/5th failures add nothing), recovered, 2nd episode."""
     sent = _Sent()
     bot = sent.bot()
     node = await _initialized(seeded)
@@ -254,7 +252,6 @@ async def test_liquidation_degraded_and_recovered_survive_a_recent_error(
 async def test_liquidation_clamp_warning_stays_under_the_limiter(
     seeded: dict[str, Any], fake_tradingnode: type[_FakeTradingNode]
 ) -> None:
-    """Only the degraded notice bypasses; a lookback-clamp warning is still rate limited."""
     sent = _Sent()
     bot = sent.bot()
     node = await _initialized(seeded)
@@ -365,9 +362,7 @@ class _Recorder:
 async def test_monitor_bypass_window_edges_and_independent_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Same key: bypass again only at >= 60.0 s; another key and non-monitor alerts unaffected."""
-    now = [1_000.0]
-    monkeypatch.setattr(journal_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    now = _clock(monkeypatch)
     recorder = _Recorder()
     journal = SessionJournal(_TRADER_ID, cast("EventLogWorker", _FakeEventLog([])))
     journal.attach(cast("EventWriter", _FakeWriter([])), cast("TelegramBot", recorder), "s")
@@ -408,7 +403,6 @@ async def test_venue_chat_ends_on_lost_after_a_quick_refailure(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """lost, restored, lost inside 60 s: the held "lost" goes out at 60.0 s, once."""
     now = _clock(monkeypatch)
     sent = _Sent()
     node = await _initialized(seeded)
@@ -441,7 +435,6 @@ async def test_venue_held_state_equal_to_the_chat_is_never_resent(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """lost, restored, lost, restored inside 60 s: the chat already says restored."""
     now = _clock(monkeypatch)
     sent = _Sent()
     node = await _initialized(seeded)
@@ -525,7 +518,6 @@ async def test_venue_flap_ending_down_adds_one_catch_up_and_never_starves_a_halt
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """30 flaps then down on a 20/min chat: lost, restored, one catch-up lost; HALT first try."""
     now = _clock(monkeypatch)
     chat = _Telegram429()
     node = await _initialized(seeded)
@@ -553,7 +545,6 @@ async def test_venue_flap_ending_down_adds_one_catch_up_and_never_starves_a_halt
 
 
 async def test_held_monitor_alert_window_edges(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A held alert goes out at exactly 60.0 s after its key's bypass, once, critical."""
     now = _clock(monkeypatch)
     recorder = _Recorder()
     journal = SessionJournal(_TRADER_ID, cast("EventLogWorker", _FakeEventLog([])))
@@ -578,7 +569,6 @@ async def test_shutdown_sends_a_held_failure_state(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No tick follows shutdown: a held "lost" goes out then, inside its window."""
     now = _clock(monkeypatch)
     sent = _Sent()
     node = await _initialized(seeded)

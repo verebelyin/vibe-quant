@@ -22,6 +22,7 @@ from vibe_quant.data import downloader, ingest, universe
 from vibe_quant.data.archive import RawDataArchive
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 HOUR_MS = 3_600_000
@@ -172,16 +173,22 @@ class FakeBinance:
         return [str(r.url) for r in self.requests if needle in str(r.url)]
 
 
+def _client_factory(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> Callable[..., httpx.Client]:
+    real_client = httpx.Client
+
+    def factory(*args: Any, **kwargs: Any) -> httpx.Client:
+        kwargs.pop("transport", None)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    return factory
+
+
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeBinance:
     server = FakeBinance()
-    real_client = httpx.Client
-
-    def client_factory(*args: Any, **kwargs: Any) -> httpx.Client:
-        kwargs.pop("transport", None)
-        return real_client(transport=httpx.MockTransport(server.handler), **kwargs)
-
-    monkeypatch.setattr(httpx, "Client", client_factory)
+    monkeypatch.setattr(httpx, "Client", _client_factory(server.handler))
     monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
     uni = tmp_path / "universe_top20.txt"
     uni.write_text(
@@ -209,8 +216,6 @@ def seeded(fake: FakeBinance, tmp_path: Path) -> Path:
 
 def _snapshot(path: Path) -> dict[str, Any]:
     """Row counts + max(id) per table and per (symbol, interval)."""
-    if not path.exists():
-        return {}
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         snap: dict[str, Any] = {}
@@ -681,7 +686,7 @@ def test_verify_flags_uncovered_price_and_funding_spans(
 def test_no_data_days_are_the_actual_frozen_dates_across_a_gap(
     seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from vibe_quant.data.verify import detect_flat_zero_volume_runs
+    from vibe_quant.data.verify import scan_klines
 
     t0 = _ms(datetime(2025, 1, 1, tzinfo=UTC))
     arc = RawDataArchive(seeded)
@@ -697,7 +702,7 @@ def test_no_data_days_are_the_actual_frozen_dates_across_a_gap(
         {"open_time": t, "open": 1, "high": 1, "low": 1, "close": 1, "volume": 0}
         for t in (0, 60_000, 180_000)
     ]
-    assert detect_flat_zero_volume_runs(m) == [(0, 60_000, 2), (180_000, 180_000, 1)]
+    assert scan_klines(m)["zero_volume_runs"] == [(0, 60_000, 2), (180_000, 180_000, 1)]
 
 
 # ------------------------------------------------------------------ budget (B7)
@@ -747,15 +752,11 @@ FEB_28_23 = _ms(datetime(2025, 2, 28, 23, tzinfo=UTC))
 
 
 def _accepted(path: Path) -> list[tuple[Any, ...]]:
-    """``raw_accepted_gaps`` rows in insertion order; [] before the table exists."""
+    """``raw_accepted_gaps`` rows in insertion order; [] before the file exists."""
     if not path.exists():
         return []
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
-        if not con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_accepted_gaps'"
-        ).fetchone():
-            return []
         return con.execute(
             "SELECT symbol, interval, from_open_time, to_open_time, vision_status, rest_rows "
             "FROM raw_accepted_gaps ORDER BY id"
@@ -808,12 +809,7 @@ def _data_state(path: Path) -> tuple[int, list[tuple[Any, ...]]]:
         return 0, []
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
-        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        klines = (
-            con.execute("SELECT COUNT(*) FROM raw_klines").fetchone()[0]
-            if "raw_klines" in tables
-            else 0
-        )
+        klines = con.execute("SELECT COUNT(*) FROM raw_klines").fetchone()[0]
     finally:
         con.close()
     return klines, _accepted(path)
@@ -1061,21 +1057,25 @@ def test_accept_gap_uppercases_a_lowercase_symbol(
     assert _accepted(archive_mod.DEFAULT_ARCHIVE_PATH)[0][0] == "XRPUSDT"
 
 
-def test_verify_moves_an_accepted_gap_out_of_the_issues(
-    seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _seed_research(seeded, "XRPUSDT", 10, frozen=set(), gap_hours={30, 31})
+def _accept_one_gap(seeded: Path, to_hour: int) -> None:
     arc = RawDataArchive(seeded)
     ok = arc.insert_accepted_gap(
         "XRPUSDT",
         "1h",
         _ms(datetime(2025, 1, 2, 6, tzinfo=UTC)),
-        _ms(datetime(2025, 1, 2, 7, tzinfo=UTC)),
+        _ms(datetime(2025, 1, 2, to_hour, tzinfo=UTC)),
         "404 2025-01",
         "outage",
     )
     arc.close()
     assert ok is True
+
+
+def test_verify_moves_an_accepted_gap_out_of_the_issues(
+    seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_research(seeded, "XRPUSDT", 10, frozen=set(), gap_hours={30, 31})
+    _accept_one_gap(seeded, 7)
     assert ingest.main(["verify", "--symbols", "XRPUSDT"]) == 0
     out = capsys.readouterr().out
     assert "ACCEPTED GAPS 1h (1):" in out
@@ -1087,16 +1087,7 @@ def test_verify_keeps_a_gap_only_partly_inside_an_accepted_range(
     seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _seed_research(seeded, "XRPUSDT", 10, frozen=set(), gap_hours={30, 31})
-    arc = RawDataArchive(seeded)
-    arc.insert_accepted_gap(
-        "XRPUSDT",
-        "1h",
-        _ms(datetime(2025, 1, 2, 6, tzinfo=UTC)),
-        _ms(datetime(2025, 1, 2, 6, tzinfo=UTC)),
-        "404 2025-01",
-        "outage",
-    )
-    arc.close()
+    _accept_one_gap(seeded, 6)
     assert ingest.main(["verify", "--symbols", "XRPUSDT"]) == 1
     out = capsys.readouterr().out
     assert "  GAPS 1h (1):" in out
@@ -1107,16 +1098,7 @@ def test_a_second_unaccepted_gap_still_fails_verify(
     seeded: Path, fake: FakeBinance, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _seed_research(seeded, "XRPUSDT", 10, frozen=set(), gap_hours={30, 31, 50, 51})
-    arc = RawDataArchive(seeded)
-    arc.insert_accepted_gap(
-        "XRPUSDT",
-        "1h",
-        _ms(datetime(2025, 1, 2, 6, tzinfo=UTC)),
-        _ms(datetime(2025, 1, 2, 7, tzinfo=UTC)),
-        "404 2025-01",
-        "outage",
-    )
-    arc.close()
+    _accept_one_gap(seeded, 7)
     assert ingest.main(["verify", "--symbols", "XRPUSDT"]) == 1
     out = capsys.readouterr().out
     assert "ACCEPTED GAPS 1h (1):" in out

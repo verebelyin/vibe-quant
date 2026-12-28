@@ -30,17 +30,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
-from typing import TYPE_CHECKING, Any
+
+# ruff: noqa: F811
+from typing import Any
 
 import pytest
 
 import vibe_quant.paper.node as node_module
-from tests.unit.test_audit_paper_node import DSL, FakeExecEngine, _config
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.test_audit_paper_node import _config
+from tests.unit.test_paper_liquidation_detector import _FakeFetch, _FetchFactory
+from tests.unit.test_paper_startup_and_estimate import (
+    _FakeTradingNode,
+    fake_tradingnode,  # noqa: F401  # fixture
+    seeded,  # noqa: F401  # fixture
+)
 from vibe_quant.paper.node import PaperTradingNode
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: Captured at collection time, before any fixture patches them: the allow_network
 #: test asserts the guard leaves these exact objects in place.
@@ -111,122 +115,6 @@ def test_allow_network_marker_skips_the_guard() -> None:
 
 
 # ----------------------------------------------------------------- fixture: node
-
-
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run (same shape as the other tests)."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
-
-
-class _Engine:
-    def check_connected(self) -> bool:
-        return True
-
-
-class _Kernel:
-    class _RiskEngine:
-        def execute(self, command: object) -> None:
-            pass
-
-    def __init__(self) -> None:
-        self.risk_engine = self._RiskEngine()
-        self.data_engine = _Engine()
-        self.exec_engine = _Engine()
-        # The one Binance client the real write gate installs on (opspt R31d).
-        self.exec_engine._clients = FakeExecEngine()._clients  # type: ignore[attr-defined]
-
-
-class _Trader:
-    def __init__(self) -> None:
-        self.actors: list[object] = []
-        self.strategies: list[object] = []
-
-    def add_actor(self, actor: object) -> None:
-        self.actors.append(actor)
-
-    def add_strategy(self, strategy: object) -> None:
-        self.strategies.append(strategy)
-
-
-class _FakeTradingNode:
-    """Stand-in for NT's ``TradingNode`` (copied from test_paper_startup_and_estimate).
-
-    Building it must never open a socket: only ``run_async`` connects, and the paper
-    startup path under test stops before that.
-    """
-
-    instances: list[_FakeTradingNode] = []
-
-    def __init__(self, config: Any) -> None:
-        self.config = config
-        self.kernel = _Kernel()
-        self.trader = _Trader()
-        self.built = False
-        _FakeTradingNode.instances.append(self)
-
-    def add_data_client_factory(self, name: str, factory: object) -> None:
-        pass
-
-    def add_exec_client_factory(self, name: str, factory: object) -> None:
-        pass
-
-    def build(self) -> None:
-        self.built = True
-
-    async def run_async(self) -> None:
-        self.trader.start()
-
-    async def stop_async(self) -> None:
-        return
-
-
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
-
-
-class _FakeFetch:
-    """Stands in for the forceOrders fetcher bound by ``build_binance_fetch``."""
-
-    def __init__(self) -> None:
-        self.requests: list[tuple[str, int, int]] = []
-
-    async def __call__(self, symbol: str, start_ms: int, end_ms: int) -> list[object]:
-        self.requests.append((symbol, start_ms, end_ms))
-        return []
-
-
-class _FetchFactory:
-    """Stands in for ``build_binance_fetch`` (the detector test's seam)."""
-
-    def __init__(self, fetch: _FakeFetch) -> None:
-        self.fetch = fetch
-        self.credentials: list[tuple[str, str, str, bool]] = []
-
-    def __call__(
-        self, api_key: str, api_secret: str, account_type: str, testnet: bool
-    ) -> _FakeFetch:
-        self.credentials.append((api_key, api_secret, account_type, testnet))
-        return self.fetch
 
 
 # ---------------------------------------------------------------------- N4

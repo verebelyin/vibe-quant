@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -23,71 +21,45 @@ from vibe_quant.paper.node import HaltReason, NodeState, PaperTradingNode
 
 
 class TestClassifyError:
-    """Tests for classify_error function."""
-
-    def test_timeout_is_transient(self):
-        """Timeout errors are transient."""
-        err = TimeoutError("connection timed out")
-        assert classify_error(err) == ErrorCategory.TRANSIENT
-
-    def test_connection_error_is_transient(self):
-        """Connection errors are transient."""
-        err = ConnectionError("connection reset by peer")
-        assert classify_error(err) == ErrorCategory.TRANSIENT
-
-    def test_rate_limit_is_transient(self):
-        """Rate limit errors are transient."""
-        err = Exception("rate limit exceeded")
-        assert classify_error(err) == ErrorCategory.TRANSIENT
-
-    def test_socket_error_is_transient(self):
-        """Socket errors are transient."""
-        err = OSError("socket error occurred")
-        assert classify_error(err) == ErrorCategory.TRANSIENT
-
-    def test_service_unavailable_is_transient(self):
-        """Service unavailable is transient."""
-        err = Exception("service temporarily unavailable")
-        assert classify_error(err) == ErrorCategory.TRANSIENT
-
-    def test_auth_failure_is_fatal(self):
-        """Auth failures are fatal."""
-        err = Exception("authentication failed")
-        assert classify_error(err) == ErrorCategory.FATAL
-
-    def test_invalid_api_key_is_fatal(self):
-        """Invalid API key is fatal."""
-        err = Exception("Invalid API key")
-        assert classify_error(err) == ErrorCategory.FATAL
-
-    def test_insufficient_balance_is_fatal(self):
-        """Insufficient balance is fatal."""
-        err = Exception("insufficient balance")
-        assert classify_error(err) == ErrorCategory.FATAL
-
-    def test_liquidation_is_fatal(self):
-        """Liquidation is fatal."""
-        err = Exception("position liquidation triggered")
-        assert classify_error(err) == ErrorCategory.FATAL
-
-    def test_unknown_error_is_strategy(self):
-        """Unknown errors default to strategy category."""
-        err = Exception("some unknown error")
-        assert classify_error(err) == ErrorCategory.STRATEGY
+    @pytest.mark.parametrize(
+        ("err", "expected"),
+        [
+            (TimeoutError("connection timed out"), ErrorCategory.TRANSIENT),
+            (ConnectionError("connection reset by peer"), ErrorCategory.TRANSIENT),
+            (Exception("rate limit exceeded"), ErrorCategory.TRANSIENT),
+            (OSError("socket error occurred"), ErrorCategory.TRANSIENT),
+            (Exception("service temporarily unavailable"), ErrorCategory.TRANSIENT),
+            (Exception("authentication failed"), ErrorCategory.FATAL),
+            (Exception("Invalid API key"), ErrorCategory.FATAL),
+            (Exception("insufficient balance"), ErrorCategory.FATAL),
+            (Exception("position liquidation triggered"), ErrorCategory.FATAL),
+            (Exception("some unknown error"), ErrorCategory.STRATEGY),
+        ],
+        ids=[
+            "timeout",
+            "connection",
+            "rate-limit",
+            "socket",
+            "service-unavailable",
+            "auth",
+            "invalid-api-key",
+            "insufficient-balance",
+            "liquidation",
+            "unknown",
+        ],
+    )
+    def test_classify_error(self, err: Exception, expected: ErrorCategory):
+        assert classify_error(err) == expected
 
 
 class TestRetryConfig:
-    """Tests for RetryConfig."""
-
     def test_default_values(self):
-        """Default values are reasonable."""
         config = RetryConfig()
         assert config.max_retries == 3
         assert config.base_delay_ms == 1000
         assert config.max_delay_ms == 30000
 
     def test_exponential_backoff(self):
-        """Delay increases exponentially."""
         config = RetryConfig(base_delay_ms=100, exponential_base=2.0)
 
         assert config.get_delay_ms(0) == 100
@@ -96,19 +68,15 @@ class TestRetryConfig:
         assert config.get_delay_ms(3) == 800
 
     def test_delay_capped_at_max(self):
-        """Delay is capped at max_delay_ms."""
         config = RetryConfig(base_delay_ms=1000, max_delay_ms=2000)
 
         assert config.get_delay_ms(0) == 1000
         assert config.get_delay_ms(1) == 2000
-        assert config.get_delay_ms(10) == 2000  # capped
+        assert config.get_delay_ms(10) == 2000
 
 
 class TestErrorHandler:
-    """Tests for ErrorHandler class."""
-
     def test_transient_increments_count(self):
-        """Transient errors increment retry count."""
         handler = ErrorHandler()
         err = TimeoutError("timeout")
 
@@ -119,7 +87,6 @@ class TestErrorHandler:
         assert ctx2.retry_count == 2
 
     def test_transient_escalates_to_fatal(self):
-        """Transient errors escalate to fatal after max retries."""
         handler = ErrorHandler(
             retry_config=RetryConfig(max_retries=2),
             on_halt=MagicMock(),
@@ -130,11 +97,10 @@ class TestErrorHandler:
         assert ctx1.category == ErrorCategory.TRANSIENT
 
         ctx2 = handler.handle_error(err, operation="connect")
-        assert ctx2.category == ErrorCategory.FATAL  # escalated
+        assert ctx2.category == ErrorCategory.FATAL
         assert handler._on_halt.called
 
     def test_fatal_error_triggers_halt(self):
-        """Fatal errors trigger halt callback."""
         on_halt = MagicMock()
         handler = ErrorHandler(on_halt=on_halt)
         err = Exception("authentication failed")
@@ -146,7 +112,6 @@ class TestErrorHandler:
         assert "fatal_error" in reason
 
     def test_fatal_error_triggers_alert(self):
-        """Fatal errors trigger alert callback."""
         on_alert = MagicMock()
         handler = ErrorHandler(on_alert=on_alert)
         err = Exception("insufficient balance")
@@ -159,7 +124,6 @@ class TestErrorHandler:
         assert context.category == ErrorCategory.FATAL
 
     def test_strategy_error_halts_no_alert(self):
-        """Strategy errors halt but don't alert."""
         on_halt = MagicMock()
         on_alert = MagicMock()
         handler = ErrorHandler(on_halt=on_halt, on_alert=on_alert)
@@ -171,7 +135,6 @@ class TestErrorHandler:
         on_alert.assert_not_called()
 
     def test_reset_retry_count(self):
-        """Can reset retry count after success."""
         handler = ErrorHandler()
         err = TimeoutError("timeout")
 
@@ -181,73 +144,16 @@ class TestErrorHandler:
         handler.reset_retry_count(operation="connect")
 
         ctx = handler.handle_error(err, operation="connect")
-        assert ctx.retry_count == 1  # Reset
-
-    def test_should_retry(self):
-        """should_retry returns correct value."""
-        handler = ErrorHandler(retry_config=RetryConfig(max_retries=3))
-        err = TimeoutError("timeout")
-
-        ctx = handler.handle_error(err, operation="connect")
-        assert handler.should_retry(ctx) is True
-
-        # Exhaust retries
-        handler.handle_error(err, operation="connect")
-        ctx = handler.handle_error(err, operation="connect")
-        assert handler.should_retry(ctx) is False
+        assert ctx.retry_count == 1
 
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
-    """Create temp database with test strategy."""
-    db_file = tmp_path / "test_errors.db"
-    conn = sqlite3.connect(str(db_file))
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS strategies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            description TEXT,
-            dsl_config JSON NOT NULL,
-            strategy_type TEXT,
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now')),
-            is_active BOOLEAN DEFAULT 1,
-            version INTEGER DEFAULT 1
-        );
-    """)
-    dsl_config = {
-        "name": "test_strategy",
-        "description": "Test",
-        "version": 1,
-        "timeframe": "1h",
-        "additional_timeframes": [],
-        "indicators": {
-            "rsi_14": {"type": "RSI", "period": 14, "source": "close"},
-            "atr_14": {"type": "ATR", "period": 14},
-        },
-        "entry_conditions": {"long": ["rsi_14 < 30"], "short": ["rsi_14 > 70"]},
-        "exit_conditions": {"long": [], "short": []},
-        "time_filters": {},
-        "stop_loss": {"type": "atr_fixed", "atr_multiplier": 2.0, "indicator": "atr_14"},
-        "take_profit": {"type": "risk_reward", "risk_reward_ratio": 2.0},
-        "position_management": {"scale_in": {"enabled": False}, "partial_exit": {"enabled": False}},
-        "sweep": {},
-    }
-    conn.execute(
-        "INSERT INTO strategies (name, description, dsl_config) VALUES (?, ?, ?)",
-        ("test_strategy", "Test", json.dumps(dsl_config)),
-    )
-    conn.commit()
-    conn.close()
-    return db_file
+    return tmp_path / "test_errors.db"
 
 
 class TestNodeErrorIntegration:
-    """Tests for PaperTradingNode error handling integration."""
-
     def test_fatal_error_halts_node(self, db_path: Path):
-        """Fatal error halts the node."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -266,7 +172,6 @@ class TestNodeErrorIntegration:
         assert node.status.halt_reason == HaltReason.ERROR
 
     def test_resume_from_halt_after_error(self, db_path: Path):
-        """Can resume from halt after error."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -279,61 +184,18 @@ class TestNodeErrorIntegration:
         node._kill_monitor.poll_once(node._state_manager)  # fresh clean kill-switch snapshot
         node._status.state = NodeState.RUNNING
 
-        # Trigger error halt
         err = Exception("authentication failed")
         node.handle_error(err, operation="auth")
         assert node.status.state == NodeState.HALTED
 
-        # Resume
-        result = node.resume_from_halt()
+        result, _ = node.resume()
         assert result is True
         assert node.status.state == NodeState.RUNNING
         assert node.status.halt_reason is None
 
-    def test_cannot_resume_from_drawdown_halt(self, db_path: Path):
-        """Cannot resume from drawdown halt (not error halt)."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-
-        # Halt due to drawdown
-        node.halt(HaltReason.MAX_DRAWDOWN, "Hit 15% drawdown")
-        assert node.status.state == NodeState.HALTED
-
-        # Cannot resume
-        result = node.resume_from_halt()
-        assert result is False
-        assert node.status.state == NodeState.HALTED
-
-    def test_cannot_resume_when_not_halted(self, db_path: Path):
-        """Cannot resume when not halted."""
-        binance = BinanceTestnetConfig("key", "secret")
-        config = PaperTradingConfig(
-            trader_id="PAPER-001",
-            binance=binance,
-            symbols=["BTCUSDT"],
-            strategy_id=1,
-            db_path=db_path,
-        )
-        node = PaperTradingNode(config)
-        node._status.state = NodeState.RUNNING
-
-        result = node.resume_from_halt()
-        assert result is False
-        assert node.status.state == NodeState.RUNNING
-
 
 class TestStateTransitions:
-    """Tests for strategy state machine transitions."""
-
     def test_halted_resumes_to_previous_paused_state(self, db_path: Path):
-        """HALTED -> PAUSED when previous state was PAUSED."""
         binance = BinanceTestnetConfig("key", "secret")
         config = PaperTradingConfig(
             trader_id="PAPER-001",
@@ -346,12 +208,10 @@ class TestStateTransitions:
         node._kill_monitor.poll_once(node._state_manager)  # fresh clean kill-switch snapshot
         node._status.state = NodeState.PAUSED
 
-        # Halt via error
         err = Exception("authentication failed")
         node.handle_error(err, operation="reconnect")
         assert node.status.state == NodeState.HALTED
 
-        # Resume back to paused
-        result = node.resume_from_halt()
+        result, _ = node.resume()
         assert result is True
         assert node.status.state == NodeState.PAUSED

@@ -3,7 +3,7 @@
 Contract rows R10, R16-R19, R18b, R18c, the R20b tail and the R22 event-instant
 half of the funding-carry semantics contract
 (``data/swarm/20261015-funding-carry/design.md`` §3, §4, §7). The archive
-fixture is copied from ``tests/unit/test_book_funding.py`` so the ledger is
+fixture is shared with ``tests/unit/test_book_funding.py`` so the ledger is
 exercised against the same archived-rate shape as the other funding tests.
 
 The windowed accumulator is the point of R18b: an exact seeded quantity per
@@ -25,7 +25,6 @@ from vibe_quant.data.mark_bars import MarkSeries
 from vibe_quant.portfolio.bars import HourBars
 from vibe_quant.portfolio.ledger import (
     CarryFill,
-    CarryRun,
     FundingAccumulator,
     FundingPayment,
     equity_at,
@@ -35,13 +34,15 @@ from vibe_quant.portfolio.ledger import (
     steps_held,
 )
 from vibe_quant.portfolio.sizing import InstrumentSpec
-from vibe_quant.portfolio.spec import CarryDataError, CarryExecutionError, CarrySpec
+from vibe_quant.portfolio.spec import CarryDataError, CarryExecutionError
 from vibe_quant.validation import funding as funding_module
-from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
+from vibe_quant.validation.funding import FundingCalculator
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
 
 _HOUR_NS = 3_600 * 10**9
 _MIN_NS = 60 * 10**9
@@ -56,7 +57,7 @@ def _settle(i: int) -> int:
     return _BASE_NS + i * 8 * _HOUR_NS
 
 
-def _archive(path: Path, rates: dict[int, float], symbol: str = "BTCUSDT") -> FundingCalculator:
+def _archive(path: Path, rates: dict[int, float]) -> FundingCalculator:
     """Archive with ``rates[i]`` at 8h settlement ``i`` from _BASE (ms jitter like Binance)."""
     conn = sqlite3.connect(str(path))
     conn.execute(
@@ -68,7 +69,7 @@ def _archive(path: Path, rates: dict[int, float], symbol: str = "BTCUSDT") -> Fu
     for i, rate in rates.items():
         conn.execute(
             "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-            (symbol, _BASE_MS + i * 8 * 3_600_000 + 3, rate),
+            ("BTCUSDT", _BASE_MS + i * 8 * 3_600_000 + 3, rate),
         )
     conn.commit()
     conn.close()
@@ -115,11 +116,6 @@ def _fill(
         fee=fee,
         reduce_only=reduce_only,
     )
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    clear_rate_cache()
 
 
 def test_steps_held_sums_steps_strictly_before_instant() -> None:
@@ -353,28 +349,6 @@ def test_settlements_returns_tuple_copies(tmp_path: Path) -> None:
     assert first[0] == tuple(cached_times)
     with pytest.raises(TypeError):
         first[0][0] = 7  # type: ignore[index]
-
-
-def test_carry_run_carries_both_executors_output(tmp_path: Path) -> None:
-    """``CarryRun`` is the shared output of both executors (design §8 T2a)."""
-    spec = CarrySpec(symbols=_SYMBOLS, start_ns=_BASE_NS, end_ns=_BASE_NS + 40 * _DAY_NS)
-    calc = _archive(tmp_path / "a.db", {0: 0.0001, 1: 0.0001})
-    fills = [_fill("BTCUSDT", _settle(0) + _HOUR_NS, 100, price=51000.0, fee=2.55)]
-    acc = FundingAccumulator(calc, {"BTCUSDT": _marks(51000.0)}, _specs(), _settle(0))
-    acc.advance(fills, _settle(1) + 10**9)
-    run = CarryRun(
-        spec=spec,
-        decisions=(),
-        fills=tuple(fills),
-        payments=tuple(acc.payments),
-        final_steps={"BTCUSDT": 100},
-        engine="reference",
-    )
-    assert run.engine == "reference"
-    assert run.payments == tuple(acc.payments)
-    assert run.final_steps == {"BTCUSDT": 100}
-    assert steps_held(run.fills, "BTCUSDT", _settle(2)) == 100
-    assert list(run.payments) == sorted(run.payments, key=lambda p: (p.ts, p.symbol))
 
 
 def _copied_equity_at(

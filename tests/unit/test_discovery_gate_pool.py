@@ -286,7 +286,7 @@ def _ga_run(gate_pool: str) -> tuple[Any, DiscoveryPipeline]:
     return pipe.run(), pipe
 
 
-def test_ga_identical_across_pool_flag(saved_pools: None) -> None:
+def test_ga_identical_across_pool_flag() -> None:
     """A14: same seed: evaluations, DSR trial counts, generation bests and GA uids identical."""
     top, top_pipe = _ga_run("top_k")
     pool, pool_pipe = _ga_run("all")
@@ -298,22 +298,6 @@ def test_ga_identical_across_pool_flag(saved_pools: None) -> None:
     ]
     assert [c.uid for c, _ in pool_pipe._all_scored] == [c.uid for c, _ in top_pipe._all_scored]
     assert list(pool_pipe.fitness_cache) == list(top_pipe.fitness_cache)
-
-
-@pytest.fixture
-def saved_pools() -> Any:
-    """``_apply_indicator_pool_filter`` mutates module globals: restore them after the run."""
-    from vibe_quant.discovery.genome import MA_POOL
-    from vibe_quant.discovery.operators import _INDICATOR_NAMES, _MA_NAMES, INDICATOR_POOL
-
-    saved = dict(INDICATOR_POOL), list(_INDICATOR_NAMES), dict(MA_POOL), list(_MA_NAMES)
-    yield
-    INDICATOR_POOL.clear()
-    INDICATOR_POOL.update(saved[0])
-    _INDICATOR_NAMES[:] = saved[1]
-    MA_POOL.clear()
-    MA_POOL.update(saved[2])
-    _MA_NAMES[:] = saved[3]
 
 
 def test_seeded_all_run_notes_identical(tmp_path: Path) -> None:

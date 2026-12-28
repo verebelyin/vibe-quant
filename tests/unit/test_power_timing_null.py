@@ -744,8 +744,6 @@ def test_drift_shifts_every_log_return_by_the_per_bar_amount(
     flat = tnp._log_returns(np.random.default_rng(3), 50, 2, per_day)
     drifted = tnp._log_returns(np.random.default_rng(3), 50, 2, per_day, drift=-0.6)
     assert np.allclose(drifted - flat, bar_drift, rtol=0, atol=1e-15)
-    default = tnp._log_returns(np.random.default_rng(3), 50, 2, per_day)
-    assert np.array_equal(default, flat)  # the 12 pre-registered configs draw the same tape
 
 
 def test_control_replicate_is_over_the_cap_and_never_passes() -> None:

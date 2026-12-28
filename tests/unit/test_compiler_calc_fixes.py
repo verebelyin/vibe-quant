@@ -25,6 +25,7 @@ from vibe_quant.dsl.compute_builtins import (
     compute_rsi,
     compute_stoch,
 )
+from vibe_quant.dsl.indicators import pta_buffer_cap
 
 
 @pytest.fixture
@@ -154,7 +155,9 @@ take_profit:
         assert "self._pta_buffer_cap: dict[str, int] = {" in source
         assert '"5m": pta_buffer_cap([self._pta_lookback["tema"]], full_history=False)' in source
         # TEMA lookback is 3*period = 60 -> cap = max(400, 600) = 600
-        assert StrategyCompiler._compute_pta_buffer_cap(compiler._gather_indicator_info(dsl)) == 600
+        (tema,) = compiler._gather_indicator_info(dsl)
+        lookback = compiler._get_pta_lookback(tema)
+        assert pta_buffer_cap([lookback], full_history=tema.spec.requires_full_history) == 600
         # Trim logic lives in PtaBuffer, sized from the same runtime cap
         assert '": PtaBuffer(self._pta_buffer_cap["5m"], with_close_ns=False)' in source
 

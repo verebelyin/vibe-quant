@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from vibe_quant.db import StateManager
 from vibe_quant.db import connection as conn_mod
+from vibe_quant.db.state_manager import StateManager
 from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 from vibe_quant.overfitting.nt_runner import NTWFARunner
 from vibe_quant.overfitting.pipeline import OverfittingPipeline

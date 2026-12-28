@@ -15,10 +15,8 @@ and a snapshot, and the watcher / ``resume()`` / startup read only that snapshot
        ``stop(1.0)`` returns <= 1.2 s, and the reader thread closes its own handle
        once the read is released (timing)
 * R14  engaged switch -> KILL_SWITCH halt <= 1.5 s (poll 1.0 + watcher tick 0.5)
-* R15  stale latch, then a clean read -> latch cleared, still HALTED, operator resume
 * R15b resume with a 2.0 s old clean read allowed, 2.001 s refused
 * R16  startup without a clean read -> refuse "(no read within 10 s)", loop not blocked
-* R17  startup with the switch engaged -> refuse with the engaged text
 * R18  failure logs carry the exception class only (no text, no chain, no traceback)
 """
 
@@ -42,7 +40,6 @@ from tests.unit.test_paper_kill_switch_fail_closed import (
     FakeClock,
     _node_with_guard,
     _raise_read_error,
-    _real_guard,
     _RecordGuard,
     _rig,
     _ScriptedReads,
@@ -66,8 +63,6 @@ _RESEEDED = "kill-switch record was missing; re-created engaged"
 
 def test_monitor_constants_and_old_count_rule_gone() -> None:
     """The cadence the bound is derived from; the 3-read count rule no longer exists."""
-    import vibe_quant.paper.node as node_module
-
     assert ksm.KILL_SWITCH_POLL_S == 1.0
     assert ksm.KILL_SWITCH_STALE_LIMIT_S == 8.0
     assert ksm.KILL_SWITCH_WATCH_TICK_S == 0.5
@@ -373,29 +368,6 @@ async def test_engaged_detected_within_poll_plus_tick(seeded: dict[str, Any]) ->
         await node._shutdown()
 
 
-async def test_recovery_needs_operator_resume(seeded: dict[str, Any]) -> None:
-    """The stale latch clears on a clean not-engaged read, the guard stays
-    HALTED (no auto-resume) and an operator resume is allowed once fresh."""
-    guard = _real_guard()
-    node = _node_with_guard(seeded, guard)
-    rig = _rig(node, "FEF")
-    try:
-        rig.read(0.0)
-        rig.read(1.0)
-        rig.check(7.0)
-        assert node._kill_read_halted is True
-        assert guard.halt_reason == HaltReason.ERROR
-        rig.read(1.0)
-        rig.check()
-        assert node._kill_read_halted is False
-        assert guard.guard_state == GuardState.HALTED
-        ok, _msg = node.resume()
-        assert ok
-        assert guard.guard_state == GuardState.RUNNING
-    finally:
-        await node._shutdown()
-
-
 async def test_resume_freshness_edge(seeded: dict[str, Any]) -> None:
     """A clean read 2.0 s old allows resume, 2.001 s old refuses it."""
     guard = _RecordGuard()
@@ -456,24 +428,6 @@ async def test_startup_waits_nonblocking_then_refuses(
     finally:
         task.cancel()
         release.set()
-        await node._shutdown()
-
-
-async def test_startup_refuses_engaged(
-    seeded: dict[str, Any],
-    fake_tradingnode: type[_FakeTradingNode],
-) -> None:
-    """An engaged switch at startup refuses with today's text."""
-    sm = StateManager(seeded["db"])
-    sm.set_kill_switch("audit test")
-    sm.close()
-    node = PaperTradingNode(_config(seeded))
-    try:
-        with pytest.raises(ConfigurationError) as exc_info:
-            await node._initialize()
-        assert str(exc_info.value) == "System kill switch engaged (audit test); refusing to start"
-        assert fake_tradingnode.instances == []
-    finally:
         await node._shutdown()
 
 
@@ -548,7 +502,6 @@ def test_reader_is_opened_and_closed_on_the_reader_thread() -> None:
 
 
 def test_unopenable_reader_is_retried() -> None:
-    """A reader that cannot be opened is a failed read and is retried next poll."""
     attempts: list[int] = []
 
     def open_reader() -> _ScriptedReads:

@@ -81,9 +81,7 @@ class TestSimulateSingleRun:
         bars = _make_bars(prices, spread=0.1)
         entries = np.array([0])
 
-        # Without fees
         trades_nofee = _simulate_single_run(bars, entries, sl_pct=10.0, tp_pct=5.0, taker_fee=0.0)
-        # With fees
         trades_fee = _simulate_single_run(bars, entries, sl_pct=10.0, tp_pct=5.0, taker_fee=0.001)
 
         assert trades_fee[0].pnl_pct < trades_nofee[0].pnl_pct
@@ -96,7 +94,6 @@ class TestComputeMetrics:
         assert metrics.sharpe == 0.0
 
     def test_mostly_winners(self):
-        """Mostly winning trades should produce positive metrics."""
         from vibe_quant.validation.random_baseline import TradeResult
 
         trades = [
@@ -179,7 +176,6 @@ class TestDefaultFeeBasis:
 
 class TestRunRandomShortBaseline:
     def test_basic_run(self):
-        """Smoke test — should produce valid result structure."""
         # Create 500 bars of trending-down data
         rng = np.random.default_rng(123)
         prices = 100.0 + np.cumsum(rng.normal(-0.01, 0.1, 500))
@@ -201,7 +197,6 @@ class TestRunRandomShortBaseline:
         assert 0.0 <= result.pct_sharpe_above_2 <= 1.0
 
     def test_summary_does_not_crash(self):
-        """summary() should return a non-empty string."""
         rng = np.random.default_rng(456)
         prices = 100.0 + np.cumsum(rng.normal(-0.01, 0.1, 200))
         prices = np.maximum(prices, 50.0)

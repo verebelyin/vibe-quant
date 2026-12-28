@@ -83,14 +83,6 @@ def _verify(map_file: Path, *queries: str, src: tuple[str, ...] = _SRC) -> tuple
     return _run("verify", *src, "--map", str(map_file), "--query", *queries)
 
 
-def _msg(new: str) -> dict[str, Any]:
-    """One board message by board id (read through its thread)."""
-    for m in bs.read_thread(new):
-        if m["id"] == new:
-            return dict(m)
-    raise AssertionError(f"{new} not in its own thread")
-
-
 def _count() -> int:
     return len(bio.board_raw())
 
@@ -103,14 +95,6 @@ class Imported:
     ids: dict[str, str]
     first: Report
     second: Report
-
-    def msg(self, old: str) -> dict[str, Any]:
-        return _msg(self.ids[old])
-
-    def labels(self, old: str) -> dict[str, str]:
-        labels = self.msg(old)["labels"]
-        assert isinstance(labels, dict)
-        return labels
 
 
 @pytest.fixture(scope="module")

@@ -19,11 +19,6 @@ def client() -> TestClient:
     return TestClient(create_app())
 
 
-# ---------------------------------------------------------------------------
-# 1. Catalog returns every registered indicator
-# ---------------------------------------------------------------------------
-
-
 def test_catalog_returns_all_registered_indicators(client: TestClient) -> None:
     """Every name in the registry must appear in the response."""
     resp = client.get("/api/indicators/catalog")
@@ -32,11 +27,6 @@ def test_catalog_returns_all_registered_indicators(client: TestClient) -> None:
     api_names = {entry["type_name"] for entry in body["indicators"]}
     registry_names = set(indicator_registry.list_indicators())
     assert api_names == registry_names
-
-
-# ---------------------------------------------------------------------------
-# 3. Custom plugin spec appears in the response
-# ---------------------------------------------------------------------------
 
 
 def test_custom_plugin_appears_in_catalog(client: TestClient) -> None:
@@ -78,11 +68,6 @@ def test_custom_plugin_appears_in_catalog(client: TestClient) -> None:
         indicator_registry._indicators.pop("TESTP8CUSTOM", None)  # type: ignore[attr-defined]
 
 
-# ---------------------------------------------------------------------------
-# 4. Standard category buckets are all present
-# ---------------------------------------------------------------------------
-
-
 def test_categories_include_all_four_standard_buckets(client: TestClient) -> None:
     """The UI needs all five buckets (four canonical + Custom) to render
     a stable grouped picker — even if the current registry has zero
@@ -91,11 +76,6 @@ def test_categories_include_all_four_standard_buckets(client: TestClient) -> Non
     body = resp.json()
     for bucket in ("Trend", "Momentum", "Volatility", "Volume", "Custom"):
         assert bucket in body["categories"], f"Missing bucket: {bucket}"
-
-
-# ---------------------------------------------------------------------------
-# 6. source_file + is_proposed surface for plugin specs
-# ---------------------------------------------------------------------------
 
 
 def test_plugin_indicators_carry_source_file_and_is_proposed_flag(
@@ -107,11 +87,10 @@ def test_plugin_indicators_carry_source_file_and_is_proposed_flag(
     entries = {e["type_name"]: e for e in resp.json()["indicators"]}
 
     # The example_adaptive_rsi plugin ships in the repo.
-    arsi = entries.get("ADAPTIVE_RSI")
-    if arsi is not None:
-        assert arsi["source_file"] is not None
-        assert arsi["source_file"].endswith("example_adaptive_rsi.py")
-        assert arsi["is_proposed"] is False
+    arsi = entries["ADAPTIVE_RSI"]
+    assert arsi["source_file"] is not None
+    assert arsi["source_file"].endswith("example_adaptive_rsi.py")
+    assert arsi["is_proposed"] is False
 
     # Any indicator whose plugin file basename starts with ``proposed_``
     # must surface is_proposed=True. We can't depend on a specific

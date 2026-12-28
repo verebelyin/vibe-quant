@@ -231,11 +231,6 @@ def _dsl_without_name(dsl: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in dsl.items() if key != "name"}
 
 
-# ---------------------------------------------------------------------------
-# BOTH trades its own short side
-# ---------------------------------------------------------------------------
-
-
 def test_both_with_a_dead_long_side_trades_the_short_rule() -> None:
     """BOTH(dead long, short=rule, sl_short=sl) == SHORT(rule) on all five, long 0."""
     _skip_without_catalog()
@@ -248,11 +243,6 @@ def test_both_with_a_dead_long_side_trades_the_short_rule() -> None:
     assert both_counts["LONG"] == 0
     assert both_counts["SHORT"] == short_metrics.total_trades
     _assert_metrics_equal(both_metrics, short_metrics)
-
-
-# ---------------------------------------------------------------------------
-# Within-run replay of every exported entry
-# ---------------------------------------------------------------------------
 
 
 def test_exported_dsl_replays_from_the_stored_chromosome() -> None:
@@ -288,11 +278,6 @@ def test_exported_dsl_replays_from_the_stored_chromosome() -> None:
         assert exported["entry_conditions"]["short"] == rebuilt["entry_conditions"]["short"]  # type: ignore[index]
         assert exported["exit_conditions"]["short"] == rebuilt["exit_conditions"]["short"]  # type: ignore[index]
         assert exported["entry_conditions"]["short"] != exported["entry_conditions"]["long"]  # type: ignore[index]
-
-
-# ---------------------------------------------------------------------------
-# An OLD stored both champion replays long-only
-# ---------------------------------------------------------------------------
 
 
 def test_old_stored_both_dsl_still_replays_long_only() -> None:

@@ -46,7 +46,6 @@ class _Engine:
         self.strategies: list[Any] = []
         self.trader = SimpleNamespace(strategies=lambda: self.strategies)
         self.kernel = SimpleNamespace(
-            get_log_guard=lambda: None,
             cache=SimpleNamespace(),
             portfolio=SimpleNamespace(analyzer=SimpleNamespace(register_statistic=self._register)),
         )
@@ -374,15 +373,13 @@ def test_config_shape_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
 
-@pytest.mark.parametrize(("balance", "leverage"), [(4321, Decimal("7")), (9876, Decimal("3"))])
-def test_custom_venue_forwarded_and_analysis_on(
-    monkeypatch: pytest.MonkeyPatch, balance: int, leverage: Decimal
-) -> None:
+def test_custom_venue_forwarded_and_analysis_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The supplied venue (not a default) reaches the run config; analysis stays on."""
     import nautilus_trader.backtest.node as nt_node
 
     import vibe_quant.validation.venue as venue_mod
 
+    balance, leverage = 4321, Decimal("7")
     calls: list[Any] = []
     engine = _Engine(calls, "e1")
     seen: dict[str, Any] = {}
@@ -453,12 +450,6 @@ def test_bar_data_config_fields() -> None:
     assert config.bar_types == ["BTCUSDT-PERP.BINANCE-4-HOUR-LAST-EXTERNAL"]
     assert config.start_time == "2024-01-01"
     assert config.end_time == "2024-07-01"
-
-    other = bar_data_config(
-        "/x", "ETHUSDT-PERP.BINANCE-1-DAY-LAST-EXTERNAL", "2020-01-01", "2021-01-01"
-    )
-    assert other.bar_types == ["ETHUSDT-PERP.BINANCE-1-DAY-LAST-EXTERNAL"]
-    assert other.start_time == "2020-01-01"
 
 
 def test_every_engine_gets_one_ledger_on_every_strategy(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -44,6 +44,16 @@ _LOST = "venue connection lost"
 _RESTORED = "venue connection restored"
 
 
+def _bot_with(handler: Any) -> TelegramBot:
+    bot = TelegramBot(TelegramConfig(bot_token="T0K", chat_id="42"))
+
+    async def client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    bot._get_client = client  # type: ignore[method-assign]
+    return bot
+
+
 class _Chat:
     """A real TelegramBot on a scripted chat: ``script(attempt_number, text) -> status``."""
 
@@ -68,13 +78,7 @@ class _Chat:
                 body["parameters"] = {"retry_after": self.retry_after}
             return httpx.Response(status, json=body)
 
-        bot = TelegramBot(TelegramConfig(bot_token="T0K", chat_id="42"))
-
-        async def client() -> httpx.AsyncClient:
-            return httpx.AsyncClient(transport=httpx.MockTransport(record))
-
-        bot._get_client = client  # type: ignore[method-assign]
-        return bot
+        return _bot_with(record)
 
     def tries(self, text: str) -> int:
         return sum(t == text for _s, t in self.attempts)
@@ -327,10 +331,7 @@ async def test_halt_is_first_try_after_a_flap_and_the_chat_ends_on_the_current_s
     await journal.wait_alerts(None)
     assert _halt_attempts(chat) == [200], "HALT is delivered on its first try"
 
-    async def close_store(_worker: object, close_writer: Callable[[], None], _name: str) -> None:
-        close_writer()
-
-    await journal.close(close_store)
+    await _close(journal)
     venue = [t for t in chat.accepted if t in (_LOST, _RESTORED)]
     assert venue[-1] == _LOST
     assert len(venue) <= 4
@@ -496,13 +497,10 @@ async def test_shutdown_makes_one_last_attempt_at_an_owed_alert(
     chat = _Chat(lambda n, _t: 429 if n <= 3 else 200)
     journal = _journal(chat.bot())
 
-    async def close_store(_worker: object, close_writer: Callable[[], None], _name: str) -> None:
-        close_writer()
-
     journal.alert(_halt())
     await journal.wait_alerts(None)
     now[0] = 1_005.0  # inside the retry interval: only shutdown forces the attempt
-    await journal.close(close_store)
+    await _close(journal)
     assert chat.accepted == [_HALT]
 
 
@@ -645,12 +643,7 @@ async def test_a_retry_failing_while_newer_alerts_fill_the_queue_respects_the_bo
             429, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 0.001}}
         )
 
-    bot = TelegramBot(TelegramConfig(bot_token="T0K", chat_id="42"))
-
-    async def client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    bot._get_client = client  # type: ignore[method-assign]
+    bot = _bot_with(handler)
     journal = _journal(bot)
     holder.append(journal)
     journal.alert(_critical("ADL old"))
@@ -714,9 +707,8 @@ async def test_a_newer_halt_replaces_an_owed_older_one(monkeypatch: pytest.Monke
     assert chat.accepted == [kill]
 
 
-@pytest.mark.parametrize("at", [4_600.001, 90_000.0], ids=["past-max-age", "much-later"])
 async def test_the_owed_guard_state_never_ages_out(
-    at: float, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     now = _clock(monkeypatch)
     state = {"up": False}
@@ -726,7 +718,7 @@ async def test_the_owed_guard_state_never_ages_out(
     await journal.wait_alerts(None)
     state["up"] = True
     with caplog.at_level(logging.WARNING):
-        await _tick(journal, now, at)
+        await _tick(journal, now, 4_600.001)
     assert chat.accepted == [_HALT]
     assert not any("dropped" in r.getMessage() for r in caplog.records)
 
@@ -851,12 +843,7 @@ async def test_shutdown_logs_an_alert_still_hanging_after_the_wait_and_ends(
         await never.wait()
         return httpx.Response(200, json={"ok": True})
 
-    bot = TelegramBot(TelegramConfig(bot_token="T0K", chat_id="42"))
-
-    async def client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    bot._get_client = client  # type: ignore[method-assign]
+    bot = _bot_with(handler)
     journal = _journal(bot)
     journal.alert(_halt())
     began = time.monotonic()

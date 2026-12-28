@@ -59,7 +59,6 @@ def _fn(monkeypatch: pytest.MonkeyPatch, dsl: dict[str, Any]) -> FastBacktestFn:
 
 
 def test_fast_tier_refuses_reverse_position_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``position_mode: reverse`` never reaches the runner."""
     fn = _fn(monkeypatch, {"position_mode": "reverse"})
     with pytest.raises(FastTierUnsupported, match="position_mode reverse"):
         fn._run_single(_chromosome(), START, END)
@@ -69,7 +68,6 @@ def test_fast_tier_refuses_reverse_position_mode(monkeypatch: pytest.MonkeyPatch
 def test_fast_tier_refuses_directional_signal_level(
     monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
-    """Each of the four directional fields refuses a signal_level config."""
     indicator = "dc.lower" if field.startswith("stop_loss") else "dc.upper"
     dsl = {field: {"type": "signal_level", "indicator": indicator}}
     fn = _fn(monkeypatch, dsl)
@@ -80,7 +78,6 @@ def test_fast_tier_refuses_directional_signal_level(
 def test_fast_tier_refuses_signal_target_beside_a_plain_generic_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A plain generic stop does not hide a directional signal_level target."""
     dsl = {
         "stop_loss": {"type": "fixed_pct", "percent": 2.0},
         "take_profit_short": {"type": "signal_level", "indicator": "dc.upper"},
@@ -139,7 +136,6 @@ _NON_FIXED_EXITS = [
 def test_fast_tier_refuses_non_fixed_stop_and_target(
     monkeypatch: pytest.MonkeyPatch, field: str, cfg: dict[str, Any]
 ) -> None:
-    """Every non-fixed_pct stop/target refuses, naming the field that carries it."""
     fn = _fn(monkeypatch, {field: cfg})
     with pytest.raises(FastTierUnsupported, match=f"{field} type {cfg['type']}"):
         fn._run_single(_chromosome(), START, END)
@@ -166,7 +162,6 @@ def test_fast_tier_refuses_non_fixed_stop_and_target(
 def test_fast_tier_runs_as_today_without_the_features(
     monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
 ) -> None:
-    """Neither feature, or a plain directional override, reaches the runner."""
     fn = _fn(monkeypatch, dict(over))
     with pytest.raises(_ReachedRunner):
         fn._run_single(_chromosome(), START, END)

@@ -203,9 +203,7 @@ def _raise(error: BaseException) -> Callable[..., CarryInputs]:
     return loader
 
 
-def _run_args(
-    tmp_path: Path, *extra: str, out: Path | None = None, trials: Path | None = None
-) -> list[str]:
+def _run_args(*extra: str, out: Path | None = None, trials: Path | None = None) -> list[str]:
     """A ``run`` argv; ``--out``/``--trials`` are omitted entirely when ``None``."""
     args = ["run", "--symbols", "BTCUSDT", "ETHUSDT", "--start", _START_DATE, "--end", _END_DATE]
     if out is not None:
@@ -226,7 +224,7 @@ def test_run_writes_outputs(
     trials = tmp_path / "trials.jsonl"
     real_before = _read(_REAL_TRIALS)
 
-    code = carry_cli.main(_run_args(tmp_path, "--engine", engine, out=out_dir, trials=trials))
+    code = carry_cli.main(_run_args("--engine", engine, out=out_dir, trials=trials))
 
     captured = capsys.readouterr()
     assert code == 0
@@ -356,7 +354,7 @@ def test_known_error_exit_2(
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
 
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=out_dir, trials=trials)) == 2
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -373,7 +371,7 @@ def test_unexpected_error_is_not_caught(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(carry_cli, "load_carry_inputs", _raise(ZeroDivisionError("boom")))
 
     with pytest.raises(ZeroDivisionError, match="boom"):
-        carry_cli.main(_run_args(tmp_path))
+        carry_cli.main(_run_args())
 
 
 def test_out_exists_requires_force(
@@ -385,7 +383,7 @@ def test_out_exists_requires_force(
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
 
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=trials)) == 0
+    assert carry_cli.main(_run_args(out=out_dir, trials=trials)) == 0
     capsys.readouterr()
     assert {path.name for path in out_dir.iterdir()} == _SIX_FILES
 
@@ -394,7 +392,7 @@ def test_out_exists_requires_force(
         pytest.fail("load_carry_inputs must not run before the R39 check")
 
     monkeypatch.setattr(carry_cli, "load_carry_inputs", loader)
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=out_dir, trials=trials)) == 2
 
     captured = capsys.readouterr()
     assert len(captured.err.splitlines()) == 1
@@ -405,7 +403,7 @@ def test_out_exists_requires_force(
     sentinel = out_dir / "sentinel.txt"
     sentinel.write_text("keep me")
     _patch_inputs(monkeypatch, inputs)
-    assert carry_cli.main(_run_args(tmp_path, "--force", out=out_dir, trials=trials)) == 0
+    assert carry_cli.main(_run_args("--force", out=out_dir, trials=trials)) == 0
 
     capsys.readouterr()
     assert not sentinel.exists()
@@ -435,10 +433,7 @@ def test_out_dir_appearing_during_the_run_is_refused(
 
     monkeypatch.setattr(carry_cli, "load_carry_inputs", loader)
 
-    assert (
-        carry_cli.main(_run_args(tmp_path, "--engine", "reference", out=out_dir, trials=trials))
-        == 2
-    )
+    assert carry_cli.main(_run_args("--engine", "reference", out=out_dir, trials=trials)) == 2
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -527,7 +522,7 @@ def test_force_refuses_a_non_carry_out_dir(
     keep.write_text("previous run\n")
     trials = tmp_path / "trials.jsonl"
 
-    assert carry_cli.main(_run_args(tmp_path, "--force", out=out_dir, trials=trials)) == 2
+    assert carry_cli.main(_run_args("--force", out=out_dir, trials=trials)) == 2
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -553,7 +548,6 @@ def test_trials_ledger_appends_across_runs(
     assert (
         carry_cli.main(
             _run_args(
-                tmp_path,
                 "--engine",
                 "reference",
                 "--band",
@@ -569,7 +563,6 @@ def test_trials_ledger_appends_across_runs(
     assert (
         carry_cli.main(
             _run_args(
-                tmp_path,
                 "--engine",
                 "reference",
                 "--band",
@@ -589,7 +582,7 @@ def test_trials_ledger_appends_across_runs(
     assert json.loads(lines[0])["spec"] != json.loads(lines[1])["spec"]
 
     monkeypatch.setattr(carry_cli, "load_carry_inputs", _raise(CarryDataError("no archive")))
-    assert carry_cli.main(_run_args(tmp_path, out=tmp_path / "b", trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=tmp_path / "b", trials=trials)) == 2
 
     capsys.readouterr()
     assert len(trials.read_text().splitlines()) == 2  # a failed run appends nothing
@@ -620,10 +613,7 @@ def test_non_finite_numbers_are_written_as_null(
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
 
-    assert (
-        carry_cli.main(_run_args(tmp_path, "--engine", "reference", out=out_dir, trials=trials))
-        == 0
-    )
+    assert carry_cli.main(_run_args("--engine", "reference", out=out_dir, trials=trials)) == 0
 
     capsys.readouterr()
     summary = json.loads((out_dir / "summary.json").read_text(), parse_constant=_reject_constant)
@@ -651,7 +641,6 @@ def test_relative_out_and_trials_resolve_from_repo_root(
     assert (
         carry_cli.main(
             _run_args(
-                tmp_path,
                 "--engine",
                 "reference",
                 out=Path("rel/out"),
@@ -684,7 +673,6 @@ def test_default_paths_resolve_from_repo_root(
     assert (
         carry_cli.main(
             _run_args(
-                tmp_path,
                 "--engine",
                 "reference",
                 out=tmp_path / "out",
@@ -696,7 +684,6 @@ def test_default_paths_resolve_from_repo_root(
     assert (
         carry_cli.main(
             _run_args(
-                tmp_path,
                 "--engine",
                 "reference",
                 "--catalog",
@@ -725,7 +712,7 @@ def test_default_out_dir_and_ledger_derive_from_the_out_root(
     _patch_inputs(monkeypatch, inputs)
     monkeypatch.setattr(carry_cli, "REPO_ROOT", tmp_path)
 
-    args = _run_args(tmp_path, "--engine", "reference")
+    args = _run_args("--engine", "reference")
     assert "--out" not in args and "--trials" not in args  # both take their defaults
     assert carry_cli.main(args) == 0
 
@@ -789,10 +776,7 @@ def test_trial_line_outcome(
         real_write(out, *args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(carry_cli, "_write_outputs", write)
-    assert (
-        carry_cli.main(_run_args(tmp_path, "--engine", "reference", out=out_dir, trials=trials))
-        == 0
-    )
+    assert carry_cli.main(_run_args("--engine", "reference", out=out_dir, trials=trials)) == 0
     capsys.readouterr()
 
     assert seen == [1]
@@ -827,7 +811,7 @@ def test_ruined_run_is_a_trial(
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
 
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=out_dir, trials=trials)) == 2
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -840,7 +824,7 @@ def test_ruined_run_is_a_trial(
     for key in ("weekly_sharpe", "weeks", "total_return", "max_drawdown_daily"):
         assert record[key] is None
     # a retry of the same ruin appends nothing (first row per (hash, outcome) is kept)
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=out_dir, trials=trials)) == 2
     capsys.readouterr()
     assert len(_records(trials)) == 1
 
@@ -877,7 +861,7 @@ def test_failure_classification_routes(
     run_ledger = tmp_path / "run.jsonl"
     eval_ledger = tmp_path / "eval.jsonl"
 
-    assert carry_cli.main(_run_args(tmp_path, out=tmp_path / "out", trials=run_ledger)) == 2
+    assert carry_cli.main(_run_args(out=tmp_path / "out", trials=run_ledger)) == 2
     assert carry_cli.main(_evaluate_argv(out=tmp_path / "res", trials=eval_ledger)) == 2
     capsys.readouterr()
 
@@ -923,7 +907,7 @@ def test_input_failures_not_trials(
         trials.write_text('{"spec_hash": "deadbeef", "weekly_sharpe": 0.5}\n')
     before = _read(trials)
 
-    assert carry_cli.main(_run_args(tmp_path, out=tmp_path / "out", trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=tmp_path / "out", trials=trials)) == 2
 
     capsys.readouterr()
     assert _read(trials) == before
@@ -958,13 +942,13 @@ def test_ledger_output_collision(
             "research.json",
             research_file,
         ),
-        (_run_args(tmp_path, *extra, out=out, trials=base / "x.jsonl"), "x.jsonl", out),
+        (_run_args(*extra, out=out, trials=base / "x.jsonl"), "x.jsonl", out),
         (
-            _run_args(tmp_path, *extra, out=out, trials=base / "sub" / "deep.jsonl"),
+            _run_args(*extra, out=out, trials=base / "sub" / "deep.jsonl"),
             "sub/deep.jsonl",
             out,
         ),
-        (_run_args(tmp_path, *extra, out=out, trials=base), "", out),
+        (_run_args(*extra, out=out, trials=base), "", out),
     ):
         assert carry_cli.main(argv) == 2
         err = capsys.readouterr().err
@@ -999,7 +983,7 @@ def test_ledger_alias_in_output_dir(
     monkeypatch.setattr(carry_cli, "load_carry_inputs", _no_load)
 
     for alias in (out / "x.jsonl", tmp_path / "via_out" / "x.jsonl"):
-        argv = _run_args(tmp_path, "--force", "--engine", "reference", out=out, trials=alias)
+        argv = _run_args("--force", "--engine", "reference", out=out, trials=alias)
         assert carry_cli.main(argv) == 2
         err = capsys.readouterr().err
         assert f"ValueError: trial ledger {alias} lies in the output dir {out}" in err
@@ -1012,7 +996,6 @@ def test_ledger_alias_in_output_dir(
     # control: an alias chain that never enters out is a normal ledger
     _patch_inputs(monkeypatch, _inputs(tmp_path))
     argv = _run_args(
-        tmp_path,
         "--force",
         "--engine",
         "reference",
@@ -1040,7 +1023,7 @@ def test_ledger_bad_numbers_publish_nothing(
     ledger.write_text(original)
 
     assert carry_cli.main(_evaluate_argv(out=tmp_path / "res", trials=ledger)) == 2
-    assert carry_cli.main(_run_args(tmp_path, out=tmp_path / "out", trials=ledger)) == 2
+    assert carry_cli.main(_run_args(out=tmp_path / "out", trials=ledger)) == 2
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 2
     assert all(f"CarryLedgerError: trial ledger {ledger}" in line for line in err)
@@ -1062,7 +1045,7 @@ def test_ledger_failure_publishes_nothing(
     monkeypatch.setattr(carry_cli, "load_carry_inputs", _no_load)
     trials.write_text('{"spec_hash": "deadbeef"}\n{"spec_hash": ')
     before = trials.read_bytes()
-    assert carry_cli.main(_run_args(tmp_path, out=tmp_path / "out", trials=trials)) == 2
+    assert carry_cli.main(_run_args(out=tmp_path / "out", trials=trials)) == 2
     assert carry_cli.main(_evaluate_argv(out=tmp_path / "res", trials=trials)) == 2
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 2
@@ -1081,10 +1064,7 @@ def test_ledger_failure_publishes_nothing(
 
     monkeypatch.setattr(trials_module, "_append_bytes", fail)
     assert (
-        carry_cli.main(
-            _run_args(tmp_path, "--engine", "reference", out=tmp_path / "out", trials=trials)
-        )
-        == 2
+        carry_cli.main(_run_args("--engine", "reference", out=tmp_path / "out", trials=trials)) == 2
     )
     assert carry_cli.main(_evaluate_argv(out=tmp_path / "res", trials=trials)) == 2
     err = capsys.readouterr().err.splitlines()
@@ -1103,10 +1083,7 @@ def test_ledger_failure_publishes_nothing(
 
     monkeypatch.setattr(carry_cli, "_write_outputs", no_publish)
     assert (
-        carry_cli.main(
-            _run_args(tmp_path, "--engine", "reference", out=tmp_path / "out", trials=trials)
-        )
-        == 2
+        carry_cli.main(_run_args("--engine", "reference", out=tmp_path / "out", trials=trials)) == 2
     )
     capsys.readouterr()
     assert trials.read_bytes().startswith(before)
@@ -1147,7 +1124,7 @@ def test_decisions_vols_column(
     if weighting == "inverse_vol":
         extra += ["--vol-lookback-days", "3"]
 
-    assert carry_cli.main(_run_args(tmp_path, *extra, out=out_dir, trials=trials)) == 0
+    assert carry_cli.main(_run_args(*extra, out=out_dir, trials=trials)) == 0
     capsys.readouterr()
 
     decisions = pd.read_parquet(out_dir / "decisions.parquet")
@@ -1202,9 +1179,7 @@ def test_liquidated_run_recorded(
     _patch_inputs(monkeypatch, inputs)
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
-    argv = _run_args(
-        tmp_path, "--engine", engine, "--liquidation-mode", "cross", out=out_dir, trials=trials
-    )
+    argv = _run_args("--engine", engine, "--liquidation-mode", "cross", out=out_dir, trials=trials)
 
     assert carry_cli.main(argv) == 2
 
@@ -1226,7 +1201,7 @@ def test_liquidated_run_recorded(
     assert record["weekly_sharpe"] is None
     # the same spike with the overlay off completes (the overlay is the only difference)
     _patch_inputs(monkeypatch, replace(inputs, spec=replace(inputs.spec, liquidation_mode="off")))
-    assert carry_cli.main(_run_args(tmp_path, "--engine", engine, out=out_dir, trials=trials)) == 0
+    assert carry_cli.main(_run_args("--engine", engine, out=out_dir, trials=trials)) == 0
     capsys.readouterr()
     summary = json.loads((out_dir / "summary.json").read_text())
     assert summary["liquidation"] == "not_modelled"
@@ -1241,7 +1216,7 @@ def test_cross_run_without_bust_writes_notes(
     out_dir = tmp_path / "out"
     trials = tmp_path / "trials.jsonl"
     argv = _run_args(
-        tmp_path, "--engine", "reference", "--liquidation-mode", "cross", out=out_dir, trials=trials
+        "--engine", "reference", "--liquidation-mode", "cross", out=out_dir, trials=trials
     )
 
     assert carry_cli.main(argv) == 0
@@ -1266,7 +1241,7 @@ def test_abort_before_completion_not_reclassified(
     monkeypatch.setattr(carry_cli, "_engine_runner", _raising_runner(error))
     trials = tmp_path / "trials.jsonl"
 
-    argv = _run_args(tmp_path, "--liquidation-mode", "cross", out=tmp_path / "out", trials=trials)
+    argv = _run_args("--liquidation-mode", "cross", out=tmp_path / "out", trials=trials)
     assert carry_cli.main(argv) == 2
 
     assert capsys.readouterr().err.startswith("carry[nt]: CarryEquityTooSmall: ")
@@ -1287,7 +1262,7 @@ def test_liquidation_tier_preflight(
     trials = tmp_path / "trials.jsonl"
     out = tmp_path / "out"
     argv = (
-        _run_args(tmp_path, out=out, trials=trials)
+        _run_args(out=out, trials=trials)
         if command == "run"
         else _evaluate_argv(out=out, trials=trials)
     )
@@ -1312,7 +1287,6 @@ def test_liquidation_data_error_not_a_trial(
     _patch_inputs(monkeypatch, _spiked(tmp_path, bars))
     trials = tmp_path / "trials.jsonl"
     argv = _run_args(
-        tmp_path,
         "--engine",
         "reference",
         "--liquidation-mode",
@@ -1342,7 +1316,7 @@ def test_default_artifacts_unchanged(
     no spread, costs, coverage or provenance anywhere -- and main's frame columns."""
     _patch_inputs(monkeypatch, _inputs(tmp_path))
     out_dir = tmp_path / "out"
-    assert carry_cli.main(_run_args(tmp_path, out=out_dir, trials=tmp_path / "t.jsonl")) == 0
+    assert carry_cli.main(_run_args(out=out_dir, trials=tmp_path / "t.jsonl")) == 0
     assert capsys.readouterr().err == ""
 
     summary = json.loads((out_dir / "summary.json").read_text())
@@ -1405,9 +1379,7 @@ def test_gross_above_one_needs_the_flag_and_warns(
     )
     trials = tmp_path / "t.jsonl"
 
-    refused = carry_cli.main(
-        _run_args(tmp_path, "--gross", "1.5", out=tmp_path / "a", trials=trials)
-    )
+    refused = carry_cli.main(_run_args("--gross", "1.5", out=tmp_path / "a", trials=trials))
     assert refused == 2
     assert capsys.readouterr().err == (
         "carry[nt]: ValueError: gross > 1.0 needs allow_gross_above_one "
@@ -1417,7 +1389,6 @@ def test_gross_above_one_needs_the_flag_and_warns(
 
     allowed = carry_cli.main(
         _run_args(
-            tmp_path,
             "--gross",
             "1.5",
             "--allow-gross-above-one",
@@ -1433,13 +1404,13 @@ def test_gross_above_one_needs_the_flag_and_warns(
     assert json.loads((tmp_path / "b" / "summary.json").read_text())["spec"]["gross"] == 1.5
 
 
-def _trend_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "a.db") -> Path:
+def _trend_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A tmp 1h archive (BTC/ETH from 2023-09-01, 8h funding) and its tmp snapshot."""
     from tests.unit.test_carry_bars import hourly, ms, use_snapshot, write_archive
 
     first, last = ms("2023-09-01T00:00:00"), ms("2024-03-10T00:00:00")
     archive = write_archive(
-        tmp_path / name,
+        tmp_path / "a.db",
         {"BTCUSDT": hourly(first, last, 100.0), "ETHUSDT": hourly(first, last, 50.0)},
         dict.fromkeys(_SYMBOLS, first),
         funding_to_ms=last,
@@ -1519,11 +1490,11 @@ def test_trend_hour_run_is_labelled_research_with_provenance(
         digests = summary["data_fingerprint"][symbol]
         assert set(digests) == {"last", "mark", "funding"}
         assert all(len(value) == 64 for value in digests.values())
-    first_decision = _ns_at("2024-03-01T01:00:00")
+    first_decision = _ns("2024-03-01T01:00:00")
     assert summary["coverage"] == {
         "symbols": {
             symbol: {
-                "listing_ns": _ns_at("2023-09-01T00:00:00"),
+                "listing_ns": _ns("2023-09-01T00:00:00"),
                 "first_eligible_ns": first_decision,
                 "eligible_decisions": 4,
                 "missing_daily_closes": 0,
@@ -1563,10 +1534,6 @@ def test_trend_hour_run_is_labelled_research_with_provenance(
     assert len(lines) == 2
 
 
-def _ns_at(stamp: str) -> int:
-    return int(datetime.fromisoformat(stamp).replace(tzinfo=UTC).timestamp()) * 10**9
-
-
 def test_data_fingerprint_moves_with_consumed_funding_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1596,7 +1563,7 @@ def test_data_fingerprint_moves_with_consumed_funding_only(
         changed = conn.execute(
             "UPDATE raw_funding_rates SET funding_rate = 0.0002 WHERE symbol = ? "
             "AND funding_time = ?",
-            (symbol, _ns_at(when) // 1_000_000 + 2),
+            (symbol, _ns(when) // 1_000_000 + 2),
         ).rowcount
         conn.commit()
         conn.close()
@@ -1691,7 +1658,7 @@ def test_missing_universe_file_is_one_line_exit_2(
 # ---------------------------------------------------------------------------
 
 
-def _trend_spec_for(direction: str = "long_short") -> CarrySpec:
+def _trend_spec_for() -> CarrySpec:
     return CarrySpec.from_dates(
         _SYMBOLS,
         "2024-03-01",
@@ -1699,7 +1666,7 @@ def _trend_spec_for(direction: str = "long_short") -> CarrySpec:
         signal="trend",
         schedule="daily",
         weighting="time_series",
-        direction=direction,
+        direction="long_short",
         vol_target=0.4,
         fill_granularity="1h",
         spread=0.0001,

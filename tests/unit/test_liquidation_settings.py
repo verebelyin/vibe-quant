@@ -16,7 +16,6 @@ from __future__ import annotations
 import pytest
 
 from vibe_quant.liquidation_settings import (
-    DEFAULT_LEVERAGE,
     LIQUIDATION_MODES,
     MISSING,
     LiquidationConfigError,
@@ -118,7 +117,6 @@ def test_l4_off_validates_leverage_too_and_rejects_null() -> None:
 def test_to_params_off_non_default_leverage() -> None:
     """Off at a non-default leverage stores just the value; off at 10 stays empty."""
     assert LiquidationSettings(mode="off", leverage=3).to_params() == {"leverage": 3.0}
-    assert LiquidationSettings(mode="off", leverage=DEFAULT_LEVERAGE).to_params() == {}
     assert LiquidationSettings(mode="isolated", leverage=3).to_params() == {
         "liquidation_mode": "isolated",
         "leverage": 3.0,

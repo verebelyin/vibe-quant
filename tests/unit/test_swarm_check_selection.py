@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib.util
 import json
 import os
 import subprocess
@@ -24,19 +23,15 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.conftest import load_script
+from tests.unit.test_swarm_check_scan_index import _plan
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "agents" / "swarm_check.py"
-if "swarm_check" in sys.modules:
-    swarm_check = sys.modules["swarm_check"]
-else:
-    _spec = importlib.util.spec_from_file_location("swarm_check", _SCRIPT)
-    assert _spec is not None and _spec.loader is not None
-    swarm_check = importlib.util.module_from_spec(_spec)
-    sys.modules["swarm_check"] = swarm_check
-    _spec.loader.exec_module(swarm_check)
+swarm_check = load_script("swarm_check", _SCRIPT)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -132,26 +127,41 @@ def _cached_graph(real_pair: Any, worktree: Path, extra_modules: Any, walked: An
     return graph, importers
 
 
-def _plan(worktree: Path, changed: list[str], *, full: bool = False) -> Any:
-    cfg = swarm_check.Config(worktree=worktree, main_root=worktree, full=full)
-    return swarm_check.plan_tests(cfg, swarm_check.GitState(changed=changed, untracked=[]))
+def _conftest_helper_repo(tmp_path: Path) -> Path:
+    """A temp repo whose root conftest imports a local helper that reads a fixture dir."""
+    return _mini(
+        tmp_path,
+        {
+            "tests/__init__.py": "",
+            "tests/conftest.py": "from tests.fixtures.known_results import load\n",
+            "tests/fixtures/__init__.py": "",
+            "tests/fixtures/known_results.py": (
+                'DIR = "known_results"\n\n\ndef load() -> str:\n    return DIR\n'
+            ),
+            "tests/fixtures/known_results/case.json": "{}",
+            "tests/unit/__init__.py": "",
+            "tests/unit/test_unrelated.py": "def test_ok() -> None:\n    assert True\n",
+        },
+    )
 
 
 class TestRealTreeSelection:
-    """The selection on THIS repo's tree catches the failures that slipped past a gate."""
+    """The selection catches the failures that slipped past a gate."""
 
-    def test_a_helper_the_root_conftest_imports_still_runs_the_full_suite(self) -> None:
-        plan = _plan(_ROOT, ["tests/fixtures/known_results.py"])
+    def test_a_helper_the_root_conftest_imports_still_runs_the_full_suite(
+        self, tmp_path: Path
+    ) -> None:
+        plan = _plan(_conftest_helper_repo(tmp_path), ["tests/fixtures/known_results.py"])
         assert plan.full and "tests/conftest.py" in plan.notes[0]
 
-    def test_a_production_resource_diff_runs_the_full_suite(self) -> None:
+    def test_a_production_resource_diff_runs_the_full_suite(self, tmp_path: Path) -> None:
         """Binance_um_brackets.json is read by path; its reader tests
         (test_symbol_leverage.py) were not selected."""
         plan = _plan(_ROOT, ["vibe_quant/liquidation/binance_um_brackets.json"])
         assert plan.full and plan.files == ["tests/unit"]
         assert "non-Python resource" in plan.notes[0]
-        # a fixture the root conftest's helper reads (by its dir name) still runs everything
-        plan = _plan(_ROOT, ["tests/fixtures/known_results/ohlc_aggregation.json"])
+        # a fixture a root conftest's imported helper reads (by its dir name) still runs everything
+        plan = _plan(_conftest_helper_repo(tmp_path), ["tests/fixtures/known_results/case.json"])
         assert plan.full and "tests/conftest.py" in plan.notes[0]
 
     def test_a_fixture_dir_diff_selects_its_readers_not_the_suite(self) -> None:

@@ -50,14 +50,16 @@ from tests.unit.fake_engine import (
     fake_slippage,
     fake_venue,
 )
-from tests.unit.test_screening_liquidation import CALM, CRASH, Bars, write_marks
+from tests.unit.test_screening_liquidation import CALM, CRASH, Bars, at, write_marks
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.metrics import DailyReturns
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.extraction import extract_results
-from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
+from vibe_quant.validation.funding import FundingCalculator
+
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
 
 BASE = "a557a612"
 GOLDEN = Path(__file__).parent / "goldens" / "tier_ledger.json"
@@ -65,7 +67,6 @@ CAPTURE_ENV = "VIBE_QUANT_CAPTURE_GOLDENS"
 
 MIN = 60_000_000_000
 START_MS = 1_735_689_600_000  # 2025-01-01T00:00:00Z
-START_NS = START_MS * 1_000_000
 DAY_MIN = 1440
 N_BARS = 3 * DAY_MIN  # window 2025-01-01..2025-01-04
 WINDOW_START, WINDOW_END = "2025-01-01", "2025-01-04"
@@ -90,15 +91,6 @@ COST_EDGE_TURNOVER = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _fresh_funding_cache() -> None:
-    clear_rate_cache()
-
-
-def at(minute: int) -> int:
-    return START_NS + minute * MIN
-
-
 @dataclass(frozen=True)
 class _Inputs:
     positions: list[FakePosition]
@@ -108,7 +100,6 @@ class _Inputs:
     funding_archive: Path
     balance: float = BALANCE
     liquidation_mode: str = "off"
-    leverage: int = 10
     catalog_path: Path | None = None
 
 
@@ -163,8 +154,8 @@ class _OHLCBar:
     volume: float = 1000.0
 
 
-def _empty_archive(tmp_path: Path, name: str = "funding.db") -> Path:
-    path = tmp_path / name
+def _empty_archive(tmp_path: Path) -> Path:
+    path = tmp_path / "funding.db"
     archive = RawDataArchive(path)
     _ = archive.conn  # create the schema
     archive.close()
@@ -177,7 +168,6 @@ def _runner(
     balance: int = int(BALANCE),
     *,
     liquidation_mode: str = "off",
-    leverage: int = 10,
     catalog_path: Path | None = None,
 ) -> NTScreeningRunner:
     runner = NTScreeningRunner(
@@ -189,7 +179,7 @@ def _runner(
         funding_archive_path=str(funding_archive),
         launch=LaunchSettings(
             liquidation=LiquidationSettings(  # type: ignore[arg-type]
-                mode=liquidation_mode, leverage=leverage
+                mode=liquidation_mode, leverage=10
             ),
             starting_balance=balance,
         ),
@@ -209,7 +199,6 @@ def _inputs(
     funding_archive: Path | None = None,
     balance: float = BALANCE,
     liquidation_mode: str = "off",
-    leverage: int = 10,
     catalog_path: Path | None = None,
 ) -> _Inputs:
     archive = _empty_archive(tmp_path) if funding_archive is None else funding_archive
@@ -222,13 +211,11 @@ def _inputs(
             archive,
             int(balance),
             liquidation_mode=liquidation_mode,
-            leverage=leverage,
             catalog_path=catalog_path,
         ),
         funding_archive=archive,
         balance=balance,
         liquidation_mode=liquidation_mode,
-        leverage=leverage,
         catalog_path=catalog_path,
     )
 
@@ -294,16 +281,21 @@ def _winner(pid: str, open_min: int, close_min: int, exit_price: float) -> FakeP
     )
 
 
+def _liquidation_book() -> list[FakePosition]:
+    """The G8/G10 book: the liquidated long A plus the three winners."""
+    return [
+        _liquidated_long("A", 420, 540, (20.0, 19.0)),
+        _winner("B1", DAY_MIN + 600, DAY_MIN + 700, 40500.0),
+        _winner("B2", DAY_MIN + 720, DAY_MIN + 780, 40200.0),
+        _winner("B3", 2 * DAY_MIN + 600, 2 * DAY_MIN + 660, 39900.0),
+    ]
+
+
 def _liquidation_scenario(name: str, tmp_path: Path, mode: str | None) -> _Inputs:
     """G8-G12 on the MARK bars of ``test_screening_liquidation`` (CRASH = 30000 at 07:30)."""
     if name == "G8":
         # Isolated hit: A is liquidated at 07:30, its NT close at 09:00 never happens.
-        positions = [
-            _liquidated_long("A", 420, 540, (20.0, 19.0)),
-            _winner("B1", DAY_MIN + 600, DAY_MIN + 700, 40500.0),
-            _winner("B2", DAY_MIN + 720, DAY_MIN + 780, 40200.0),
-            _winner("B3", 2 * DAY_MIN + 600, 2 * DAY_MIN + 660, 39900.0),
-        ]
+        positions = _liquidation_book()
         return _inputs(
             positions,
             _liquidation_bars(CRASH),
@@ -330,12 +322,7 @@ def _liquidation_scenario(name: str, tmp_path: Path, mode: str | None) -> _Input
 
     if name == "G10":
         # Identity overlay: calm market, nothing truncated; metrics == mode off.
-        positions = [
-            _liquidated_long("A", 420, 540, (20.0, 19.0)),
-            _winner("B1", DAY_MIN + 600, DAY_MIN + 700, 40500.0),
-            _winner("B2", DAY_MIN + 720, DAY_MIN + 780, 40200.0),
-            _winner("B3", 2 * DAY_MIN + 600, 2 * DAY_MIN + 660, 39900.0),
-        ]
+        positions = _liquidation_book()
         return _inputs(
             positions,
             _liquidation_bars(CALM),
@@ -621,7 +608,7 @@ def _observed(inputs: _Inputs, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
             strategy_name="golden",
             bt_result=inputs.bt_result,
             engine=fake_engine(inputs.positions, inputs.bars_by_type),
-            venue_config=fake_venue(slippage, inputs.balance, inputs.leverage),
+            venue_config=fake_venue(slippage, inputs.balance),
             primary_timeframe="1m",
             funding_calculator=FundingCalculator(inputs.funding_archive),
             run_start_date=WINDOW_START,

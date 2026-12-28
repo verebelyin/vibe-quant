@@ -12,9 +12,10 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import MISSING
 
+from tests.unit.test_discovery_run_spec import spec_from_argv
 from vibe_quant.api.schemas.discovery import DiscoveryLaunchRequest
 from vibe_quant.discovery.pipeline import DiscoveryConfig
-from vibe_quant.discovery.run_spec import OPTIONS, DiscoveryRunSpec, build_parser
+from vibe_quant.discovery.run_spec import OPTIONS, build_parser
 
 _CONFIG_FIELDS = {f.name for f in dataclasses.fields(DiscoveryConfig)}
 
@@ -189,7 +190,7 @@ def test_every_cli_flag_is_classified() -> None:
 
 def test_sharpe_limit_defaults_resolve_to_the_config_defaults() -> None:
     """An omitted typed limit (None) gates exactly like the config default, no x F / F round trip."""
-    spec = DiscoveryRunSpec.from_argv([])
+    spec = spec_from_argv([])
     config = _config_defaults()
 
     assert spec.resolved_cross_window_min_sharpe() == config["cross_window_min_sharpe"] == 0.5

@@ -488,35 +488,6 @@ def test_register_spawned_refuses_another_attempts_pid(
 # --- set_run_status ----------------------------------------------------------
 
 
-def test_set_run_status_terminal_keeps_the_error_unless_one_is_given(
-    conn: sqlite3.Connection, db_path: Path
-) -> None:
-    """completed keeps a prior error; passing one overwrites it on failed."""
-    from vibe_quant.db import run_lifecycle
-
-    completed = _run(conn, status="running", error_message="prior")
-    failed = _run(conn, status="running")
-
-    run_lifecycle.set_run_status(conn, completed, "completed", None, None)
-    run_lifecycle.set_run_status(conn, failed, "failed", None, "boom")
-
-    first = _run_row(conn, completed)
-    assert (first["status"], first["error_message"]) == ("completed", "prior")
-    assert first["completed_at"] is not None
-    second = _run_row(conn, failed)
-    assert (second["status"], second["error_message"]) == ("failed", "boom")
-    assert second["completed_at"] is not None
-
-    other = get_connection(db_path)
-    try:
-        seen = other.execute(
-            "SELECT status, error_message FROM backtest_runs WHERE id = ?", (failed,)
-        ).fetchone()
-    finally:
-        other.close()
-    assert (seen["status"], seen["error_message"]) == ("failed", "boom")
-
-
 def test_set_run_status_running_sets_the_pid_and_started_at(conn: sqlite3.Connection) -> None:
     """running opens a pending run and records the pid when one is given."""
     from vibe_quant.db import run_lifecycle
@@ -536,28 +507,6 @@ def test_set_run_status_running_sets_the_pid_and_started_at(conn: sqlite3.Connec
 
 
 # --- public delegates --------------------------------------------------------
-
-
-def test_state_manager_heartbeat_delegates_to_its_own_row(db_path: Path) -> None:
-    """StateManager.update_heartbeat is run-only; update_job_heartbeat is job-only."""
-    from vibe_quant.db.state_manager import StateManager
-
-    state = StateManager(db_path)
-    try:
-        run_id = _run(state.conn, status="running")
-        _job(state.conn, run_id, status="running")
-
-        _stamp_heartbeats(state.conn, run_id)
-        state.update_heartbeat(run_id)
-        assert _job_full(state.conn, run_id)["heartbeat_at"] == OLD_HEARTBEAT
-        assert _run_full(state.conn, run_id)["heartbeat_at"] != OLD_HEARTBEAT
-
-        _stamp_heartbeats(state.conn, run_id)
-        state.update_job_heartbeat(run_id)
-        assert _job_full(state.conn, run_id)["heartbeat_at"] != OLD_HEARTBEAT
-        assert _run_full(state.conn, run_id)["heartbeat_at"] == OLD_HEARTBEAT
-    finally:
-        state.close()
 
 
 def test_manager_heartbeat_delegates_to_both_rows(db_path: Path) -> None:

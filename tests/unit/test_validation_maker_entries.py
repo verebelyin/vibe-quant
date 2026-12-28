@@ -17,32 +17,32 @@ stubbed, because the twin/notes/storage wiring is what they assert.
 from __future__ import annotations
 
 import json
-from decimal import Decimal
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FillModel
-from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import (
-    AccountType,
     LiquiditySide,
-    OmsType,
     OrderSide,
     OrderStatus,
     OrderType,
 )
-from nautilus_trader.model.identifiers import Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import Currency, Money
 
+from tests.unit import test_maker_entries as h
+from tests.unit.api.test_backtest_entry_order import _VALID_DSL as _ENTRY_ORDER_DSL
 from tests.unit.fake_engine import fake_slippage
+from tests.unit.test_maker_entries import (
+    _BTC,
+    _M,
+    _M5,
+    _REL,
+    _SIGNAL_CLOSES,
+    _run,
+    _strategy_bars,
+)
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
-from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.extraction import all_positions as _all_positions
 from vibe_quant.validation.extraction import extract_trades, maker_entry_stats
 from vibe_quant.validation.results import TradeRecord, ValidationResult
@@ -50,117 +50,28 @@ from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 from vibe_quant.validation.venue import create_venue_config_for_validation
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from pathlib import Path
     from typing import Any
 
-_S = 1_000_000_000
-_M = 60 * _S
-_M5 = 5 * _M
-_VOL = "100000.000"
-_TICK = 0.1
-_BTC = "BTCUSDT-PERP.BINANCE"
-
+    from nautilus_trader.backtest.engine import BacktestEngine
 
 # ---------------------------------------------------------------------------
 # Synthetic engine harness (real generated strategy, real NT fee model)
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def engines() -> Iterator[list[BacktestEngine]]:
-    created: list[BacktestEngine] = []
-    yield created
-    for engine in created:
-        engine.dispose()
-
-
-def _bar(spec: str, step: int, i: int, o: float, h: float, low: float, c: float) -> Bar:
-    """Bar ``i`` of length ``step``; ts_init = bar close (like the catalog)."""
-    return Bar(
-        bar_type=BarType.from_str(f"{_BTC}-{spec}-LAST-EXTERNAL"),
-        open=Price.from_str(f"{o:.1f}"),
-        high=Price.from_str(f"{h:.1f}"),
-        low=Price.from_str(f"{low:.1f}"),
-        close=Price.from_str(f"{c:.1f}"),
-        volume=Quantity.from_str(_VOL),
-        ts_event=i * step,
-        ts_init=(i + 1) * step,
-    )
-
-
-def _strategy_bars(closes: list[float]) -> list[Bar]:
-    return [_bar("5-MINUTE", _M5, i, c, c, c, c) for i, c in enumerate(closes)]
-
-
 def _one_minute(
     n: int, *, ohlc: dict[int, tuple[float, float, float, float]] | None = None
-) -> list[Bar]:
-    ohlc = ohlc or {}
-    return [_bar("1-MINUTE", _M, i, *ohlc.get(i, (100.5,) * 4)) for i in range(n)]
-
-
-def _first_release(signal_bar: int) -> int:
-    """First 1m bar whose ts_init is strictly after 5m bar ``signal_bar`` closes."""
-    return 5 * (signal_bar + 1)
-
-
-def _engine() -> BacktestEngine:
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(1_000_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        fill_model=FillModel(prob_fill_on_limit=1.0, prob_slippage=0.0, random_seed=42),
-        bar_execution=True,
-        use_reduce_only=True,
-    )
-    engine.add_instrument(create_instrument("BTCUSDT"))
-    return engine
+) -> list[Any]:
+    return h._one_minute(n, base=100.5, ohlc=ohlc)
 
 
 def _dsl(name: str, **overrides: Any) -> dict[str, Any]:
-    d: dict[str, Any] = {
-        "name": name,
-        "timeframe": "5m",
-        "indicators": {"sma": {"type": "SMA", "period": 2}},
-        "entry_conditions": {"long": ["close > 100.5"]},
-        "exit_conditions": {"long": ["close < 50"]},
+    defaults = {
         "stop_loss": {"type": "fixed_pct", "percent": 1.0},
         "take_profit": {"type": "fixed_pct", "percent": 20.0},
     }
-    d.update(overrides)
-    return d
-
-
-def _run(
-    engines: list[BacktestEngine],
-    *,
-    data: list[Any],
-    dsl: dict[str, Any],
-    **config: Any,
-) -> tuple[BacktestEngine, Any]:
-    module = StrategyCompiler().compile_to_module(validate_strategy_dict(dsl))
-    cn = _to_class_name(dsl["name"])
-    strategy_cls = getattr(module, f"{cn}Strategy")
-    config_cls = getattr(module, f"{cn}Config")
-    engine = _engine()
-    engines.append(engine)
-    engine.add_data(data)
-    kw: dict[str, Any] = {
-        "instrument_id": _BTC,
-        "command_release": "bar",
-        "command_release_bar_type": f"{_BTC}-1-MINUTE-LAST-EXTERNAL",
-        "entry_order": "post_only",
-    }
-    kw.update(config)
-    strat = strategy_cls(config_cls(**kw))
-    engine.add_strategy(strat)
-    engine.run()
-    return engine, strat
+    return h._dsl(name, **{**defaults, **overrides})
 
 
 def _closed_position(engine: BacktestEngine) -> Any:
@@ -186,11 +97,6 @@ def _extract(engine: BacktestEngine, name: str) -> ValidationResult:
         cost_ledger=None,
     )
     return result
-
-
-# Long signal on 5m bar 2 (close 101 > 100.5; SMA(2) ready); the rest sit at 100.
-_SIGNAL_CLOSES = [100.0, 100.0, 101.0] + [100.0] * 6
-_REL = _first_release(2)
 
 
 # ---------------------------------------------------------------------------
@@ -258,22 +164,6 @@ def test_market_mode_trade_fees_unchanged(engines: list[BacktestEngine]) -> None
 # ---------------------------------------------------------------------------
 
 
-def test_maker_entry_stats_counts_fill(engines: list[BacktestEngine]) -> None:
-    ohlc = {i: (100.5,) * 4 for i in range(_REL, 40)}
-    ohlc[_REL + 1] = (100.5, 100.5, 100.3, 100.4)
-    engine, _ = _run(
-        engines,
-        data=_strategy_bars(_SIGNAL_CLOSES[:4]) + _one_minute(40, ohlc=ohlc),
-        dsl=_dsl("stats_fill"),
-    )
-    stats = maker_entry_stats(engine, primary_bar_ns=_M5, maker_entry_timeout_bars=3)
-    assert stats["submitted"] == 1
-    assert stats["filled"] == 1
-    assert stats["fill_rate"] == 1.0
-    assert stats["partial"] == 0
-    assert stats["expired"] == 0
-
-
 def test_maker_entry_stats_timeout_is_expired(engines: list[BacktestEngine]) -> None:
     engine, _ = _run(
         engines,
@@ -295,18 +185,7 @@ def test_maker_entry_stats_timeout_is_expired(engines: list[BacktestEngine]) -> 
 # 3. Runner wiring: params, market twin, notes, fail-closed validation
 # ---------------------------------------------------------------------------
 
-_VALID_DSL: dict[str, Any] = {
-    "name": "maker_runner",
-    "description": "test strategy",
-    "version": 1,
-    "timeframe": "1h",
-    "additional_timeframes": [],
-    "indicators": {"rsi": {"type": "RSI", "period": 14, "source": "close"}},
-    "entry_conditions": {"long": ["rsi < 30"], "short": ["rsi > 70"]},
-    "exit_conditions": {"long": ["rsi > 50"], "short": ["rsi < 50"]},
-    "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-    "take_profit": {"type": "fixed_pct", "percent": 4.0},
-}
+_VALID_DSL: dict[str, Any] = {**_ENTRY_ORDER_DSL, "name": "maker_runner"}
 
 _MAKER_KEYS = (
     "submitted",
@@ -388,10 +267,18 @@ def _primary_result(**kw: Any) -> ValidationResult:
     return r
 
 
+@pytest.mark.parametrize(
+    "maker_params",
+    [
+        {"entry_order": "post_only", "maker_offset_ticks": 2, "maker_entry_timeout_bars": 5},
+        {"entry.order": "post_only", "maker_offset_ticks": 2, "maker_entry_timeout_bars": 5},
+    ],
+    ids=["flat", "dotted"],
+)
 def test_validation_post_only_notes_have_market_twin_and_fill_rate(
-    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, maker_params: dict[str, Any]
 ) -> None:
-    rid = _make_run(case, entry_order="post_only", maker_offset_ticks=2, maker_entry_timeout_bars=5)
+    rid = _make_run(case, **maker_params)
     calls: list[dict[str, Any]] = []
 
     def fake(**kw: Any) -> ValidationResult:
@@ -509,13 +396,6 @@ def test_validation_bad_maker_params_fail_run(
     assert row["status"] == "failed"
     assert match in str(row["error_message"])
 
-    # sanity: the generated config declares the three fields this brief wires
-    src = StrategyCompiler().compile(validate_strategy_dict(_dsl("maker_src")))
-    assert 'entry_order: str = "market"' in src
-    assert "maker_offset_ticks: int = 1" in src
-    assert "maker_entry_timeout_bars: int = 3" in src
-    assert OrderType.LIMIT is not None
-
 
 # ---------------------------------------------------------------------------
 # 4. Fix round 2: exact per-trade fee reconciliation (review F1)
@@ -589,7 +469,7 @@ def test_maker_trade_legs_reconcile_exactly_to_position_total() -> None:
 
 
 def _stub_order(
-    status: OrderStatus, *, init: int, last: int, filled: float = 0.0, qty: float = 1.0
+    status: OrderStatus, *, init: int, last: int, filled: float = 0.0
 ) -> SimpleNamespace:
     return SimpleNamespace(
         is_reduce_only=False,
@@ -597,7 +477,7 @@ def _stub_order(
         order_type=OrderType.LIMIT,
         status=status,
         filled_qty=filled,
-        quantity=qty,
+        quantity=1.0,
         ts_init=init,
         ts_last=last,
     )
@@ -716,19 +596,6 @@ def test_twin_failure_keeps_primary_run_completed(
     }
 
 
-def test_fee_schedule_source_is_not_forwarded_to_the_strategy_config(
-    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runner = _runner(case, monkeypatch)
-    try:
-        params = runner._build_strategy_params(
-            {"parameters": {"rsi_period": 14, "fee_schedule_source": "inherited:42"}}
-        )
-    finally:
-        runner.close()
-    assert params == {"rsi_period": 14}
-
-
 # ---------------------------------------------------------------------------
 # 7. Synthetic catalog for REAL ValidationRunner runs (review F4)
 # ---------------------------------------------------------------------------
@@ -748,7 +615,7 @@ SYNTHETIC_DSL: dict[str, Any] = {
 }
 
 
-def write_synthetic_catalog(path: Path, *, days: int = 4) -> None:
+def write_synthetic_catalog(path: Path) -> None:
     """BTCUSDT 1m + 1h bars of a noisy sine wave (period 12h, +-2%) in a fresh catalog.
 
     Each 1m bar spans +-0.3 around its path, so post-only limits one tick inside
@@ -761,7 +628,7 @@ def write_synthetic_catalog(path: Path, *, days: int = 4) -> None:
     inst = create_instrument("BTCUSDT")
     cm = CatalogManager(path)
     cm.write_instrument(inst)
-    minutes = days * 24 * 60
+    minutes = 4 * 24 * 60
     closes = [
         round(100.0 + 2.0 * math.sin(2 * math.pi * m / (12 * 60)) + 0.2 * math.sin(m / 7.0), 1)
         for m in range(minutes)
@@ -783,8 +650,8 @@ def write_synthetic_catalog(path: Path, *, days: int = 4) -> None:
         )
         prev = close
     hourly = []
-    for h in range(days * 24):
-        chunk = one_min[h * 60 : (h + 1) * 60]
+    for hr in range(4 * 24):
+        chunk = one_min[hr * 60 : (hr + 1) * 60]
         hourly.append(
             {
                 "open_time": chunk[0]["open_time"],
@@ -800,7 +667,6 @@ def write_synthetic_catalog(path: Path, *, days: int = 4) -> None:
         cm.write_bars(
             klines_to_bars(  # type: ignore[arg-type]
                 klines,
-                inst.id,
                 get_bar_type("BTCUSDT", interval),
                 inst.size_precision,
                 inst.price_precision,

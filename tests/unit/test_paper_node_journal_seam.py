@@ -11,10 +11,11 @@ that one method - the T13c point - sees the journal's own alerts.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 from tests.unit.test_audit_paper_node import _config
+from tests.unit.test_paper_event_log_node import _lines
+from tests.unit.test_paper_event_log_node import _stop_event_worker as _stop
 from tests.unit.test_paper_liquidation_detector import (  # noqa: F401
     fake_tradingnode,  # fixture
     seeded,  # fixture
@@ -33,21 +34,12 @@ def _node(seeded_data: dict[str, Any]) -> PaperTradingNode:
     return PaperTradingNode(_config(seeded_data))
 
 
-def _lines(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-
-
-def _stop(node: PaperTradingNode) -> None:
-    node._journal.event_log.worker.begin_stop(lambda: None)
-
-
 async def test_strategy_name_is_published_after_the_strategy_loads(
     seeded: dict[str, Any],  # noqa: F811
     fake_tradingnode: type[Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """(d) "unknown" before ``_load_strategy``, the loaded name after - two names."""
     names = ("alpha_probe", "beta_probe")
     node = _node(seeded)
     real = node._load_strategy()

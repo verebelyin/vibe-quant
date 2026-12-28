@@ -73,7 +73,6 @@ def catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
             )
     bars_1m = klines_to_bars(
         klines,  # type: ignore[arg-type]  # dict rows stand in for sqlite3.Row
-        instrument.id,
         get_bar_type(SYMBOL, "1m"),
         instrument.size_precision,
         instrument.price_precision,
@@ -169,7 +168,7 @@ def _record_engine_checks(
 _MODULE_RUNNERS: list[NTScreeningRunner] = []
 
 
-def _replayed(timeframe: str, kind: str, *, coarse_first: bool = False) -> list[Record]:
+def _replayed(timeframe: str, *, coarse_first: bool = False) -> list[Record]:
     from vibe_quant.fast_tier.signals import signals_for_runner
 
     runner = _MODULE_RUNNERS[-1]
@@ -182,7 +181,7 @@ def _replayed(timeframe: str, kind: str, *, coarse_first: bool = False) -> list[
     ]
 
 
-def _final_bar_ns(day: int, timeframe: str) -> int:
+def _final_bar_ns(day: int) -> int:
     """ts_init of the last primary bar of ``day`` (close - 1 ms)."""
     return (DAY0_MS + (day + 1) * DAY_MS - 1) * 1_000_000
 
@@ -197,7 +196,7 @@ def test_compute_signals_1h_with_1d_matches_runtime(
 ) -> None:
     """R43: a 1h strategy reading 1d switches on the day's FINAL hourly bar, replay == runtime."""
     engine = _record_engine_checks(monkeypatch, catalog, _dsl(kind, "1h"))
-    replay = _replayed("1h", kind)
+    replay = _replayed("1h")
 
     assert len(engine) >= 72  # 3 ready days of hourly bars, not an empty record
     assert replay == engine
@@ -206,8 +205,8 @@ def test_compute_signals_1h_with_1d_matches_runtime(
     # close 250) and D2 is day 0: neither condition holds. On the final bar the 1d bar of day 2 is
     # merged (D1 open 300 / close 350, D2 open 200 / mean of the last two closes 300): both hold.
     one_hour_ns = 3_600_000_000_000
-    assert _at(replay, _final_bar_ns(2, "1h") - one_hour_ns)[1:] == (False, False)
-    assert _at(replay, _final_bar_ns(2, "1h"))[1:] == (True, True)
+    assert _at(replay, _final_bar_ns(2) - one_hour_ns)[1:] == (False, False)
+    assert _at(replay, _final_bar_ns(2))[1:] == (True, True)
 
 
 def test_compute_signals_15m_with_1d_switches_one_bar_late(
@@ -215,10 +214,10 @@ def test_compute_signals_15m_with_1d_switches_one_bar_late(
 ) -> None:
     """D5: a 15m primary sorts before 1d, so the daily value lands one primary bar later."""
     engine = _record_engine_checks(monkeypatch, catalog, _dsl("price", "15m"))
-    replay = _replayed("15m", "price")
+    replay = _replayed("15m")
 
     assert replay == engine
-    final = _final_bar_ns(2, "15m")
+    final = _final_bar_ns(2)
     assert _at(replay, final)[1:] == (False, False)  # TradingView would already show D1 = 300 here
     assert _at(replay, final + 15 * 60 * 1_000_000_000)[1:] == (True, True)
 
@@ -230,10 +229,10 @@ def test_coarse_first_merges_the_daily_value_on_the_final_bar_for_every_primary(
     """TradingView's order (``coarse_first``): the 1d bar goes first at the midnight tie, so even
     a 15m primary sees day 2's value ON its final bar, one bar before the engine's order does."""
     _record_engine_checks(monkeypatch, catalog, _dsl("price", timeframe))
-    tv = _replayed(timeframe, "price", coarse_first=True)
-    engine_order = _replayed(timeframe, "price")
+    tv = _replayed(timeframe, coarse_first=True)
+    engine_order = _replayed(timeframe)
 
-    final = _final_bar_ns(2, timeframe)
+    final = _final_bar_ns(2)
     assert _at(tv, final)[1:] == (True, True)
     step_ns = TF_MINUTES[timeframe] * 60 * 1_000_000_000
     assert _at(tv, final - step_ns)[1:] == (False, False)
@@ -246,5 +245,5 @@ def test_coarse_first_merges_the_daily_value_on_the_final_bar_for_every_primary(
         {ts for ts, vals in tv_by_ts.items() if engine_by_ts.get(ts) != vals}
         | (engine_by_ts.keys() - tv_by_ts.keys())
     )
-    expected = [_final_bar_ns(1, timeframe), final] if timeframe == "15m" else []
+    expected = [_final_bar_ns(1), final] if timeframe == "15m" else []
     assert differing == expected

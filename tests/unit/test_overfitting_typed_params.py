@@ -207,7 +207,7 @@ def _run_wfa(db: Path) -> Any:
     try:
         return pipeline.run(
             run_id=_RUN_ID,
-            config=FilterConfig.wfa_only(),
+            config=FilterConfig(enable_dsr=False, enable_purged_kfold=False),
             data_start=date.fromisoformat(_START),
             data_end=date.fromisoformat(_END),
         )
@@ -220,7 +220,7 @@ def _run_cv(db: Path) -> Any:
     try:
         return pipeline.run(
             run_id=_RUN_ID,
-            config=FilterConfig.cv_only(),
+            config=FilterConfig(enable_dsr=False, enable_wfa=False),
             n_samples=len(_BAR_TS_NS),
         )
     finally:

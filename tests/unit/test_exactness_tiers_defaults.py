@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+
+from tests.unit.test_gate_golden import _git_pair
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -37,46 +37,6 @@ def _load(name: str) -> ModuleType:
 
 
 tiers = _load("exactness_tiers")
-
-_GIT_ENV_OVERRIDES = {
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_AUTHOR_NAME": "tiers",
-    "GIT_AUTHOR_EMAIL": "tiers@test",
-    "GIT_COMMITTER_NAME": "tiers",
-    "GIT_COMMITTER_EMAIL": "tiers@test",
-}
-
-
-def _git_env() -> dict[str, str]:
-    drop = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-    env = {k: v for k, v in os.environ.items() if k not in drop}
-    env.update(_GIT_ENV_OVERRIDES)
-    return env
-
-
-def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-        env=_git_env(),
-    )
-    return out.stdout
-
-
-def _git_pair(tmp_path: Path) -> tuple[Path, Path]:
-    """(main checkout, linked worktree of it): git-common-dir of the worktree is main's .git."""
-    main = tmp_path / "main"
-    main.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=_git_env())
-    (main / "keep.txt").write_text("x\n")
-    _git(main, "add", "-A")
-    _git(main, "commit", "-qm", "init")
-    wt = tmp_path / "wt"
-    _git(main, "worktree", "add", "-q", "-b", "feature", str(wt))
-    return main, wt
 
 
 def test_bare_check_uses_the_main_golden(

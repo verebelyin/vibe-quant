@@ -27,6 +27,7 @@ Contract rows:
 regression: vibe-quant-tdjop
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import logging
@@ -35,7 +36,9 @@ from typing import TYPE_CHECKING
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
+from tests.unit.test_audit_paper_api import tmp_db as api_env  # noqa: F401  # fixture
+from tests.unit.test_audit_paper_node import _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
+from tests.unit.test_kill_switch_row import _delete_row
 from tests.unit.test_paper_kill_switch_fail_closed import _RecordGuard
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
@@ -67,20 +70,6 @@ _ENGAGED = f"System kill switch engaged: {_REASON}"
 _ENGAGED_START = f"System kill switch engaged ({_REASON}); refusing to start"
 
 
-def _drop_state_row(state: StateManager) -> None:
-    """Delete the singleton row through ``state``'s own connection.
-
-    The delete must happen after the connection that will serve the read is open
-    (and is asserted to have taken effect), so the read under test really sees a
-    missing row.
-    """
-    _ = state.conn  # open + init schema before deleting the row
-    state.conn.execute("DELETE FROM system_state")
-    state.conn.commit()
-    count = state.conn.execute("SELECT COUNT(*) FROM system_state").fetchone()[0]
-    assert count == 0, "the row must really be gone for the read under test"
-
-
 @pytest.fixture()
 def seeded(tmp_path: Path) -> dict[str, Any]:
     """A strategy plus a completed validation run (same shape as the kill-switch fail-closed tests)."""
@@ -101,16 +90,6 @@ def seeded(tmp_path: Path) -> dict[str, Any]:
     return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
 
 
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    """Redirect NT's TradingNode to the recording fake (copy of the audit fixture)."""
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
-
-
 # --------------------------------------------------------------- L1
 
 
@@ -119,7 +98,7 @@ def test_cached_conn_read_reseeds_engaged(tmp_path: Path) -> None:
     reseed reason - it never raises and never answers "not killed"."""
     sm = StateManager(tmp_path / "state.db")
     try:
-        _drop_state_row(sm)
+        _delete_row(sm)
         state = sm.get_system_state()
         row = sm.conn.execute(
             "SELECT id, kill_switch, reason, killed_at, killed_by FROM system_state"
@@ -160,7 +139,7 @@ async def test_node_reads_reseeded_engaged(
     guard = _RecordGuard()
     node = PaperTradingNode(_config(seeded))
     node._guard = guard  # type: ignore[assignment]
-    _drop_state_row(node._state_manager)
+    _delete_row(node._state_manager)
     try:
         with caplog.at_level(logging.ERROR):
             node._kill_monitor.poll_once(node._state_manager)
@@ -184,7 +163,7 @@ async def test_node_missing_row_halts_kill_switch_once(seeded: dict[str, Any]) -
     guard = _RecordGuard()
     node = PaperTradingNode(_config(seeded))
     node._guard = guard  # type: ignore[assignment]
-    _drop_state_row(node._state_manager)
+    _delete_row(node._state_manager)
     try:
         node._kill_monitor.poll_once(node._state_manager)
         for _ in range(3):
@@ -204,7 +183,7 @@ async def test_startup_refuses_when_row_missing(
     """L3: a deleted row at _initialize refuses like any engaged switch (the
     reason names the re-seed), before any TradingNode is built."""
     node = PaperTradingNode(_config(seeded))
-    _drop_state_row(node._state_manager)
+    _delete_row(node._state_manager)
     try:
         with pytest.raises(ConfigurationError) as exc_info:
             await node._initialize()
@@ -220,7 +199,7 @@ async def test_resume_refused_when_row_missing(seeded: dict[str, Any]) -> None:
     guard = _RecordGuard()
     node = PaperTradingNode(_config(seeded))
     node._guard = guard  # type: ignore[assignment]
-    _drop_state_row(node._state_manager)
+    _delete_row(node._state_manager)
     try:
         node._kill_monitor.poll_once(node._state_manager)
         assert node.resume() == (
@@ -236,13 +215,9 @@ async def test_resume_refused_when_row_missing(seeded: dict[str, Any]) -> None:
 
 
 class _ApiCtx:
-    def __init__(
-        self, ac: AsyncClient, state: StateManager, jobs: BacktestJobManager, tmp: Path
-    ) -> None:
+    def __init__(self, ac: AsyncClient, state: StateManager) -> None:
         self.ac = ac
         self.state = state
-        self.jobs = jobs
-        self.tmp = tmp
         self.launched: list[list[str]] = []
         self.strategy_id = state.create_strategy("test_strategy", DSL)
         self.run_id = state.create_backtest_run(
@@ -262,20 +237,6 @@ class _ApiCtx:
 
 
 @pytest.fixture()
-def api_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    db = tmp_path / "api.db"
-    monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", db)
-    monkeypatch.setattr(
-        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
-    )
-    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
-    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
-    return db
-
-
-@pytest.fixture()
 async def api(
     api_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[_ApiCtx]:
@@ -290,7 +251,7 @@ async def api(
     app.state.ws_manager = ws
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        c = _ApiCtx(ac, state, jobs, tmp_path)
+        c = _ApiCtx(ac, state)
 
         def fake_start_job(
             run_id: int, job_type: str, command: list[str], log_file: str | None = None
@@ -325,7 +286,7 @@ async def test_paper_control_refused_when_row_missing(
     body = dict(body or {})
     if "validation_run_id" in body:
         body["validation_run_id"] = api.run_id
-    _drop_state_row(api.state)
+    _delete_row(api.state)
     before = api.run_count()
 
     r = await api.ac.post(path, json=body)

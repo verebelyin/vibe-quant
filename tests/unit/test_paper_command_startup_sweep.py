@@ -15,7 +15,7 @@ import logging
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
-import pytest  # noqa: TC002  # annotations only; no runtime pytest API in this file
+import pytest
 
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
 from tests.unit.test_paper_kill_switch_fail_closed import (

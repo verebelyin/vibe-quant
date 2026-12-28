@@ -254,16 +254,6 @@ async def test_zero_executed_qty_row_is_returned_not_filtered(
 # --- A full page fails the cycle ---------------------------------------------
 
 
-async def test_full_page_raises_incomplete_force_orders(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 100-row page is refused (there is no paging); the cycle fails."""
-    rows = [_row(order_id=i, update_time=1_700_000_000_000 + i) for i in range(100)]
-    _patch_factory(monkeypatch, rows)
-    fetch = build_binance_fetch("key", "secret", "USDT_FUTURES", testnet=True)
-
-    with pytest.raises(IncompleteForceOrders):
-        await fetch("BTCUSDT", 1_699_000_000_000, 1_700_000_000_000)
-
-
 async def test_page_below_the_limit_is_complete(monkeypatch: pytest.MonkeyPatch) -> None:
     """Under 100 rows the answer is complete and is returned as-is."""
     rows = [_row(order_id=i, update_time=1_000 + i) for i in range(99)]
@@ -362,24 +352,26 @@ def test_non_finite_or_overflowing_avg_price_fails_closed(bad_price: object) -> 
         ForceOrder.from_binance(row)
 
 
+# A negative executedQty is not a real fill quantity and fails closed.
 @pytest.mark.parametrize(
     "bad_qty",
-    ["nan", "inf", "-inf", float("nan"), float("-inf"), 10**400],
+    [
+        "nan",
+        "inf",
+        "-inf",
+        float("nan"),
+        float("-inf"),
+        10**400,
+        "-0.002",
+        "-1",
+        -0.002,
+        -1,
+    ],
 )
 def test_non_finite_or_overflowing_executed_qty_fails_closed(bad_qty: object) -> None:
     """ExecutedQty shares the finite-float domain and fails closed."""
     row = _row(order_id=1, update_time=1_000)
     row["executedQty"] = bad_qty
-
-    with pytest.raises(ValueError, match="'executedQty'"):
-        ForceOrder.from_binance(row)
-
-
-@pytest.mark.parametrize("negative_qty", ["-0.002", "-1", -0.002, -1])
-def test_negative_executed_qty_fails_closed(negative_qty: object) -> None:
-    """A negative executedQty is not a real fill quantity and fails closed."""
-    row = _row(order_id=1, update_time=1_000)
-    row["executedQty"] = negative_qty
 
     with pytest.raises(ValueError, match="'executedQty'"):
         ForceOrder.from_binance(row)

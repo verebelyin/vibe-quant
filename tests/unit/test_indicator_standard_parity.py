@@ -31,7 +31,6 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.indicators import indicator_registry
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "data" / "catalog"
@@ -54,10 +53,6 @@ _DSL_INDICATORS: dict[str, dict[str, Any]] = {
     "bb": {"type": "BBANDS", "period": 20, "std_dev": 2.0},
     "kc": {"type": "KC", "period": 20, "atr_multiplier": 2.0},
 }
-_KEYS = (
-    "rsi", "atr14", "atr30", "natr", "roc", "stoch_k", "stoch_d",
-    "bb_upper", "bb_middle", "bb_lower", "kc_upper", "kc_middle", "kc_lower",
-)  # fmt: skip
 
 # R1-R7 per DSL output: (type, first compared row W, tolerance), design § 4.
 # Wilder 30n (RSI/ATR/NATR 14 -> 420, ATR 30 -> 900), EMA 15n (KC 20 -> 300), windows at
@@ -77,6 +72,7 @@ _ROWS: dict[str, tuple[str, int, float]] = {
     "kc_middle": ("KC", 300, 1e-9),
     "kc_lower": ("KC", 300, 1e-9),
 }
+_KEYS = tuple(_ROWS)
 
 
 def _ta_reference(df: pd.DataFrame) -> dict[str, pd.Series]:
@@ -144,7 +140,6 @@ def _engine_values(
             rows.append(_read(self, bar))
 
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,

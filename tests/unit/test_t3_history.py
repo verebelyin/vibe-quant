@@ -94,11 +94,18 @@ def _item(
     kind: str,
     status: str,
     payload: dict[str, object],
-    updated: str = "2026-10-21T00:00:00.000Z",
 ) -> None:
     con.execute(
         "insert into orchestration_v2_projection_turn_items values (?,?,?,?,?,?,?)",
-        (item_id, thread, ordinal, kind, status, updated, json.dumps(payload)),
+        (
+            item_id,
+            thread,
+            ordinal,
+            kind,
+            status,
+            "2026-10-21T00:00:00.000Z",
+            json.dumps(payload),
+        ),
     )
 
 
@@ -215,12 +222,10 @@ def _statev2(path: Path) -> Path:
     return path
 
 
-def _extracted(
-    tmp_path: Path, since: str = "2026-10-20", until: str = "2026-10-25"
-) -> tuple[Path, Path]:
+def _extracted(tmp_path: Path) -> tuple[Path, Path]:
     src = _statev2(tmp_path / "statev2.sqlite")
     out = tmp_path / "scratch.sqlite"
-    t3.extract(since=since, until=until, out=out, source=src)
+    t3.extract(since="2026-10-20", until="2026-10-25", out=out, source=src)
     return src, out
 
 

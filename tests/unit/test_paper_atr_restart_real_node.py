@@ -46,7 +46,6 @@ from tests.unit.test_paper_margin_refusal_real_node import (
     _VerifiedExecClient,
 )
 from vibe_quant.data.catalog import get_bar_type
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper import node as node_mod
 from vibe_quant.paper.guard import GuardState
 
@@ -310,4 +309,3 @@ async def test_restart_with_adopted_position_arms_protection_and_sizes_the_first
             run_loop.cancel()
             await asyncio.gather(run_loop, return_exceptions=True)
         await asyncio.wait_for(node._shutdown(), timeout=5.0)
-        retain_log_guard(trading_node)

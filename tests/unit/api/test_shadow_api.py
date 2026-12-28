@@ -17,7 +17,15 @@ from typing import TYPE_CHECKING
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from tests.unit.test_shadow_tracker import DSL, NOW, PREREG, World, build_data, install
+from tests.unit.test_shadow_tracker import (
+    _EPOCH,
+    DSL,
+    NOW,
+    PREREG,
+    World,
+    build_data,
+    install,
+)
 from vibe_quant.api.app import create_app
 from vibe_quant.api.routers import shadow as shadow_router
 from vibe_quant.api.ws.manager import ConnectionManager
@@ -29,8 +37,6 @@ from vibe_quant.shadow import tracker
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-
-_EPOCH = date(1970, 1, 1)
 
 
 def _body(**over: object) -> dict[str, object]:

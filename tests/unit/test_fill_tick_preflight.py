@@ -202,7 +202,6 @@ def test_fn_pickles_with_set_and_worker_never_resolves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Worker path: the pickled fn hands its set to the runner; no resolve."""
-    from vibe_quant.discovery.genome import chromosome_to_dsl
     from vibe_quant.discovery.operators import _random_chromosome
 
     ticks = _set("4h", ["BTCUSDT"])
@@ -224,7 +223,6 @@ def test_fn_pickles_with_set_and_worker_never_resolves(
 
     monkeypatch.setattr(nt_runner, "NTScreeningRunner", _Runner)
     chrom = _random_chromosome()
-    del chromosome_to_dsl
     with pytest.raises(RuntimeError, match="stop after"):
         fn._run_single(chrom, *_TRAIN)
     assert seen["fill_ticks"] == ticks

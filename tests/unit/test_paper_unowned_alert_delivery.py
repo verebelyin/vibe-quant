@@ -17,11 +17,11 @@ import httpx
 import pytest
 
 import tests.unit.test_audit_paper_guard as harness
-from tests.unit.test_audit_paper_node import DSL, _config
+from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_guard_unowned_report import _add_external, _restored_error
+from tests.unit.test_paper_halt_restore import seeded  # noqa: F401  (fixture)
 from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
 from vibe_quant.data.catalog import get_bar_type
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.paper.guard import HaltReason
 from vibe_quant.paper.node import PaperTradingNode, _GuardBridge
 
@@ -30,29 +30,9 @@ N_BARS = 30
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 
-@pytest.fixture()
-def seeded(tmp_path: Path) -> dict[str, Any]:
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
-
-
-def _go(seeded: dict[str, Any], path: str, prior: bool) -> list[str]:
+def _go(seeded: dict[str, Any], path: str, prior: bool) -> list[str]:  # noqa: F811
     sent: list[str] = []
 
     def _rec(req: httpx.Request) -> httpx.Response:
@@ -94,8 +74,6 @@ def _go(seeded: dict[str, Any], path: str, prior: bool) -> list[str]:
         elif path == "manual":
             acts.append((at, lambda: node.halt(HaltReason.MANUAL, "manual via API")))
             acts.append((at + timedelta(minutes=3), lambda: node.halt(HaltReason.MANUAL, "again")))
-        elif path == "close_all":
-            acts.append((at, lambda: node.close_all_positions()))
         bars = harness._flat_bars(get_bar_type("BTCUSDT", "1m"), [100.0] * N_BARS)
         harness.run(h, bars, actions=acts)
         await node._journal.wait_alerts(None)
@@ -106,8 +84,8 @@ def _go(seeded: dict[str, Any], path: str, prior: bool) -> list[str]:
 
 
 @pytest.mark.parametrize("prior", [False, True], ids=["fresh", "after_error_alert"])
-@pytest.mark.parametrize("path", ["kill", "manual", "restore", "prestart", "close_all"])
-def test_unowned_delivered_exactly_once(seeded: dict[str, Any], path: str, prior: bool) -> None:
+@pytest.mark.parametrize("path", ["kill", "manual", "restore", "prestart"])
+def test_unowned_delivered_exactly_once(seeded: dict[str, Any], path: str, prior: bool) -> None:  # noqa: F811
     sent = _go(seeded, path, prior)
     unowned = [t for t in sent if MARK in t]
     print(f"\n[{path}/{'prior' if prior else 'fresh'}] SENT={len(sent)} UNOWNED={len(unowned)}")

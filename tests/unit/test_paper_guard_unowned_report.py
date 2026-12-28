@@ -16,11 +16,10 @@ regression: vibe-quant-oug0a
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 import pytest
@@ -32,13 +31,12 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 import tests.unit.test_audit_paper_guard as harness
-from tests.unit.test_audit_paper_node import DSL, _config
+from tests.unit.test_audit_paper_alerts import _bot
+from tests.unit.test_audit_paper_node import _config, _dispose_engines  # noqa: F401
+from tests.unit.test_audit_paper_node import seeded as _audit_seeded  # noqa: F401
 from tests.unit.test_paper_halt_restore import _count_flatten
-from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
 from vibe_quant.data.catalog import get_bar_type
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper.guard import (
     RESTORED_HALT_PREFIX,
     GuardState,
@@ -48,10 +46,6 @@ from vibe_quant.paper.guard import (
 )
 from vibe_quant.paper.journal import FakeJournal
 from vibe_quant.paper.node import PaperTradingNode, _GuardBridge
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
 
 _SYMBOL = "BTCUSDT"
 _INSTRUMENT = InstrumentId.from_str("BTCUSDT-PERP.BINANCE")
@@ -68,16 +62,6 @@ _EXT_2_WARNING = (
     "P-EXT-1 (strategy EXTERNAL, BTCUSDT-PERP.BINANCE), "
     "P-EXT-2 (strategy EXTERNAL, BTCUSDT-PERP.BINANCE)"
 )
-
-
-@pytest.fixture(autouse=True)
-def _dispose_engines() -> Iterator[None]:
-    """Dispose every engine this module built, even when a test fails."""
-    yield
-    while harness._ENGINES:
-        engine = harness._ENGINES.pop()
-        retain_log_guard(engine)
-        engine.dispose()
 
 
 def _add_external(engine: Any, position_id: str = "P-EXT-1") -> None:
@@ -263,23 +247,8 @@ _STRATEGY_FAILURE = "RuntimeError: distinct strategy exit failure"
 
 
 @pytest.fixture()
-def _seeded(tmp_path: Path) -> dict[str, Any]:
-    """A strategy plus a completed validation run for a bare paper node."""
-    db = tmp_path / "state.db"
-    sm = StateManager(db)
-    sid = sm.create_strategy("test_strategy", DSL)
-    rid = sm.create_backtest_run(
-        strategy_id=sid,
-        run_mode="validation",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2024-12-31",
-        parameters={"rsi_14_period": 21, "take_profit_risk_reward": 3.0, "leverage": 5},
-    )
-    sm.update_backtest_run_status(rid, "completed")
-    sm.close()
-    return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
+def _seeded(request: pytest.FixtureRequest) -> dict[str, Any]:
+    return request.getfixturevalue("_audit_seeded")
 
 
 def _close_all_through_node(
@@ -437,18 +406,7 @@ async def test_close_all_unowned_text_reaches_telegram_once(
 
     regression: vibe-quant-7fylz
     """
-    sent: list[str] = []
-
-    def record(request: httpx.Request) -> httpx.Response:
-        sent.append(json.loads(request.content)["text"])
-        return httpx.Response(200, json={"ok": True})
-
-    bot = TelegramBot(TelegramConfig(bot_token="test-token", chat_id="42"))
-
-    async def client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(record))
-
-    monkeypatch.setattr(bot, "_get_client", client)
+    bot, bodies = _bot(lambda _request: httpx.Response(200, json={"ok": True}))
     if break_exit:
 
         def boom(self: Any) -> None:
@@ -466,7 +424,7 @@ async def test_close_all_unowned_text_reaches_telegram_once(
     try:
         if prior_error:
             assert await bot.send_error("earlier unrelated failure", bypass_rate_limit=True)
-            sent.clear()
+            bodies.clear()
         harness.run(
             h,
             _bars(),
@@ -479,9 +437,10 @@ async def test_close_all_unowned_text_reaches_telegram_once(
         )
         await node._journal.wait_alerts(timeout=None)
         assert results[0].unowned_positions == [_EXT_POSITION]
-        assert sum(_EXT_WARNING in text for text in sent) == 1, sent
-        assert sum("distinct strategy exit failure" in text for text in sent) == int(break_exit), (
-            sent
+        texts = [body["text"] for body in bodies]
+        assert sum(_EXT_WARNING in text for text in texts) == 1, texts
+        assert sum("distinct strategy exit failure" in text for text in texts) == int(break_exit), (
+            texts
         )
     finally:
         node._state_manager.close()

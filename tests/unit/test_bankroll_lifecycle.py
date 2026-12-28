@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.unit.test_bankroll_report import alive, never_signal
 from vibe_quant.db import run_lifecycle, state_manager
 from vibe_quant.db.connection import get_connection
 from vibe_quant.db.schema import _USER_VERSION_V17
@@ -40,16 +41,8 @@ def dsl_hash(dsl: object) -> str | None:
     return hashlib.sha256(json.dumps(dsl, sort_keys=True).encode()).hexdigest()
 
 
-def alive(pid: int, identity: str | None) -> bool:
-    return True
-
-
 def dead(pid: int, identity: str | None) -> bool:
     return False
-
-
-def never_signal(job_id: int) -> None:
-    raise AssertionError(f"job {job_id} signalled")
 
 
 @pytest.fixture

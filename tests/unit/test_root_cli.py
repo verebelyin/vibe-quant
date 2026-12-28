@@ -46,6 +46,18 @@ def _install_fake_validation_runner_module(
     monkeypatch.setitem(sys.modules, "vibe_quant.jobs.manager", jobs_module)
 
 
+class _FakeListRunnerError(Exception):
+    pass
+
+
+class _FakeListRunner:
+    def run(self, run_id: int, latency_preset: str | None = None) -> Any:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        return None
+
+
 def test_cmd_validation_run_closes_runner_on_success(monkeypatch: Any, capsys: Any) -> None:
     """Validation runner must always close after successful execution."""
     state = {"closed": 0}
@@ -99,16 +111,6 @@ def test_cmd_validation_list_formats_fraction_as_percent(
 ) -> None:
     """Validation list output should display fractional returns as percentages."""
 
-    class FakeValidationRunnerError(Exception):
-        pass
-
-    class FakeValidationRunner:
-        def run(self, run_id: int, latency_preset: str | None = None) -> Any:
-            raise NotImplementedError
-
-        def close(self) -> None:
-            return None
-
     def fake_list_validation_runs(*, limit: int, db_path: object = None) -> list[dict[str, object]]:
         assert limit == 5
         assert db_path is None
@@ -126,8 +128,8 @@ def test_cmd_validation_list_formats_fraction_as_percent(
 
     _install_fake_validation_runner_module(
         monkeypatch,
-        FakeValidationRunner,
-        FakeValidationRunnerError,
+        _FakeListRunner,
+        _FakeListRunnerError,
         list_validation_runs_fn=fake_list_validation_runs,
     )
 
@@ -180,16 +182,6 @@ def test_validation_run_prints_sharpe_in_display_units(monkeypatch: Any, capsys:
 def test_validation_list_prints_display_sharpe365_cell(monkeypatch: Any, capsys: Any) -> None:
     """R31: the list header is ``Sharpe365``, the cell the display value; null stays ``-``."""
 
-    class FakeValidationRunnerError(Exception):
-        pass
-
-    class FakeValidationRunner:
-        def run(self, run_id: int, latency_preset: str | None = None) -> Any:
-            raise NotImplementedError
-
-        def close(self) -> None:
-            return None
-
     def fake_list_validation_runs(*, limit: int, db_path: object = None) -> list[dict[str, object]]:
         return [
             {
@@ -214,8 +206,8 @@ def test_validation_list_prints_display_sharpe365_cell(monkeypatch: Any, capsys:
 
     _install_fake_validation_runner_module(
         monkeypatch,
-        FakeValidationRunner,
-        FakeValidationRunnerError,
+        _FakeListRunner,
+        _FakeListRunnerError,
         list_validation_runs_fn=fake_list_validation_runs,
     )
 

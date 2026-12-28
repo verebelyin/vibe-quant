@@ -414,18 +414,15 @@ def test_book_4h_hole_scaled_fallback_long_and_short(tmp_path: Path) -> None:
     hole = T0_NS + 8 * HOUR_NS
     end_ns = T0_NS + 18 * HOUR_NS  # not on the 4h grid: no trailing-edge hole
 
-    def mark(_ts: int) -> float:
-        return 100.0
-
     assert missing_settlements(_ns(times_ms), [4] * 4, T0_NS + HOUR_NS, end_ns) == [(hole, 4)]
 
-    long = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, 2.0)], mark, end_ns=end_ns)
+    long = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, 2.0)], _flat_mark, end_ns=end_ns)
     assert long.fallback_settlements == 1
     assert dict(long.payments)[hole] == pytest.approx(2.0 * 100.0 * RATE * (4 / 8))  # 0.01
     # a real row near the hole stays unscaled (control)
     assert dict(long.payments)[T0_NS + 4 * HOUR_NS] == pytest.approx(2.0 * 100.0 * RATE)
 
-    short = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, -2.0)], mark, end_ns=end_ns)
+    short = calc.accrue_book(INSTRUMENT, [(T0_NS + HOUR_NS, -2.0)], _flat_mark, end_ns=end_ns)
     assert short.fallback_settlements == 1
     assert dict(short.payments)[hole] == pytest.approx(-2.0 * 100.0 * RATE * (4 / 8))
 

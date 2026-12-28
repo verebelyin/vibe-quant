@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 from datetime import datetime
 from pathlib import Path  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 from vibe_quant.logging.events import EventType, create_event
 from vibe_quant.logging.writer import EventWriter
 from vibe_quant.paper.config import (
@@ -25,40 +22,12 @@ from vibe_quant.paper.config import (
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
 def events_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect the reconciliation event-log directory to a tmp dir."""
     d = tmp_path / "events"
     d.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("vibe_quant.logging.query._DEFAULT_BASE_PATH", d)
+    monkeypatch.setattr("vibe_quant.logging.writer.EventWriter._DEFAULT_BASE_PATH", d)
     return d
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 def _ensure_strategy(state: StateManager, strategy_id: int) -> None:
@@ -74,11 +43,12 @@ def _ensure_strategy(state: StateManager, strategy_id: int) -> None:
     state.conn.commit()
 
 
-def _insert_stopped_paper_job(
+def _insert_paper_job(
     state: StateManager,
     job_mgr: BacktestJobManager,
     strategy_id: int = 1,
     parameters: dict[str, object] | None = None,
+    status: str = "completed",
 ) -> int:
     _ensure_strategy(state, strategy_id)
     run_id = state.create_backtest_run(
@@ -93,33 +63,8 @@ def _insert_stopped_paper_job(
     job_mgr.conn.execute(
         """INSERT INTO background_jobs
            (run_id, pid, job_type, status, started_at, heartbeat_at)
-           VALUES (?, ?, 'paper', 'completed', datetime('now'), datetime('now'))""",
-        (run_id, 99000),
-    )
-    job_mgr.conn.commit()
-    return run_id
-
-
-def _insert_running_paper_job(
-    state: StateManager,
-    job_mgr: BacktestJobManager,
-    strategy_id: int = 1,
-) -> int:
-    _ensure_strategy(state, strategy_id)
-    run_id = state.create_backtest_run(
-        strategy_id=strategy_id,
-        run_mode="paper",
-        symbols=[],
-        timeframe="1m",
-        start_date="",
-        end_date="",
-        parameters={},
-    )
-    job_mgr.conn.execute(
-        """INSERT INTO background_jobs
-           (run_id, pid, job_type, status, started_at, heartbeat_at)
-           VALUES (?, ?, 'paper', 'running', datetime('now'), datetime('now'))""",
-        (run_id, 99001),
+           VALUES (?, ?, 'paper', ?, datetime('now'), datetime('now'))""",
+        (run_id, 99000, status),
     )
     job_mgr.conn.commit()
     return run_id
@@ -167,40 +112,37 @@ def _write_event_log(
     net_pnl: float = 100.0,
 ) -> None:
     """Write a minimal open/close event pair to logs/events/<label>.jsonl."""
-    path = events_dir / f"{run_label}.jsonl"
-    with path.open("w") as f:
-        f.write(
-            json.dumps(
-                {
-                    "ts": entry_ts,
-                    "event": "POSITION_OPEN",
-                    "data": {
-                        "position_id": "p1",
-                        "symbol": symbol,
-                        "side": side,
-                        "entry_price": entry_price,
-                        "quantity": quantity,
-                    },
-                }
+    with EventWriter(run_id=run_label, base_path=events_dir) as writer:
+        writer.write(
+            create_event(
+                EventType.POSITION_OPEN,
+                run_id=run_label,
+                strategy_name="s",
+                data={
+                    "position_id": "p1",
+                    "symbol": symbol,
+                    "side": side,
+                    "entry_price": entry_price,
+                    "quantity": quantity,
+                },
+                timestamp=datetime.fromisoformat(entry_ts),
             )
-            + "\n"
         )
-        f.write(
-            json.dumps(
-                {
-                    "ts": exit_ts,
-                    "event": "POSITION_CLOSE",
-                    "data": {
-                        "position_id": "p1",
-                        "symbol": symbol,
-                        "exit_price": exit_price,
-                        "net_pnl": net_pnl,
-                        "gross_pnl": net_pnl + 2.0,
-                        "exit_reason": "signal",
-                    },
-                }
+        writer.write(
+            create_event(
+                EventType.POSITION_CLOSE,
+                run_id=run_label,
+                strategy_name="s",
+                data={
+                    "position_id": "p1",
+                    "symbol": symbol,
+                    "exit_price": exit_price,
+                    "net_pnl": net_pnl,
+                    "gross_pnl": net_pnl + 2.0,
+                    "exit_reason": "signal",
+                },
+                timestamp=datetime.fromisoformat(exit_ts),
             )
-            + "\n"
         )
 
 
@@ -209,7 +151,7 @@ async def test_reconcile_400_when_session_running(
 ) -> None:
     ac, state, job_mgr = client
     with patch.object(job_mgr, "is_process_alive", return_value=True):
-        paper_id = _insert_running_paper_job(state, job_mgr)
+        paper_id = _insert_paper_job(state, job_mgr, status="running")
         r = await ac.get(f"/api/reconciliation/{paper_id}")
     assert r.status_code == 400
     assert "still running" in r.json()["detail"]
@@ -227,7 +169,7 @@ async def test_reconcile_404_when_no_validation_run(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
 ) -> None:
     ac, state, job_mgr = client
-    paper_id = _insert_stopped_paper_job(state, job_mgr, strategy_id=7)
+    paper_id = _insert_paper_job(state, job_mgr, strategy_id=7)
     r = await ac.get(f"/api/reconciliation/{paper_id}")
     assert r.status_code == 404
     assert "No completed validation run" in r.json()["detail"]
@@ -265,7 +207,7 @@ async def test_reconcile_happy_path(
     paper_logs = tmp_path / "paper_logs"
     paper_logs.mkdir()
     val_id = _insert_validation_run(state, strategy_id=5)
-    paper_id = _insert_stopped_paper_job(
+    paper_id = _insert_paper_job(
         state,
         job_mgr,
         strategy_id=5,
@@ -309,7 +251,7 @@ async def test_reconcile_zero_trades_reports_no_data(
     paper_logs = tmp_path / "paper_logs"
     paper_logs.mkdir()
     val_id = _insert_validation_run(state, strategy_id=6)
-    paper_id = _insert_stopped_paper_job(
+    paper_id = _insert_paper_job(
         state, job_mgr, strategy_id=6, parameters={"logs_path": str(paper_logs)}
     )
     (paper_logs / f"PAPER-{paper_id:03d}.jsonl").write_text("")
@@ -332,7 +274,7 @@ async def test_reconcile_reads_log_written_at_paper_node_default_path(
     assert factory() == DEFAULT_PAPER_LOGS_PATH
 
     val_id = _insert_validation_run(state, strategy_id=9)
-    paper_id = _insert_stopped_paper_job(
+    paper_id = _insert_paper_job(
         state, job_mgr, strategy_id=9, parameters={"validation_run_id": val_id}
     )
     trader_id = default_paper_trader_id(paper_id)

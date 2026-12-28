@@ -13,36 +13,40 @@ Direct BacktestEngine runs on synthetic 5m/4h bars + 1m bars/trade ticks.
 from __future__ import annotations
 
 import re
-from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import Bar, BarType, TradeTick
-from nautilus_trader.model.enums import AccountType, AggressorSide, OmsType, OrderType
-from nautilus_trader.model.identifiers import TradeId, Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.data import TradeTick
+from nautilus_trader.model.enums import AggressorSide, OrderType
+from nautilus_trader.model.identifiers import TradeId
+from nautilus_trader.model.objects import Price, Quantity
 
+from tests.unit.test_audit_dsl_runtime import _compiled
 from tests.unit.test_audit_paper_node import fake_tradingnode  # noqa: F401  (fixture)
+from tests.unit.test_backtest_margin_limit import (
+    _BTC,
+    _ETH,
+    _M,
+    _M5,
+    _S,
+    _T_SIGNAL,
+)
+from tests.unit.test_backtest_margin_limit import _bar as _margin_bar
+from tests.unit.test_backtest_margin_limit import _engine as _margin_engine
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl import templates
-from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
+from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from tests.unit.test_audit_paper_node import _FakeTradingNode
+    from nautilus_trader.backtest.engine import BacktestEngine
+    from nautilus_trader.model.data import Bar
 
-_BTC = "BTCUSDT-PERP.BINANCE"
-_ETH = "ETHUSDT-PERP.BINANCE"
-_S = 1_000_000_000
-_M = 60 * _S
-_M5 = 5 * _M
-_VOL = "100000.000"
+    from tests.unit.test_audit_paper_node import _FakeTradingNode
 
 
 # ---------------------------------------------------------------------------
@@ -50,19 +54,7 @@ _VOL = "100000.000"
 # ---------------------------------------------------------------------------
 
 
-def _bar(iid: str, spec: str, step: int, i: int, c: float, *, prec: int = 1) -> Bar:
-    """Flat-ish bar ``i`` of length ``step``; ts_init = bar close (like the catalog)."""
-    fmt = f"{{:.{prec}f}}"
-    return Bar(
-        bar_type=BarType.from_str(f"{iid}-{spec}-LAST-EXTERNAL"),
-        open=Price.from_str(fmt.format(c)),
-        high=Price.from_str(fmt.format(c)),
-        low=Price.from_str(fmt.format(c)),
-        close=Price.from_str(fmt.format(c)),
-        volume=Quantity.from_str(_VOL),
-        ts_event=i * step,
-        ts_init=(i + 1) * step,
-    )
+_bar = partial(_margin_bar, prec=1)
 
 
 def _tick(iid: str, ts: int, px: float, *, prec: int = 1) -> TradeTick:
@@ -79,20 +71,7 @@ def _tick(iid: str, ts: int, px: float, *, prec: int = 1) -> TradeTick:
 
 
 def _engine(symbols: tuple[str, ...] = ("BTCUSDT",)) -> BacktestEngine:
-    engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(1_000_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        bar_execution=True,
-        use_reduce_only=True,
-    )
-    for sym in symbols:
-        engine.add_instrument(create_instrument(sym))
-    return engine
+    return _margin_engine(symbols, balance=1_000_000, leverage=10)
 
 
 def _dsl(name: str, **overrides: Any) -> dict[str, Any]:
@@ -107,12 +86,6 @@ def _dsl(name: str, **overrides: Any) -> dict[str, Any]:
     }
     d.update(overrides)
     return d
-
-
-def _compiled(d: dict[str, Any]) -> tuple[type, type]:
-    module = StrategyCompiler().compile_to_module(validate_strategy_dict(d))
-    cn = _to_class_name(d["name"])
-    return getattr(module, f"{cn}Strategy"), getattr(module, f"{cn}Config")
 
 
 def _probe_cls(strategy_cls: type) -> type:
@@ -143,20 +116,14 @@ def _entry_fills(engine: BacktestEngine, iid: str) -> list[tuple[float, int]]:
     ]
 
 
-# Signal on 5m bar 1 (SMA(2) ready, close > 50) -> queued at its ts_init = 2*_M5.
-_T_SIGNAL = 2 * _M5
-
-
 def _run(
     *,
     mode: str,
     data: list[Any],
     symbols: tuple[str, ...] = ("BTCUSDT",),
-    name: str = "outbox",
-    release_spec: str = "1-MINUTE",
     dsl: dict[str, Any] | None = None,
 ) -> tuple[BacktestEngine, dict[str, Any]]:
-    strategy_cls, config_cls = _compiled(dsl or _dsl(name))
+    strategy_cls, config_cls = _compiled(dsl or _dsl("outbox"))
     probe = _probe_cls(strategy_cls)
     engine = _engine(symbols)
     engine.add_data(data)
@@ -165,7 +132,7 @@ def _run(
         iid = f"{sym}-PERP.BINANCE"
         kw: dict[str, Any] = {"instrument_id": iid, "command_release": mode}
         if mode == "bar":
-            kw["command_release_bar_type"] = f"{iid}-{release_spec}-LAST-EXTERNAL"
+            kw["command_release_bar_type"] = f"{iid}-1-MINUTE-LAST-EXTERNAL"
         strat = probe(config_cls(**kw))
         engine.add_strategy(strat)
         strats[iid] = strat
@@ -349,7 +316,7 @@ async def test_paper_strips_command_release_fields(
     )
     await node._initialize()
     try:
-        resolved = node.resolved_config
+        resolved = node._resolved
         assert resolved is not None
         assert resolved.strategy_params == {"rsi_14_period": 21}
         strat: Any = node._compiled_strategies[0]

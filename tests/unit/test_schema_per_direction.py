@@ -4,21 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit.test_dsl_max_bars_schema import _base_dsl
 from vibe_quant.dsl.schema import StrategyDSL
-
-
-def _base_dsl(**overrides) -> dict:
-    """Minimal valid DSL dict."""
-    d = {
-        "name": "test_strategy",
-        "timeframe": "5m",
-        "indicators": {"rsi": {"type": "RSI", "period": 14}},
-        "entry_conditions": {"long": ["rsi > 50"]},
-        "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-        "take_profit": {"type": "fixed_pct", "percent": 4.0},
-    }
-    d.update(overrides)
-    return d
 
 
 class TestPerDirectionSLTP:

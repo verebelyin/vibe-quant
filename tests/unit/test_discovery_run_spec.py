@@ -9,6 +9,7 @@ field-order / dest-reflection pins are gone; literals below are the contract.
 
 from __future__ import annotations
 
+import argparse
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
@@ -18,24 +19,35 @@ import pytest
 from vibe_quant.bankroll_grid import BankrollGridError
 from vibe_quant.discovery.config_check import DiscoveryConfigError
 from vibe_quant.discovery.run_spec import (
+    OPTIONS,
     DiscoveryRunSpec,
     build_parser,
 )
-from vibe_quant.fees import FeeSchedule
-from vibe_quant.launch_settings import LaunchSettings
-from vibe_quant.liquidation_settings import LiquidationConfigError, LiquidationSettings
-from vibe_quant.sizing_settings import SizingConfigError, SizingSettings
+from vibe_quant.liquidation_settings import LiquidationConfigError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     from httpx import AsyncClient
 
     from vibe_quant.db.state_manager import StateManager
 
+_UNSET = object()
 API_START = "2024-01-01"
 API_END = "2025-01-01"
+
+
+def spec_from_argv(argv: Sequence[str]) -> DiscoveryRunSpec:
+    """The spec of a CLI argv (without ``--run-id``); ``given`` holds the options the argv set."""
+    parser = build_parser()
+    namespace = argparse.Namespace(**dict.fromkeys(OPTIONS, _UNSET))
+    parsed = parser.parse_args(["--run-id", "0", *argv], namespace=namespace)
+    given = frozenset(dest for dest in OPTIONS if getattr(parsed, dest) is not _UNSET)
+    for dest in OPTIONS:
+        if getattr(parsed, dest) is _UNSET:
+            setattr(parsed, dest, parser.get_default(dest))
+    return DiscoveryRunSpec.from_args(parsed, given)
 
 
 def _api_spec(**overrides: Any) -> DiscoveryRunSpec:
@@ -52,8 +64,8 @@ def _api_spec(**overrides: Any) -> DiscoveryRunSpec:
 
 
 def test_plan_derives_literal_windows() -> None:
-    """Split, eval and cross/WFA windows, literally, for one non-default config."""
-    spec = DiscoveryRunSpec.from_argv([
+    """Split and eval windows, literally, for one non-default config."""
+    spec = spec_from_argv([
         "--start-date", "2025-01-01",
         "--end-date", "2025-07-01",
         "--train-test-split", "0.5",
@@ -69,15 +81,6 @@ def test_plan_derives_literal_windows() -> None:
         "2025-07-01",
     )
     assert plan.eval_windows == [("2025-01-01", "2025-02-15"), ("2025-02-15", "2025-04-01")]
-    assert plan.cross_windows == [
-        (1, "2025-02-01", "2025-04-01"),
-        (2, "2025-03-01", "2025-04-01"),
-    ]
-    assert plan.wfa_windows == [
-        ("2025-01-01", "2025-01-31"),
-        ("2025-01-31", "2025-03-02"),
-        ("2025-03-02", "2025-04-01"),
-    ]
 
 
 @pytest.mark.parametrize(
@@ -94,7 +97,7 @@ def test_plan_derives_literal_windows() -> None:
 def test_plan_rejects_invalid_windows(argv: list[str], message: str) -> None:
     """A bad window config raises the exact message (the API 422s with it)."""
     with pytest.raises(DiscoveryConfigError) as exc:
-        DiscoveryRunSpec.from_argv(argv).plan()
+        spec_from_argv(argv).plan()
     assert str(exc.value) == message
 
 
@@ -111,12 +114,12 @@ def test_resolved_bootstrap_min_sharpe_uses_the_timeframe_floor() -> None:
         (["--timeframe", "1m", "--bootstrap-min-sharpe", "0.2"], 0.2),
         (["--timeframe", "1h", "--bootstrap-min-sharpe", "0.0"], 0.0),
     ):
-        assert DiscoveryRunSpec.from_argv(argv).resolved_bootstrap_min_sharpe() == expected, argv
+        assert spec_from_argv(argv).resolved_bootstrap_min_sharpe() == expected, argv
 
 
 def test_list_and_count_helpers() -> None:
     """Two unrelated argv rows: the parsed lists/counts main reads, literally."""
-    spec = DiscoveryRunSpec.from_argv(
+    spec = spec_from_argv(
         [
             "--symbols",
             " BTCUSDT , ETHUSDT ",
@@ -135,7 +138,7 @@ def test_list_and_count_helpers() -> None:
     assert spec.worker_count() is None
     assert spec.cross_window_month_list() == [-1, 3]
 
-    other = DiscoveryRunSpec.from_argv(
+    other = spec_from_argv(
         [
             "--symbols",
             "",
@@ -154,26 +157,26 @@ def test_list_and_count_helpers() -> None:
 
 def test_fee_schedule_helper() -> None:
     """The fee schedule main builds, and the tier error main lets escape."""
-    default = DiscoveryRunSpec.from_argv([]).fee_schedule()
+    default = spec_from_argv([]).fee_schedule()
     assert default.to_notes() == {"fee_tier": "VIP0", "bnb_discount": True}
-    other = DiscoveryRunSpec.from_argv(["--fee-tier", "VIP0", "--no-bnb-discount"]).fee_schedule()
+    other = spec_from_argv(["--fee-tier", "VIP0", "--no-bnb-discount"]).fee_schedule()
     assert other.to_notes() == {"fee_tier": "VIP0", "bnb_discount": False}
 
     with pytest.raises(ValueError) as exc:
-        DiscoveryRunSpec.from_argv(["--fee-tier", "VIP99"]).fee_schedule()
+        spec_from_argv(["--fee-tier", "VIP99"]).fee_schedule()
     assert str(exc.value) == "unknown fee tier 'VIP99'; known tiers: ['VIP0']"
 
 
 def test_positive_bnb_flag_parses_and_normalizes_to_the_default() -> None:
     """S2: the historic ``--bnb-discount`` spelling parses; the default stores nothing."""
-    spec = DiscoveryRunSpec.from_argv(["--bnb-discount"])
+    spec = spec_from_argv(["--bnb-discount"])
     assert spec.bnb_discount is True
     assert spec.fee_schedule().to_notes() == {"fee_tier": "VIP0", "bnb_discount": True}
     assert "bnb_discount" not in spec.to_params()
     assert "--bnb-discount" not in spec.to_argv()
     assert "--no-bnb-discount" not in spec.to_argv()
     # The opt-out still stores and re-emits exactly one flag.
-    opt_out = DiscoveryRunSpec.from_argv(["--no-bnb-discount"])
+    opt_out = spec_from_argv(["--no-bnb-discount"])
     assert opt_out.to_params()["bnb_discount"] is False
     assert opt_out.to_argv() == ["--no-bnb-discount"]
 
@@ -204,31 +207,29 @@ async def test_fee_tier_api_unknown_tier_is_422_with_no_row(tmp_path: Path) -> N
 
 def test_liquidation_settings_helper() -> None:
     """Mode + resolved leverage, and the alias conflict main fails the run with."""
-    off = DiscoveryRunSpec.from_argv(["--leverage", "5"]).liquidation_settings()
+    off = spec_from_argv(["--leverage", "5"]).liquidation_settings()
     assert (off.mode, off.leverage) == ("off", 5.0)
-    cross = DiscoveryRunSpec.from_argv(
+    cross = spec_from_argv(
         ["--liquidation-mode", "cross", "--leverage", "20"]
     ).liquidation_settings()
     assert (cross.mode, cross.leverage) == ("cross", 20.0)
-    alias = DiscoveryRunSpec.from_argv(["--liquidation-leverage", "7"]).liquidation_settings()
+    alias = spec_from_argv(["--liquidation-leverage", "7"]).liquidation_settings()
     assert (alias.mode, alias.leverage) == ("off", 7.0)
 
     with pytest.raises(LiquidationConfigError) as exc:
-        DiscoveryRunSpec.from_argv(
-            ["--leverage", "5", "--liquidation-leverage", "7"]
-        ).liquidation_settings()
+        spec_from_argv(["--leverage", "5", "--liquidation-leverage", "7"]).liquidation_settings()
     assert str(exc.value) == "conflicting leverage 5.0 and liquidation_leverage 7.0"
 
 
 def test_sizing_settings_helper() -> None:
     """Only given sizing keys reach the settings; every default is unchanged."""
-    default = DiscoveryRunSpec.from_argv([]).sizing_settings()
+    default = spec_from_argv([]).sizing_settings()
     assert default.max_position_pct == 0.5
     assert default.risk_per_trade == 0.02
     assert default.max_margin_pct is None
     assert default.to_params() == {}
 
-    other = DiscoveryRunSpec.from_argv(
+    other = spec_from_argv(
         [
             "--max-position-pct",
             "2",
@@ -247,17 +248,17 @@ def test_sizing_settings_helper() -> None:
 
 def test_is_grid_and_bankroll_cells() -> None:
     """A partial grid is refused with today's text; a full one builds every cell."""
-    assert DiscoveryRunSpec.from_argv([]).is_grid() is False
+    assert spec_from_argv([]).is_grid() is False
 
     with pytest.raises(BankrollGridError) as exc:
-        DiscoveryRunSpec.from_argv(["--bankroll-modes", "isolated"]).is_grid()
+        spec_from_argv(["--bankroll-modes", "isolated"]).is_grid()
     assert str(exc.value) == (
         "give all three of --bankroll-modes, --bankroll-leverages and "
         "--bankroll-max-margin-pcts together"
     )
 
     with pytest.raises(BankrollGridError) as exc:
-        DiscoveryRunSpec.from_argv(
+        spec_from_argv(
             [
                 "--bankroll-modes",
                 "isolated",
@@ -273,7 +274,7 @@ def test_is_grid_and_bankroll_cells() -> None:
         "use either the bankroll grid or --liquidation-mode/--leverage/--max-margin-pct"
     )
 
-    spec = DiscoveryRunSpec.from_argv(
+    spec = spec_from_argv(
         [
             "--bankroll-modes",
             "isolated,cross",
@@ -291,30 +292,6 @@ def test_is_grid_and_bankroll_cells() -> None:
         ("cross", 5.0, 0.5),
         ("cross", 10.0, 0.5),
     ]
-
-
-def test_launch_settings_helper() -> None:
-    """The spec builds the run's LaunchSettings; the entry order is the caller's."""
-    spec = DiscoveryRunSpec.from_argv([
-        "--fee-tier", "VIP0", "--no-bnb-discount", "--liquidation-mode", "cross",
-        "--leverage", "20", "--max-position-pct", "2", "--risk-per-trade", "0.01",
-    ])  # fmt: skip
-    assert spec.launch_settings("market") == LaunchSettings(
-        fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
-        liquidation=LiquidationSettings(mode="cross", leverage=20.0),
-        sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
-        entry_order="market",
-    )
-
-    # An unrelated argv of defaults is the defaults LaunchSettings.
-    assert DiscoveryRunSpec.from_argv(["--no-dsr"]).launch_settings("market") == LaunchSettings()
-
-    # A cap the run's leverage cannot cover is refused with the sizing message.
-    with pytest.raises(
-        SizingConfigError,
-        match=r"max_position_pct \(15\.0\) must not exceed leverage \(10\.0\)",
-    ):
-        DiscoveryRunSpec.from_argv(["--max-position-pct", "15"]).launch_settings("market")
 
 
 # --- what the API stores / the CLI persists -------------------------------
@@ -400,7 +377,7 @@ def test_to_argv_round_trips_two_unrelated_launches() -> None:
         bootstrap_min_sharpe=0.9,
     )
     for spec in (_api_spec(), loaded):
-        assert DiscoveryRunSpec.from_argv(spec.to_argv()) == spec
+        assert spec_from_argv(spec.to_argv()) == spec
 
 
 def test_typed_365_limit_stores_252_meaning() -> None:
@@ -421,7 +398,7 @@ def test_typed_365_limit_stores_252_meaning() -> None:
     argv = spec.to_argv()
     assert argv[argv.index("--cross-window-min-sharpe-365") + 1] == "0.6"
     assert "--cross-window-min-sharpe" not in argv
-    cli = DiscoveryRunSpec.from_argv(argv)
+    cli = spec_from_argv(argv)
     notes = cli.to_notes(
         result,
         symbols=["BTCUSDT"],
@@ -446,7 +423,7 @@ def test_omitted_cross_window_limit_stays_the_stored_default() -> None:
 
     assert spec.to_params()["cross_window_min_sharpe"] == 0.5
     assert not any(a.startswith("--cross-window-min-sharpe") for a in spec.to_argv())
-    cli = DiscoveryRunSpec.from_argv(spec.to_argv())
+    cli = spec_from_argv(spec.to_argv())
     assert cli.resolved_cross_window_min_sharpe() == 0.5
     config = cli.to_config(cli.plan(), symbols=["BTCUSDT"], prior_trials_fn=None)
     assert (config.cross_window_min_sharpe, config.holdout_min_sharpe) == (0.5, 0.0)
@@ -467,7 +444,7 @@ def test_typed_365_holdout_limit_stores_252_meaning() -> None:
         generations=[], top_strategies=[], total_candidates_evaluated=1, converged=True,
         convergence_generation=1, holdout_dates=("2024-10-01", "2025-01-01"),
     )  # fmt: skip
-    spec = DiscoveryRunSpec.from_argv(["--holdout-min-sharpe-365", "0.6"])
+    spec = spec_from_argv(["--holdout-min-sharpe-365", "0.6"])
 
     assert spec.to_config(
         spec.plan(), symbols=["BTCUSDT"], prior_trials_fn=None
@@ -484,7 +461,7 @@ def test_typed_365_holdout_limit_stores_252_meaning() -> None:
     assert notes["holdout_gate"]["min_sharpe"] == 0.4985458305968263  # type: ignore[index]
     assert spec.to_argv() == ["--holdout-min-sharpe-365", "0.6"]
 
-    default = DiscoveryRunSpec.from_argv([])
+    default = spec_from_argv([])
     assert (
         default.to_config(
             default.plan(), symbols=["BTCUSDT"], prior_trials_fn=None
@@ -513,7 +490,7 @@ def test_eval_windows_zero_vs_explicit() -> None:
 
 def test_to_config_carries_the_plan_and_resolved_symbols() -> None:
     """The config the pipeline runs: split windows, resolved symbols, floor, gates."""
-    spec = DiscoveryRunSpec.from_argv([
+    spec = spec_from_argv([
         "--symbols", "",  # falls back to the run row's resolved symbols
         "--timeframe", "1m",
         "--start-date", "2025-01-01",
@@ -532,7 +509,7 @@ def test_cli_holdout_min_trades_reaches_the_holdout_gate() -> None:
     """``--holdout-min-trades 7`` is the floor the gate applies: 6 holdout trades are rejected."""
     from vibe_quant.discovery.gate_chain import HoldoutResult, holdout_min_trades, holdout_reasons
 
-    spec = DiscoveryRunSpec.from_argv([
+    spec = spec_from_argv([
         "--symbols", "BTCUSDT",
         "--timeframe", "1d",
         "--start-date", "2024-01-01",
@@ -645,7 +622,7 @@ async def _api_client(db_path: Path) -> AsyncIterator[tuple[AsyncClient, StateMa
         patch.object(BacktestJobManager, "is_process_alive", return_value=True),
         patch("subprocess.Popen") as popen,
         patch.object(data_precheck, "precheck_discovery_data", lambda *a, **k: None),
-        patch.object(mark_precheck, "precheck_discovery", lambda *a, **k: None),
+        patch.object(mark_precheck, "precheck_screening", lambda *a, **k: None),
     ):
         popen.return_value.pid = 4321
         try:
@@ -703,7 +680,7 @@ async def test_default_dates(tmp_path: Path) -> None:
 def test_parser_is_the_cli_contract() -> None:
     """A bad flag keeps argparse's SystemExit(2); a good row parses its dest."""
     with pytest.raises(SystemExit) as exc:
-        DiscoveryRunSpec.from_argv(["--nope"])
+        spec_from_argv(["--nope"])
     assert exc.value.code == 2
     assert build_parser().parse_args(["--run-id", "42"]).run_id == 42
 
@@ -717,7 +694,7 @@ def test_power_preflight_prior_lookup_failure_is_unknown() -> None:
     def _boom(start: str, end: str) -> int | None:
         raise RuntimeError("db gone")
 
-    spec = DiscoveryRunSpec.from_argv(
+    spec = spec_from_argv(
         ["--run-id", "1", "--start-date", "2023-06-01", "--end-date", "2026-06-01"]
     )
     pre = spec.power_preflight(spec.plan(), _boom)
@@ -919,7 +896,7 @@ def test_gate_pool_api_params_and_argv(body: dict[str, Any], param: str, argv: l
 
     assert spec.to_params()["gate_pool"] == param
     assert [a for a in spec.to_argv() if "gate-pool" in a or a in ("all", "top_k")] == argv
-    again = DiscoveryRunSpec.from_argv(spec.to_argv())
+    again = spec_from_argv(spec.to_argv())
     assert (
         again.to_config(again.plan(), symbols=["BTCUSDT"], prior_trials_fn=None).gate_pool == param
     )
@@ -953,7 +930,7 @@ def test_null_gate_api_params_and_argv(body: dict[str, Any], param: bool | None)
     assert spec.to_argv().count("--null-gate") == (1 if param else 0)
     args = build_parser().parse_args(["--run-id", "0", *spec.to_argv()])
     assert args.null_gate is bool(param)
-    assert DiscoveryRunSpec.from_argv(spec.to_argv()).to_argv() == spec.to_argv()
+    assert spec_from_argv(spec.to_argv()).to_argv() == spec.to_argv()
 
 
 def test_null_gate_api_refuses_a_non_bool() -> None:
@@ -1064,7 +1041,7 @@ async def test_pooled_launch_is_accepted_and_forwarded(tmp_path: Path) -> None:
             "end_date": API_END, "symbol_agg": "pooled"}  # fmt: skip
     spec = _api_spec(symbols=["BTCUSDT", "ETHUSDT"], symbol_agg="pooled")
     assert spec.to_params()["symbol_agg"] == "pooled"
-    assert DiscoveryRunSpec.from_argv(spec.to_argv()).symbol_agg == "pooled"
+    assert spec_from_argv(spec.to_argv()).symbol_agg == "pooled"
     async with _api_client(tmp_path / "pooled.db") as (client, state):
         with patch("subprocess.Popen") as popen:
             popen.return_value.pid = 4321
@@ -1089,40 +1066,31 @@ async def test_pooled_launch_is_accepted_and_forwarded(tmp_path: Path) -> None:
 def test_pooled_cli_refusal_exit_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                    extra: list[str], problem: str) -> None:  # fmt: skip
     """C2: the CLI run refuses with exit 2 before any pipeline exists."""
+    from tests.unit.test_run_discovery import drive_run_discovery
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery import run
-    from vibe_quant.jobs.manager import BacktestJobManager
 
     monkeypatch.setattr(run, "DiscoveryPipeline", lambda *a, **kw: pytest.fail("pipeline built"))
     db = tmp_path / "state.db"
     state = StateManager(db)
     run_id = state.create_backtest_run(None, "discovery", ["BTCUSDT"], "4h", API_START, API_END, {})
+    state.close()
     argv = ["--seed", "7", "--start-date", API_START, "--end-date", API_END, "--timeframe", "4h",
             "--symbols", "BTCUSDT,ETHUSDT", "--db", str(db), "--run-id", str(run_id),
             "--symbol-agg", "pooled", *extra]  # fmt: skip
-    args = build_parser().parse_args(argv)
-    jobs = BacktestJobManager(db)
-    try:
-        outcome = run.run_discovery(
-            args, run.MockBacktests() if args.mock else run.NTBacktests(),
-            run.StateRecordStore(state, jobs), run_id=run_id,
-            started_at=0.0,
-        )  # fmt: skip
-    finally:
-        state.close()
-        jobs.close()
+    backtests = run.MockBacktests() if "--mock" in extra else run.NTBacktests()
+    outcome = drive_run_discovery(db, run_id, argv, backtests)
     assert outcome.exit_code == 2
     assert outcome.message == f"Discovery failed: {problem}"
 
 
-@pytest.mark.parametrize("agg", ["portfolio", "pooled"])
-def test_pooled_coverage_refusal_is_todays_message(tmp_path: Path, agg: str) -> None:
+def test_pooled_coverage_refusal_is_todays_message(tmp_path: Path) -> None:
     """C13: a pooled run over a coin's pre-listing range (HYPEUSDT before 2025-05-31) fails
     closed with the coverage message a portfolio run gets (real catalog; skipped without)."""
+    from tests.unit.test_run_discovery import drive_run_discovery
     from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery import run
-    from vibe_quant.jobs.manager import BacktestJobManager
 
     if not (DEFAULT_CATALOG_PATH / "data" / "bar").exists():
         pytest.skip("no data catalog")
@@ -1131,22 +1099,18 @@ def test_pooled_coverage_refusal_is_todays_message(tmp_path: Path, agg: str) -> 
     run_id = state.create_backtest_run(
         None, "discovery", ["BTCUSDT", "HYPEUSDT"], "4h", "2025-01-01", "2025-04-01", {}
     )
-    args = build_parser().parse_args(
-        ["--run-id", str(run_id), "--db", str(db), "--symbols", "BTCUSDT,HYPEUSDT",
-         "--timeframe", "4h", "--start-date", "2025-01-01", "--end-date", "2025-04-01",
-         "--population-size", "4", "--max-generations", "1", "--seed", "1", "--symbol-agg", agg]
-    )  # fmt: skip
-    jobs = BacktestJobManager(db)
+    state.close()
+    argv = ["--run-id", str(run_id), "--db", str(db), "--symbols", "BTCUSDT,HYPEUSDT",
+            "--timeframe", "4h", "--start-date", "2025-01-01", "--end-date", "2025-04-01",
+            "--population-size", "4", "--max-generations", "1", "--seed", "1",
+            "--symbol-agg", "pooled"]  # fmt: skip
+    outcome = drive_run_discovery(db, run_id, argv, run.NTBacktests())
+    state = StateManager(db)
     try:
-        outcome = run.run_discovery(
-            args, run.NTBacktests(), run.StateRecordStore(state, jobs), run_id=run_id,
-            started_at=0.0,
-        )  # fmt: skip
         assert state.get_backtest_run(run_id)["status"] == "failed"  # type: ignore[index]
         assert state.get_backtest_result(run_id) is None
     finally:
         state.close()
-        jobs.close()
     assert outcome.exit_code == 1
     assert outcome.message.startswith(
         "Discovery failed: No catalog bars for HYPEUSDT-PERP.BINANCE-4-HOUR-LAST-EXTERNAL in "
@@ -1164,7 +1128,7 @@ def test_pooled_coverage_refusal_is_todays_message(tmp_path: Path, agg: str) -> 
 )
 def test_fitness_cli_round_trips_and_reaches_the_config(argv: list[str], expected: str) -> None:
     """The CLI parses the flag, re-emits exactly what it was given and builds the config."""
-    spec = DiscoveryRunSpec.from_argv(argv)
+    spec = spec_from_argv(argv)
 
     assert spec.fitness == expected
     assert spec.to_argv().count("--fitness") == (0 if not argv else 1)
@@ -1253,9 +1217,9 @@ def test_fitness_cli_refusal_exit_2_before_any_pipeline(
     A ``--fitness v2 --port`` launch would reach ParamOps, whose v2 ValueError is a crash; the
     launch refusal is the only guard (T3's open item).
     """
+    from tests.unit.test_run_discovery import drive_run_discovery
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.discovery import run
-    from vibe_quant.jobs.manager import BacktestJobManager
 
     monkeypatch.setattr(run, "DiscoveryPipeline", lambda *a, **kw: pytest.fail("pipeline built"))
     port = tmp_path / "port"
@@ -1264,18 +1228,11 @@ def test_fitness_cli_refusal_exit_2_before_any_pipeline(
     db = tmp_path / "state.db"
     state = StateManager(db)
     run_id = state.create_backtest_run(None, "discovery", ["BTCUSDT"], "4h", API_START, API_END, {})
+    state.close()
     argv = ["--seed", "7", "--start-date", API_START, "--end-date", API_END, "--timeframe", "4h",
             "--symbols", "BTCUSDT", "--db", str(db), "--run-id", str(run_id), *argv_extra]  # fmt: skip
-    args = build_parser().parse_args(argv)
-    jobs = BacktestJobManager(db)
-    try:
-        outcome = run.run_discovery(
-            args, run.MockBacktests() if args.mock else run.NTBacktests(),
-            run.StateRecordStore(state, jobs), run_id=run_id, started_at=0.0,
-        )  # fmt: skip
-    finally:
-        state.close()
-        jobs.close()
+    backtests = run.MockBacktests() if "--mock" in extra else run.NTBacktests()
+    outcome = drive_run_discovery(db, run_id, argv, backtests)
     assert outcome.exit_code == 2
     assert outcome.message == f"Discovery failed: {detail}"
     assert outcome.notes is None

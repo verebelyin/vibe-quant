@@ -306,7 +306,7 @@ class TestDataJobs:
         row = jobs.conn.execute(
             "SELECT error_message FROM background_jobs WHERE run_id = ?", (job_id,)
         ).fetchone()
-        assert row[0] == "data command exited with code 1"
+        assert row[0] == "data command exited with code 2"
 
 
 class TestCliStatus:

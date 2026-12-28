@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 
+from tests.unit.data.test_positioning_cli import HEADER
 from vibe_quant.data import downloader
 from vibe_quant.data.archive import MetricsFileMeta, RawDataArchive
 from vibe_quant.data.downloader import DownloadError
@@ -25,11 +26,6 @@ from vibe_quant.data.metrics import ingest_metrics, parse_metrics_zip
 if TYPE_CHECKING:
     from pathlib import Path
 
-HEADER = (
-    "create_time,symbol,sum_open_interest,sum_open_interest_value,"
-    "count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,"
-    "count_long_short_ratio,sum_taker_long_short_vol_ratio"
-)
 S3_HOST = "s3-ap-northeast-1.amazonaws.com"
 DAY1 = date(2024, 1, 1)
 DAY1_MS = 1704067200000  # 2024-01-01 00:00 UTC

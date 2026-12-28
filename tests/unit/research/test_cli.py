@@ -10,18 +10,12 @@ import pytest
 
 from vibe_quant.research.cli import main
 from vibe_quant.research.schema import RawItem
-from vibe_quant.research.sources import _reset_for_tests, register_source
+from vibe_quant.research.sources import register_source
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
     from pathlib import Path
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Generator[None]:
-    _reset_for_tests()
-    yield
-    _reset_for_tests()
+pytestmark = pytest.mark.usefixtures("_isolate_research_registry")
 
 
 def _register_dummy_source() -> None:
@@ -90,7 +84,6 @@ def test_claude_unavailable_falls_back_to_pending(tmp_path: Path) -> None:
         rows = sm.list_research_items(source="dummy_cli")
         assert len(rows) == 2
         assert all(r["extraction_status"] == "pending" for r in rows)
-        # scrape_run row exists and is completed
         run = sm.latest_scrape_run("dummy_cli")
         assert run is not None
         assert run["status"] == "completed"

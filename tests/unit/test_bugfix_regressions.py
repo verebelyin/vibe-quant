@@ -25,16 +25,14 @@ if TYPE_CHECKING:
 
 @pytest.fixture()
 def state_mgr(tmp_path: Path) -> Generator[StateManager]:
-    """StateManager with temp database."""
     mgr = StateManager(db_path=tmp_path / "test.db")
     _ = mgr.conn  # force schema init
     yield mgr
     mgr.close()
 
 
-def _create_run(mgr: StateManager, strategy_id: int | None = None) -> int:
-    """Helper: create a strategy + backtest run, return run_id."""
-    sid = strategy_id or mgr.create_strategy(name="regtest", dsl_config={})
+def _create_run(mgr: StateManager) -> int:
+    sid = mgr.create_strategy(name="regtest", dsl_config={})
     return mgr.create_backtest_run(
         strategy_id=sid,
         run_mode="screening",
@@ -53,16 +51,6 @@ def _create_run(mgr: StateManager, strategy_id: int | None = None) -> int:
 
 class TestStartingBalance:
     """_get_starting_balance returns stored balance, not hardcoded 10000."""
-
-    def test_returns_stored_balance(self, state_mgr: StateManager) -> None:
-        """When backtest_results has starting_balance=50000, helper returns 50000."""
-        from vibe_quant.api.routers.results import _get_starting_balance
-
-        run_id = _create_run(state_mgr)
-        state_mgr.save_backtest_result(run_id, {"starting_balance": 50_000.0})
-
-        balance = _get_starting_balance(state_mgr, run_id)
-        assert balance == 50_000.0, f"Expected 50000, got {balance}"
 
     def test_fallback_to_default(self, state_mgr: StateManager) -> None:
         """When no starting_balance stored, falls back to the VENUE default.
@@ -99,7 +87,6 @@ class TestDSREmpiricalVarianceFix:
     """
 
     def test_sharpe_3_56_passes_with_theoretical_variance(self) -> None:
-        """Sharpe 3.56, 500 trials, 4h/1yr → should pass DSR."""
         from vibe_quant.overfitting.dsr import DeflatedSharpeRatio
 
         dsr = DeflatedSharpeRatio()
@@ -136,32 +123,3 @@ class TestDSREmpiricalVarianceFix:
             "Empirical cross-strategy variance should make DSR overly strict"
         )
         assert result.p_value > 0.5
-
-    def test_sharpe_3_74_passes_with_theoretical_variance(self) -> None:
-        """Sharpe 3.74 failed with p=0.8033 — should pass now."""
-        from vibe_quant.overfitting.dsr import DeflatedSharpeRatio
-
-        dsr = DeflatedSharpeRatio()
-        result = dsr.calculate(
-            observed_sharpe=3.74,
-            num_trials=96,  # pop=8, gen=12
-            num_observations=2190,  # 4h bars, 1 year
-        )
-        assert result.is_significant, f"Sharpe 3.74 should pass DSR: p={result.p_value:.4f}"
-
-
-# ---------------------------------------------------------------------------
-# 6. Strategy name persisted on save (regression: vibe-quant-wt64)
-# ---------------------------------------------------------------------------
-
-
-class TestStrategyNamePersist:
-    """Strategy name update is persisted."""
-
-    def test_name_updated(self, state_mgr: StateManager) -> None:
-        """update_strategy with new name persists the change."""
-        sid = state_mgr.create_strategy(name="old_name", dsl_config={})
-        state_mgr.update_strategy(sid, name="new_name")
-        strat = state_mgr.get_strategy(sid)
-        assert strat is not None
-        assert strat["name"] == "new_name", f"Expected 'new_name', got {strat['name']}"

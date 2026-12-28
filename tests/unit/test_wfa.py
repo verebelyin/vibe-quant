@@ -1,5 +1,3 @@
-"""Tests for Walk-Forward Analysis (WFA) module."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,6 +8,7 @@ import pytest
 from vibe_quant.overfitting.wfa import (
     WalkForwardAnalysis,
     WFAConfig,
+    WFAResult,
     WFAWindow,
 )
 
@@ -18,43 +17,23 @@ from vibe_quant.overfitting.wfa import (
 
 @dataclass
 class MockBacktestResult:
-    """Mock result for testing."""
-
     sharpe: float
     total_return: float
     params: dict[str, object]
 
 
 class MockRunner:
-    """Mock backtest runner for testing."""
-
     def __init__(
         self,
         is_results: list[MockBacktestResult] | None = None,
         oos_results: list[MockBacktestResult] | None = None,
     ) -> None:
-        """Initialize with predetermined results.
-
-        Args:
-            is_results: Results to return for optimize() calls.
-            oos_results: Results to return for backtest() calls.
-        """
         self._is_results = is_results or []
         self._oos_results = oos_results or []
-        self._optimize_calls: list[tuple[str, date, date, dict[str, list[object]]]] = []
-        self._backtest_calls: list[tuple[str, date, date, dict[str, object]]] = []
+        self.optimize_calls: list[tuple[str, date, date, dict[str, list[object]]]] = []
+        self.backtest_calls: list[tuple[str, date, date, dict[str, object]]] = []
         self._optimize_idx = 0
         self._backtest_idx = 0
-
-    @property
-    def optimize_calls(self) -> list[tuple[str, date, date, dict[str, list[object]]]]:
-        """Return recorded optimize() calls."""
-        return self._optimize_calls
-
-    @property
-    def backtest_calls(self) -> list[tuple[str, date, date, dict[str, object]]]:
-        """Return recorded backtest() calls."""
-        return self._backtest_calls
 
     def optimize(
         self,
@@ -63,8 +42,7 @@ class MockRunner:
         end_date: date,
         param_grid: dict[str, list[object]],
     ) -> tuple[dict[str, object], float, float]:
-        """Return predetermined IS result."""
-        self._optimize_calls.append((strategy_id, start_date, end_date, param_grid))
+        self.optimize_calls.append((strategy_id, start_date, end_date, param_grid))
 
         if self._optimize_idx < len(self._is_results):
             r = self._is_results[self._optimize_idx]
@@ -81,8 +59,7 @@ class MockRunner:
         end_date: date,
         params: dict[str, object],
     ) -> tuple[float, float]:
-        """Return predetermined OOS result."""
-        self._backtest_calls.append((strategy_id, start_date, end_date, params))
+        self.backtest_calls.append((strategy_id, start_date, end_date, params))
 
         if self._backtest_idx < len(self._oos_results):
             r = self._oos_results[self._backtest_idx]
@@ -97,22 +74,16 @@ class MockRunner:
 
 
 class TestWFAConfig:
-    """Tests for WFAConfig validation."""
-
     def test_default_config(self) -> None:
-        """Default config has expected values."""
         cfg = WFAConfig.default()
         assert cfg.in_sample_days == 270
         assert cfg.out_of_sample_days == 90
         assert cfg.step_days == 30
         assert cfg.min_windows == 8
-        assert cfg.min_oos_sharpe == 0.5
-        assert cfg.max_degradation == 0.5
         assert cfg.min_consistency == 0.5
         assert cfg.min_efficiency == 0.5
 
     def test_invalid_in_sample_days(self) -> None:
-        """in_sample_days must be positive."""
         with pytest.raises(ValueError, match="in_sample_days must be positive"):
             WFAConfig(in_sample_days=0, out_of_sample_days=30, step_days=10)
 
@@ -120,39 +91,18 @@ class TestWFAConfig:
             WFAConfig(in_sample_days=-10, out_of_sample_days=30, step_days=10)
 
     def test_invalid_out_of_sample_days(self) -> None:
-        """out_of_sample_days must be positive."""
         with pytest.raises(ValueError, match="out_of_sample_days must be positive"):
             WFAConfig(in_sample_days=90, out_of_sample_days=0, step_days=10)
 
     def test_invalid_step_days(self) -> None:
-        """step_days must be positive."""
         with pytest.raises(ValueError, match="step_days must be positive"):
             WFAConfig(in_sample_days=90, out_of_sample_days=30, step_days=0)
 
     def test_invalid_min_windows(self) -> None:
-        """min_windows must be at least 1."""
         with pytest.raises(ValueError, match="min_windows must be at least 1"):
             WFAConfig(in_sample_days=90, out_of_sample_days=30, step_days=10, min_windows=0)
 
-    def test_invalid_max_degradation(self) -> None:
-        """max_degradation must be in [0, 1]."""
-        with pytest.raises(ValueError, match="max_degradation must be in"):
-            WFAConfig(
-                in_sample_days=90,
-                out_of_sample_days=30,
-                step_days=10,
-                max_degradation=-0.1,
-            )
-        with pytest.raises(ValueError, match="max_degradation must be in"):
-            WFAConfig(
-                in_sample_days=90,
-                out_of_sample_days=30,
-                step_days=10,
-                max_degradation=1.5,
-            )
-
     def test_invalid_min_consistency(self) -> None:
-        """min_consistency must be in [0, 1]."""
         with pytest.raises(ValueError, match="min_consistency must be in"):
             WFAConfig(
                 in_sample_days=90,
@@ -233,62 +183,33 @@ class TestWFAWindow:
         # (-1.0 - (-0.5)) / |-1.0| = -0.5
         assert window.sharpe_degradation == -0.5
 
-    def test_sharpe_degradation_zero_is(self) -> None:
+    @pytest.mark.parametrize(
+        ("oos_sharpe", "expected"),
+        [(1.0, -1.0), (-1.0, 1.0), (0.0, 0.0)],
+        ids=["improvement", "degradation", "no-change"],
+    )
+    def test_sharpe_degradation_zero_is(self, oos_sharpe: float, expected: float) -> None:
         """Handles zero IS Sharpe."""
-        # Zero IS, positive OOS = improvement (-1)
-        w1 = WFAWindow(
+        window = WFAWindow(
             window_index=0,
             is_start_date="2023-01-01",
             is_end_date="2023-09-30",
             oos_start_date="2023-10-01",
             oos_end_date="2023-12-31",
             is_sharpe=0.0,
-            oos_sharpe=1.0,
-            is_return=0.0,
-            oos_return=10.0,
-            best_params={},
-        )
-        assert w1.sharpe_degradation == -1.0
-
-        # Zero IS, negative OOS = degradation (1)
-        w2 = WFAWindow(
-            window_index=0,
-            is_start_date="2023-01-01",
-            is_end_date="2023-09-30",
-            oos_start_date="2023-10-01",
-            oos_end_date="2023-12-31",
-            is_sharpe=0.0,
-            oos_sharpe=-1.0,
-            is_return=0.0,
-            oos_return=-10.0,
-            best_params={},
-        )
-        assert w2.sharpe_degradation == 1.0
-
-        # Zero IS, zero OOS = no change (0)
-        w3 = WFAWindow(
-            window_index=0,
-            is_start_date="2023-01-01",
-            is_end_date="2023-09-30",
-            oos_start_date="2023-10-01",
-            oos_end_date="2023-12-31",
-            is_sharpe=0.0,
-            oos_sharpe=0.0,
+            oos_sharpe=oos_sharpe,
             is_return=0.0,
             oos_return=0.0,
             best_params={},
         )
-        assert w3.sharpe_degradation == 0.0
+        assert window.sharpe_degradation == expected
 
 
 # -- Window Generation Tests --
 
 
 class TestWindowGeneration:
-    """Tests for WFA window generation logic."""
-
     def test_basic_window_generation(self) -> None:
-        """Generates correct windows for simple case."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
@@ -309,10 +230,8 @@ class TestWindowGeneration:
 
         windows = wfa.generate_windows(data_start, data_end)
 
-        # Should get 9 windows
         assert len(windows) == 9
 
-        # Check first window
         is_start, is_end, oos_start, oos_end = windows[0]
         assert is_start == date(2023, 1, 1)
         # IS spans day 0 to day 89 = 90 days, so end = start + 89 days = Mar 31
@@ -322,7 +241,6 @@ class TestWindowGeneration:
         assert oos_end == date(2023, 4, 30)
 
     def test_insufficient_data(self) -> None:
-        """Raises error when data too short."""
         cfg = WFAConfig(
             in_sample_days=270,
             out_of_sample_days=90,
@@ -338,7 +256,6 @@ class TestWindowGeneration:
             wfa.generate_windows(data_start, data_end)
 
     def test_exact_fit_single_window(self) -> None:
-        """Single window when data exactly fits one window."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
@@ -359,10 +276,7 @@ class TestWindowGeneration:
 
 
 class TestWFARun:
-    """Tests for WFA execution."""
-
     def test_run_without_runner_raises(self) -> None:
-        """run() raises if no runner set."""
         cfg = WFAConfig(in_sample_days=90, out_of_sample_days=30, step_days=30, min_windows=1)
         wfa = WalkForwardAnalysis(config=cfg)
 
@@ -375,7 +289,6 @@ class TestWFARun:
             )
 
     def test_run_insufficient_windows_raises(self) -> None:
-        """run() raises if fewer windows than min_windows."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
@@ -393,7 +306,6 @@ class TestWFARun:
             wfa.run("test", data_start, data_end, {})
 
     def test_run_calls_runner_correctly(self) -> None:
-        """run() calls optimize and backtest for each window."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
@@ -419,13 +331,11 @@ class TestWFARun:
 
         result = wfa.run("test_strategy", data_start, data_end, param_grid)
 
-        # Check optimize calls
         assert len(runner.optimize_calls) == result.num_windows
         for call in runner.optimize_calls:
             assert call[0] == "test_strategy"
             assert call[3] == param_grid
 
-        # Check backtest calls
         assert len(runner.backtest_calls) == result.num_windows
 
         # Verify best params passed to backtest
@@ -433,14 +343,11 @@ class TestWFARun:
         assert runner.backtest_calls[1][3] == {"fast": 12}
 
     def test_run_returns_correct_result(self) -> None:
-        """run() returns WFAResult with correct aggregations."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
             step_days=30,
             min_windows=3,
-            min_oos_sharpe=0.5,
-            max_degradation=0.5,
             min_consistency=0.5,
         )
 
@@ -490,21 +397,15 @@ class TestWFARun:
 
 
 class TestRobustnessCheck:
-    """Tests for robustness criteria evaluation."""
-
     def test_robust_strategy(self) -> None:
-        """Strategy passes all thresholds."""
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
             step_days=30,
             min_windows=2,
-            min_oos_sharpe=0.5,
-            max_degradation=0.5,
             min_consistency=0.5,
         )
 
-        # Good results
         is_results = [
             MockBacktestResult(sharpe=1.5, total_return=15.0, params={}),
             MockBacktestResult(sharpe=1.6, total_return=16.0, params={}),
@@ -520,22 +421,18 @@ class TestRobustnessCheck:
         result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
 
         assert result.is_robust is True
-        # OOS Sharpe = 1.1 > 0.5
-        # Degradation: w1 = (1.5-1.2)/1.5=0.2, w2=(1.6-1.0)/1.6=0.375, avg=0.287 < 0.5
         # Consistency = 2/2 = 1.0 > 0.5
 
-    def test_fails_oos_sharpe_threshold(self) -> None:
+    def test_fails_weak_oos(self) -> None:
         """Weak OOS fails robustness.
 
-        ``min_oos_sharpe`` is informational (reported, not gated); the strategy
-        fails on length-normalized efficiency: (2.2/30) / (15/90) = 0.44 < 0.5.
+        The strategy fails on length-normalized efficiency: (2.2/30) / (15/90) = 0.44 < 0.5.
         """
         cfg = WFAConfig(
             in_sample_days=90,
             out_of_sample_days=30,
             step_days=30,
             min_windows=2,
-            min_oos_sharpe=1.0,  # High threshold
         )
 
         is_results = [
@@ -559,17 +456,19 @@ class TestRobustnessCheck:
 # -- Edge Cases --
 
 
-class TestEdgeCases:
-    """Tests for edge cases."""
+def _run_two_window_wfa(
+    is_results: list[MockBacktestResult], oos_results: list[MockBacktestResult]
+) -> WFAResult:
+    cfg = WFAConfig(in_sample_days=90, out_of_sample_days=30, step_days=30, min_windows=2)
+    runner = MockRunner(is_results=is_results, oos_results=oos_results)
+    return WalkForwardAnalysis(config=cfg, runner=runner).run(
+        "test", date(2023, 1, 1), date(2023, 5, 30), {}
+    )
 
+
+class TestEdgeCases:
     def test_near_zero_is_return_zeros_efficiency(self) -> None:
         """Near-zero IS return triggers the guard (no real IS edge)."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
         is_results = [
             MockBacktestResult(sharpe=0.1, total_return=0.0001, params={}),
             MockBacktestResult(sharpe=0.1, total_return=0.0001, params={}),
@@ -578,19 +477,10 @@ class TestEdgeCases:
             MockBacktestResult(sharpe=2.0, total_return=5.0, params={}),
             MockBacktestResult(sharpe=2.0, total_return=5.0, params={}),
         ]
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
+        result = _run_two_window_wfa(is_results, oos_results)
         assert result.efficiency == 0.0
 
     def test_efficiency_is_capped(self) -> None:
-        """Large OOS/IS ratio is capped at 5.0."""
-        cfg = WFAConfig(
-            in_sample_days=90,
-            out_of_sample_days=30,
-            step_days=30,
-            min_windows=2,
-        )
         is_results = [
             MockBacktestResult(sharpe=1.0, total_return=1.0, params={}),
             MockBacktestResult(sharpe=1.0, total_return=1.0, params={}),
@@ -599,9 +489,7 @@ class TestEdgeCases:
             MockBacktestResult(sharpe=3.0, total_return=100.0, params={}),
             MockBacktestResult(sharpe=3.0, total_return=100.0, params={}),
         ]
-        runner = MockRunner(is_results=is_results, oos_results=oos_results)
-        wfa = WalkForwardAnalysis(config=cfg, runner=runner)
-        result = wfa.run("test", date(2023, 1, 1), date(2023, 5, 30), {})
+        result = _run_two_window_wfa(is_results, oos_results)
         assert result.efficiency == 5.0
 
 

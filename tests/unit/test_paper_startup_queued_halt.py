@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.unit.paper_venue_harness import pass_at_arm
 from tests.unit.test_audit_paper_node import _FakeTradingNode
 from tests.unit.test_paper_halt_restore import (
     _ISO,
@@ -42,6 +41,7 @@ from tests.unit.test_paper_startup_halt import (
     _remove_handlers,
     _restored,
     _startup_harness,
+    _venue_verified_at_arm,  # noqa: F401  # autouse fixture
 )
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper.guard import GuardState, HaltReason
@@ -53,14 +53,6 @@ if TYPE_CHECKING:
 
 _TRADER = "PAPER-007"
 _OTHER_TRADER = "PAPER-999"
-
-
-@pytest.fixture(autouse=True)
-def _venue_verified_at_arm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """68m53: these start-up tests run on a node whose venue config check passes right
-    after the arm (before the start-up drain); the check itself is
-    test_paper_venue_check.py's subject."""
-    pass_at_arm(monkeypatch)
 
 
 def _enqueue(db: Path, *rows: tuple[str, dict[str, Any] | None]) -> list[int]:

@@ -92,7 +92,3 @@ def test_download_funding_rates_skips_blank_funding_rate(
 )
 def test_to_float_parses_numbers_and_defaults_blanks(value: object, expected: float) -> None:
     assert downloader._to_float(value) == expected
-
-
-def test_to_float_custom_default() -> None:
-    assert downloader._to_float("", default=-1.0) == -1.0

@@ -19,6 +19,7 @@ from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.objects import Price, Quantity
 
 from tests.unit.test_audit_dsl_medium import _hour_bars, _run
+from tests.unit.test_indicator_standard_parity import _max_diff
 from vibe_quant.dsl import nt_indicators as nti
 from vibe_quant.dsl.compiler import compiler_version_hash
 from vibe_quant.dsl.derived import compute_natr_hourly
@@ -56,10 +57,6 @@ def _feed(ind: Any, df: pd.DataFrame, attrs: dict[str, str]) -> pd.DataFrame:
         ind.handle_bar(_bar(h, low, c, i))
         rows.append({k: getattr(ind, a) for k, a in attrs.items()} | {"init": ind.initialized})
     return pd.DataFrame(rows)
-
-
-def _max_diff(got: pd.Series, ref: pd.Series, start: int) -> float:
-    return float((got.iloc[start:] - ref.iloc[start:]).abs().max())
 
 
 def test_rsi_is_wilder() -> None:

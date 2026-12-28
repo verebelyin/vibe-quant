@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "resear
 import gatechain  # noqa: E402
 
 from vibe_quant.discovery.fitness import FitnessResult, _const_backtest  # noqa: E402
+from vibe_quant.discovery.gate_chain import holdout_min_trades  # noqa: E402
 from vibe_quant.discovery.operators import (  # noqa: E402
     ConditionType,
     Direction,
@@ -122,13 +123,7 @@ def _window_factory(
 
 
 def _flat_window() -> dict[str, float | int]:
-    return {
-        "sharpe_ratio": 1.0,
-        "max_drawdown": 0.1,
-        "profit_factor": 1.5,
-        "total_trades": 20,
-        "total_return": 0.05,
-    }
+    return _window(0.05, 1.0)
 
 
 def _pass_holdout() -> dict[str, float | int]:
@@ -181,7 +176,7 @@ def test_dsr_readings_reproduce_the_contract_p_values() -> None:
 
 def test_settings_follow_the_plan_windows() -> None:
     # Both plan windows come from the real plan_windows,
-    # the config follows the plan, the pipeline derives the same sub-windows, and
+    # the config follows the plan, the pipeline derives the literal sub-windows, and
     # the study keeps the legacy DSR rule with the real bootstrap floor (not
     # GuardrailConfig's 1.0). One unknown window name is rejected.
     w3 = gatechain.settings_for("W3")
@@ -191,21 +186,15 @@ def test_settings_follow_the_plan_windows() -> None:
         ("2023-06-01", "2024-08-12"),
         ("2024-08-12", "2025-10-24"),
     ]
-    assert w3.plan.cross_windows == [
-        (1, "2023-07-01", "2025-10-24"),
-        (2, "2023-08-01", "2025-10-24"),
-    ]
-    assert len(w3.plan.wfa_windows) == 7
     assert w3.config.timeframe == "4h"
 
     w6 = gatechain.settings_for("W6")
     assert (w6.plan.train_start, w6.plan.train_end) == ("2021-01-01", "2025-08-18")
     assert (w6.plan.holdout_start, w6.plan.holdout_end) == ("2025-08-18", "2026-10-15")
-    assert w6.plan.cross_windows == []
-    assert len(w6.plan.wfa_windows) == 14
     assert w6.config.timeframe == "1d"
 
-    for settings in (w3, w6):
+    w3_cross = [(1, "2023-07-01", "2025-10-24"), (2, "2023-08-01", "2025-10-24")]
+    for settings, cross, n_wfa in ((w3, w3_cross, 7), (w6, [], 14)):
         cfg, plan = settings.config, settings.plan
         assert cfg.dsr_rule == "emax"  # the DiscoveryConfig default is q95
         assert cfg.bootstrap_min_sharpe == 0.0
@@ -215,9 +204,9 @@ def test_settings_follow_the_plan_windows() -> None:
             plan.holdout_end,
         )
         pipe = DiscoveryPipeline(cfg, backtest_fn=_null_backtest)
-        assert pipe.cross_window_ranges() == plan.cross_windows
-        assert pipe.wfa_window_ranges(cfg.start_date, cfg.end_date) == plan.wfa_windows
-        assert pipe.holdout_min_trades() == 6
+        assert pipe.cross_window_ranges() == cross
+        assert len(pipe.wfa_window_ranges(cfg.start_date, cfg.end_date)) == n_wfa
+        assert holdout_min_trades(pipe.config) == 6
 
     with pytest.raises(ValueError, match="unknown plan window"):
         gatechain.settings_for("W9")
@@ -341,7 +330,8 @@ def test_chain_rejects_when_floor_or_windows_fail() -> None:
 
     # Only the shifted windows fail (sharpe 0.4 < 0.5): chain_recent still
     # passes at both N, but chain_full must reject there
-    cw_bad = {(ws, we): _window(0.02, 0.4) for _, ws, we in settings.plan.cross_windows}
+    pipe = DiscoveryPipeline(settings.config, backtest_fn=_null_backtest)
+    cw_bad = {(ws, we): _window(0.02, 0.4) for _, ws, we in pipe.cross_window_ranges()}
     cw = _evaluate(settings, _window_factory(cw_bad, _flat_window()), flat, passing)
     assert cw["marginals"]["cross_window"] is False and cw["marginals"]["wfa"] is True
     assert cw["chain_recent"] == {1: True, 167: True}
@@ -349,7 +339,8 @@ def test_chain_rejects_when_floor_or_windows_fail() -> None:
     assert cw["chain_full"] == {1: False, 167: False}
 
     # 3/7 profitable WFA windows fail; the cross-windows still pass
-    wfa_bad = {w: _window(-0.01, 1.0) for w in list(settings.plan.wfa_windows)[3:]}
+    wfa_windows = pipe.wfa_window_ranges(settings.config.start_date, settings.config.end_date)
+    wfa_bad = {w: _window(-0.01, 1.0) for w in wfa_windows[3:]}
     wfa = _evaluate(settings, _window_factory(wfa_bad, _flat_window()), flat, passing)
     assert wfa["marginals"]["wfa"] is False and wfa["marginals"]["cross_window"] is True
     assert wfa["chain_recent"] == {1: True, 167: True}

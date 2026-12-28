@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 import subprocess
@@ -6,10 +5,6 @@ import sys
 from pathlib import Path
 
 _PATH = Path(__file__).resolve().parents[2] / "scripts/agents/hooks/context_guard.py"
-_spec = importlib.util.spec_from_file_location("context_guard", _PATH)
-assert _spec and _spec.loader
-guard = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(guard)
 
 
 def _transcript(tmp_path: Path, *contexts: int) -> Path:

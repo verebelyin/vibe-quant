@@ -30,7 +30,6 @@ from tests.unit.test_max_bars_exit import (
     _Order,
     _Position,
     _utc,
-    _write_gapped_catalog,
 )
 from tests.unit.test_screening_fill_mode import _END, _START, _write_catalog
 from vibe_quant.db.state_manager import StateManager
@@ -181,11 +180,6 @@ def _validation(
 @pytest.fixture(scope="module")
 def catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _write_catalog(tmp_path_factory.mktemp("catalog"), ("BTCUSDT", "ETHUSDT"))
-
-
-# ---------------------------------------------------------------------------
-# Identical (entry ts, exit ts) per position in both tiers
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -370,11 +364,6 @@ def test_validation_protective_fill_on_the_time_exit_release_wins(
     assert [t.exit_reason for t in result.trades] == ["signal", "end_of_data"]
 
 
-# ---------------------------------------------------------------------------
-# § 7 R10b (validation part): the own-instrument release feed is starved, then resumes
-# ---------------------------------------------------------------------------
-
-
 def test_validation_missing_detail_release_waits_for_the_next_own_bar(
     tmp_path: Path,
 ) -> None:
@@ -383,10 +372,10 @@ def test_validation_missing_detail_release_waits_for_the_next_own_bar(
     BTC's queued time exit waits for its own next 1m bar at 12:02:59.999; ETH's own
     datum at 12:00:59.999 does not release it, and no stale exit survives.
     """
-    catalog = _write_gapped_catalog(
+    catalog = _write_catalog(
         tmp_path / "catalog",
-        {"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
-        symbols=("BTCUSDT", "ETHUSDT"),
+        ("BTCUSDT", "ETHUSDT"),
+        drops={"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
     )
     dsl = _dsl("4h", name="parity_r10b", n=12)
     val, result = _validation(tmp_path / "run", catalog, dsl, symbols=("BTCUSDT", "ETHUSDT"))
@@ -432,10 +421,10 @@ def test_validation_long_detail_gap_exits_once_when_its_own_data_resumes(
     repeated submissions in the outbox cannot reverse the position, and the position
     reopened at 20:00 is still open at the run end.
     """
-    catalog = _write_gapped_catalog(
+    catalog = _write_catalog(
         tmp_path / "catalog",
-        {"BTCUSDT": set(range(_STARVED_BOUNDARY, _STARVED_BOUNDARY + 242))},
-        symbols=("BTCUSDT", "ETHUSDT"),
+        ("BTCUSDT", "ETHUSDT"),
+        drops={"BTCUSDT": set(range(_STARVED_BOUNDARY, _STARVED_BOUNDARY + 242))},
     )
     dsl = _dsl("4h", name="parity_r10b_long", n=12)
     val, result = _validation(tmp_path / "run", catalog, dsl, symbols=("BTCUSDT", "ETHUSDT"))
@@ -478,10 +467,10 @@ def test_validation_detail_that_never_resumes_leaves_the_position_open(
     release the exit. BTC stays OPEN in the cache, no BTC reduce-only order fills, and
     validation's terminal mark for it is extraction, not a time exit.
     """
-    catalog = _write_gapped_catalog(
+    catalog = _write_catalog(
         tmp_path / "catalog",
-        {"BTCUSDT": set(range(_STARVED_BOUNDARY, 5760))},
-        symbols=("BTCUSDT", "ETHUSDT"),
+        ("BTCUSDT", "ETHUSDT"),
+        drops={"BTCUSDT": set(range(_STARVED_BOUNDARY, 5760))},
     )
     dsl = _dsl("4h", name="parity_r10b_never", n=12)
     val, result = _validation(tmp_path / "run", catalog, dsl, symbols=("BTCUSDT", "ETHUSDT"))

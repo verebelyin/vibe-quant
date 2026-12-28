@@ -21,13 +21,14 @@ import numpy as np
 import pytest
 from nautilus_trader.model.enums import OrderSide, OrderType
 
-from tests.unit.fake_engine import fake_engine, fake_slippage
+from tests.unit.fake_engine import direct_venue, fake_engine, fake_slippage
 from tests.unit.test_audit_metrics_funding import empty_archive
+from tests.unit.test_screening_liquidation import ledger_net as ledger_equity_delta
 from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.launch_settings import PARSE_ORDER, LaunchSettings
 from vibe_quant.liquidation import liquidation_overlay
 from vibe_quant.liquidation.tiers import load_tier_tables
-from vibe_quant.logging.events import Event, EventType, LiquidationEvent, create_event
+from vibe_quant.logging.events import EventType, LiquidationEvent, create_event
 from vibe_quant.metrics import BarSeries
 from vibe_quant.modeled_costs import SlippageLegModel
 from vibe_quant.validation.extraction import extract_trades
@@ -398,9 +399,6 @@ def test_cross_bust_drops_the_later_position_and_equity_stays_non_negative(
     assert note["mode"] == "cross" and note["dropped"] == 1 and note["count"] == 1
 
 
-# ------------------------------------------------------------ 4. notes / multi-symbol
-
-
 # ---------------------------------------------------------- 5. LiquidationEvent / log
 
 
@@ -432,7 +430,7 @@ def test_event_log_gets_one_liquidation_event_per_hit_and_old_events_still_parse
     assert data["mark_price"] == 36000.0  # the trigger bar's low
     assert data["clearance_fee"] == pytest.approx(4000.0 - (40000.0 - LP_ISOLATED))
     assert data["margin_balance"] > 0 and data["maintenance_margin"] > 0
-    assert Event.from_dict(liq[0]).event_type == EventType.LIQUIDATION
+    assert liq[0]["event"] == EventType.LIQUIDATION.value
 
     old = create_event(
         EventType.LIQUIDATION,
@@ -449,7 +447,7 @@ def test_event_log_gets_one_liquidation_event_per_hit_and_old_events_still_parse
     assert isinstance(old, LiquidationEvent)
     assert old.ts_ns is None and old.mode is None
     assert set(old.data) == {"position_id", "symbol", "liquidation_price", "quantity", "loss"}
-    assert Event.from_dict(old.to_dict()).data == old.data
+    assert old.to_dict()["data"] == old.data
 
 
 # --------------------------------------------------- 6. run parameter plumbing
@@ -492,16 +490,16 @@ def test_validation_venue_follows_the_run_leverage_in_every_mode(tmp_path: Path)
     """
     runner = _runner(tmp_path)
     try:
-        on, _launch = runner._create_venue_config(
-            {"parameters": {"liquidation_mode": "isolated", "leverage": 20,
+        on, _launch = direct_venue(
+            runner, {"parameters": {"liquidation_mode": "isolated", "leverage": 20,
                             "initial_balance": 10000}}, None, timeframe="1h")  # fmt: skip
         assert on.default_leverage == Decimal("20")
-        off_three, _launch = runner._create_venue_config(
-            {"parameters": {"leverage": 3, "initial_balance": 10000}}, None, timeframe="1h"
+        off_three, _launch = direct_venue(
+            runner, {"parameters": {"leverage": 3, "initial_balance": 10000}}, None, timeframe="1h"
         )
         assert off_three.default_leverage == Decimal("3")
-        stored_ten, _launch = runner._create_venue_config(
-            {"parameters": {"leverage": 10, "initial_balance": 10000}}, None, timeframe="1h"
+        stored_ten, _launch = direct_venue(
+            runner, {"parameters": {"leverage": 10, "initial_balance": 10000}}, None, timeframe="1h"
         )
         assert stored_ten.default_leverage == Decimal("10")
     finally:
@@ -511,37 +509,13 @@ def test_validation_venue_follows_the_run_leverage_in_every_mode(tmp_path: Path)
 # ---------------------------------------------- funding, plumbing and the import rule
 
 
-class _FakeFunding:
-    """5 USDT paid at fixed settlement bars, counted up to and including the exit."""
-
-    def __init__(self, bars: tuple[int, ...]) -> None:
-        self.bars = bars
-
-    def accrue(
-        self,
-        instrument_id: str,
-        direction: str,
-        entry_notional: float,
-        entry_ns: int,
-        exit_ns: int | None,
-    ) -> Any:
-        from vibe_quant.validation.funding import FundingAccrual
-
-        accrual = FundingAccrual()
-        if exit_ns is None:
-            return accrual
-        accrual.payments = [(bar(i), 5.0) for i in self.bars if entry_ns < bar(i) <= exit_ns]
-        accrual.total = sum(amount for _, amount in accrual.payments)
-        return accrual
-
-
 def test_liquidated_trade_pays_funding_only_up_to_the_liquidation(
     monkeypatch: pytest.MonkeyPatch, apply_calls: list[dict[str, Any]]
 ) -> None:
     mk = {BTC: crash_marks(to=36000.0)}  # liquidated at bar 10; the strategy's exit is bar 30
     install_apply(monkeypatch, apply_calls, mk)
     result = ValidationResult(starting_balance=START_BAL)
-    funding = _FakeFunding((5, 8, 20, 40))
+    funding = _AtFunding(tuple(bar(i) for i in (5, 8, 20, 40)))
     extract_trades(
         result,
         engine_for([long_btc()], mk),  # type: ignore[arg-type]
@@ -645,19 +619,6 @@ def no_last_bars(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(ex, "load_catalog_bars", lambda *a, **kw: None)
     monkeypatch.setattr(ex, "cache_bars", lambda *a, **kw: None)
-
-
-def ledger_equity_delta(ledgers: dict[str, list[Any]]) -> float:
-    """Terminal realized equity change of the overlay ledgers (replayed like pnl_path)."""
-    from vibe_quant.metrics import LedgerBook
-
-    total = 0.0
-    for events in ledgers.values():
-        book = LedgerBook()
-        for e in events:
-            book.apply(e)
-        total += book.realized
-    return total
 
 
 def spy_ledgers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, list[Any]]]:
@@ -816,51 +777,6 @@ def test_resting_entry_and_hit_inside_one_coarse_execution_bar_is_rejected(
         go(None)  # no grid to value the liquidation on: fail closed
 
 
-def test_walk_forward_aggregate_keeps_the_cost_free_pnl_and_the_liquidation_totals(
-    monkeypatch: pytest.MonkeyPatch, apply_calls: list[dict[str, Any]]
-) -> None:
-    from vibe_quant.metrics import fee_drag
-
-    eth_pos = Pos(
-        "P-9",
-        ETH,
-        [
-            Fill(bar(3), OrderSide.SELL, 300.0, 2000.0, 5.0),
-            Fill(bar(20), OrderSide.BUY, 300.0, 1980.0, 5.0),
-        ],
-    )
-    mk = {BTC: crash_marks(to=36000.0), ETH: marks([2000.0] * 60, [2010.0] * 60)}
-    install_apply(monkeypatch, apply_calls, mk)
-    window = run([long_btc(), eth_pos], mk, mode="isolated")
-    assert window.gross_pnl > 0
-
-    agg = ValidationRunner._aggregate_walk_forward_results(
-        run_id=1, strategy_name="s", window_results=[window, window]
-    )
-    assert agg.gross_pnl == pytest.approx(2.0 * window.gross_pnl)
-    assert agg.gross_pnl == pytest.approx(
-        sum(t.net_pnl for t in agg.trades) + agg.total_fees + agg.total_slippage + agg.total_funding
-    )
-    assert fee_drag(agg.total_fees, agg.gross_pnl) == pytest.approx(
-        fee_drag(window.total_fees, window.gross_pnl)
-    )
-    note = liq_note(agg)
-    wnote = liq_note(window)
-    assert note["count"] == 2 and note["mode"] == "isolated" and note["leverage"] == 10.0
-    assert note["total_forfeited"] == pytest.approx(2.0 * wnote["total_forfeited"])
-    assert note["total_realized_pnl"] == pytest.approx(2.0 * wnote["total_realized_pnl"])
-    assert note["dropped"] == 0
-    assert note["pct_trades"] == pytest.approx(100.0 * 2 / agg.total_trades)
-    assert len(agg.liquidation_events) == 2
-    # no window used the overlay: no note
-    plain = ValidationRunner._aggregate_walk_forward_results(
-        run_id=1, strategy_name="s", window_results=[run([long_btc()], mk)]
-    )
-    assert "liquidation" not in plain.notes
-    only = run([long_btc()], mk)
-    assert plain.gross_pnl == pytest.approx(only.gross_pnl) and plain.gross_pnl != 0.0
-
-
 def test_return_moments_are_recomputed_from_the_truncated_trades(
     monkeypatch: pytest.MonkeyPatch, apply_calls: list[dict[str, Any]]
 ) -> None:
@@ -943,7 +859,7 @@ def test_zero_hit_mode_on_equals_off_in_every_field_with_a_survivor_and_funding(
     eth_open = Pos("P-ETH", ETH, [Fill(bar(3), OrderSide.BUY, 1.0, 2000.0, 1.0)], is_closed=False)
     mk = {BTC: marks([40000.0] * 60), ETH: marks([2000.0] * 60, [2010.0] * 60)}
     install_apply(monkeypatch, apply_calls, mk)
-    funding = _FakeFunding((5, 30, 59))
+    funding = _AtFunding(tuple(bar(i) for i in (5, 30, 59)))
 
     def go(mode: str) -> ValidationResult:
         res = ValidationResult(starting_balance=START_BAL)
@@ -1352,7 +1268,7 @@ def test_a_raw_fill_at_the_run_end_fails_closed_instead_of_liquidating_there(
 
 def _cross_liquidation_run(db: Path, *, start: str, end: str) -> int:
     """A 1m BTC+ETH validation run launched with ``liquidation_mode="cross"``."""
-    from vibe_quant.db import StateManager
+    from vibe_quant.db.state_manager import StateManager
 
     state = StateManager(db)
     try:
@@ -1415,7 +1331,6 @@ def _extract_end_fill_window(
         bt_result=bt,  # type: ignore[arg-type]
         engine=engine_for(positions, mk),  # type: ignore[arg-type]
         venue_config=venue,  # type: ignore[arg-type]
-        primary_timeframe="1m",
         run_start_date="2024-01-01T01:40:00",
         run_end_date=END,
         execution_timeframe="1m",
@@ -1429,7 +1344,7 @@ def test_a_raw_fill_at_the_run_end_surfaces_as_a_failed_validation_run(
 ) -> None:
     """The R6b refusal reaches the user as a FAILED run whose error message names the run end,
     through the runner's own extraction path (only the NT engine run is replaced)."""
-    from vibe_quant.db import StateManager
+    from vibe_quant.db.state_manager import StateManager
 
     end_ns = date_to_ns(END)
     assert end_ns is not None
@@ -1506,66 +1421,6 @@ def test_a_position_without_a_valuation_horizon_is_funded_only_before_the_run_en
     (trade,) = res.trades
     assert trade.exit_reason == "liquidation" and trade.funding_fees == 0.0
     assert trade.net_pnl == pytest.approx(-4020.0)
-
-
-def test_a_walk_forward_window_refused_by_the_guard_fails_the_whole_run_without_an_aggregate(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Walk-forward, 3 windows: the 2nd one's extraction hits the R6b refusal (a raw fill at
-    exactly its end). The run must end FAILED with that message persisted, and no aggregate of
-    the other windows may be stored as if the run had completed."""
-    from datetime import date
-
-    from vibe_quant.db import StateManager
-
-    end_ns = date_to_ns(END)
-    assert end_ns is not None
-    mk = _end_fill_marks()
-    real_apply_with_marks(monkeypatch, mk)
-
-    db = tmp_path / "wf_r6b.db"
-    run_id = _cross_liquidation_run(db, start="2024-01-01", end="2024-01-29")
-    runner = _offline_runner(monkeypatch, db, tmp_path)
-    windows: list[str] = []
-
-    def fake_backtest(**kw: Any) -> ValidationResult:
-        windows.append(str(kw["run_config"]["start_date"]))
-        # the 2nd window is the R6b one; the others are a clean BTC round trip (no hit:
-        # margin 150 > MM 144.6)
-        positions = _end_fill_positions(end_ns) if len(windows) == 2 else [long_btc()]
-        return _extract_end_fill_window(runner, kw, positions, mk, catalog_path=tmp_path)
-
-    monkeypatch.setattr(runner, "_run_backtest", fake_backtest)
-    assert (
-        len(
-            runner._build_walk_forward_windows(
-                range_start=date(2024, 1, 1),
-                range_end=date(2024, 1, 29),
-                train_days=7,
-                test_days=7,
-                step_days=7,
-            )
-        )
-        == 3
-    )
-    try:
-        with pytest.raises(ValidationRunnerError, match=rf"ValueError: .*{end_ns}"):
-            runner.run_walk_forward(run_id, train_days=7, test_days=7, step_days=7)
-    finally:
-        runner.close()
-
-    assert len(windows) == 2  # stopped at the refused window
-    state = StateManager(db)
-    try:
-        row = state.get_backtest_run(run_id)
-        stored = state.get_backtest_result(run_id)
-    finally:
-        state.close()
-    assert row is not None and row["status"] == "failed"
-    assert str(row["error_message"]).startswith("ValueError: ") and str(end_ns) in str(
-        row["error_message"]
-    )
-    assert stored is None  # no aggregate of the surviving windows
 
 
 def test_cost_edge_truncated(

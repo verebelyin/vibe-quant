@@ -1,9 +1,8 @@
 """Persisted ``backtest_results.notes`` bytes and reader outcomes.
 
-The three writers outside discovery and :mod:`vibe_quant.db.result_notes` -- the
-screening compiler-version stamp, the validation single-window dumps and the
-walk-forward aggregate dump -- must store exactly the bytes they stored before
-the codec move. ``persisted_notes_golden.json`` was captured ONCE on the unmoved
+The two writers outside discovery and :mod:`vibe_quant.db.result_notes` -- the
+screening compiler-version stamp and the validation single-window dumps -- must
+store exactly the bytes they stored before the codec move. ``persisted_notes_golden.json`` was captured ONCE on the unmoved
 base (d6e00dbd) from the real writers; a mismatch means the refactor moved a
 note. The reader tests pin the same base behaviour for the two notes readers
 (``_reference_from_discovery_notes``, ``_mtm_columns_from_notes``).
@@ -16,11 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_dsr_cumulative_n import _series
-from tests.unit.test_multi_seed_mtm_notes import (
-    _champion_entry_notes,
-    _pooled_multi_seed_result,
-)
+from tests.unit.test_validation_runner import _make_mock_result
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.overfitting.pipeline import OverfittingPipeline
 from vibe_quant.screening.__main__ import _store_compiler_version
@@ -28,7 +23,7 @@ from vibe_quant.validation.consistency import (
     ScreeningReference,
     _reference_from_discovery_notes,
 )
-from vibe_quant.validation.runner import TradeRecord, ValidationResult, ValidationRunner
+from vibe_quant.validation.runner import ValidationRunner
 
 GOLDEN = json.loads(
     (
@@ -63,44 +58,6 @@ LITERAL_NOTES = (
 )
 
 
-def _mock_result(run_id: int, strategy_name: str) -> ValidationResult:
-    """Deterministic result: fixed values only, so ``notes`` cannot carry wall-clock noise."""
-    return ValidationResult(
-        run_id=run_id,
-        strategy_name=strategy_name,
-        starting_balance=1000.0,
-        total_return=0.052,
-        sharpe_ratio=1.4,
-        sortino_ratio=1.8,
-        max_drawdown=0.08,
-        total_trades=15,
-        winning_trades=9,
-        losing_trades=6,
-        win_rate=0.6,
-        profit_factor=1.5,
-        total_fees=45.0,
-        total_funding=12.0,
-        total_slippage=8.0,
-        trades=[
-            TradeRecord(
-                symbol="BTCUSDT-PERP",
-                direction="LONG",
-                leverage=10,
-                entry_time="2025-01-10T08:00:00Z",
-                exit_time="2025-01-10T14:00:00Z",
-                entry_price=42000.0,
-                exit_price=42500.0,
-                quantity=0.1,
-                entry_fee=2.1,
-                exit_fee=2.125,
-                net_pnl=45.775,
-                gross_pnl=50.0,
-                exit_reason="take_profit",
-            )
-        ],
-    )
-
-
 def _strategy_and_run(db_path: Path) -> int:
     state = StateManager(db_path)
     strategy_id = state.create_strategy(name="test_strategy", dsl_config=DSL, description="Test")
@@ -124,14 +81,6 @@ def _stored_notes(db_path: Path, run_id: int) -> str:
     state.close()
     assert stored is not None
     return str(stored["notes"])
-
-
-@pytest.fixture
-def no_catalog_clamp(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fakes run no engine, so skip the catalog coverage clamp (as the runner tests do)."""
-    monkeypatch.setattr(
-        ValidationRunner, "_clamp_run_window", lambda self, run_config, tf: (run_config, None)
-    )
 
 
 class TestPersistedNotesBytes:
@@ -164,35 +113,13 @@ class TestPersistedNotesBytes:
         db_path = tmp_path / "single.db"
         run_id = _strategy_and_run(db_path)
         runner = ValidationRunner(db_path=db_path, logs_path=tmp_path / "logs_single")
-        runner._run_backtest = lambda **kw: _mock_result(  # type: ignore[assignment]
+        runner._run_backtest = lambda **kw: _make_mock_result(  # type: ignore[assignment]
             int(kw["run_id"]), str(kw["strategy_name"])
         )
         runner.run(run_id=run_id)
         runner.close()
 
         assert _stored_notes(db_path, run_id) == GOLDEN["validation_single_window"]
-
-    def test_walk_forward_aggregate_keeps_the_persisted_notes_bytes(
-        self, tmp_path: Path, no_catalog_clamp: None
-    ) -> None:
-        db_path = tmp_path / "walk.db"
-        run_id = _strategy_and_run(db_path)
-        runner = ValidationRunner(db_path=db_path, logs_path=tmp_path / "logs_walk")
-        windows: list[int] = []
-
-        def _fake_backtest(**kw: object) -> ValidationResult:
-            windows.append(1)
-            result = _mock_result(int(kw["run_id"]), str(kw["strategy_name"]))
-            result.total_return = 0.01 * len(windows)
-            result.sharpe_ratio = 1.0 + len(windows)
-            return result
-
-        runner._run_backtest = _fake_backtest  # type: ignore[assignment]
-        runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
-        runner.close()
-
-        assert len(windows) == 3
-        assert _stored_notes(db_path, run_id) == GOLDEN["validation_walk_forward"]
 
 
 DISCOVERY_NOTES = (
@@ -343,15 +270,3 @@ class TestMtmNotesReader:
         pipeline = OverfittingPipeline(tmp_path / "mtm.db")
 
         assert pipeline._mtm_columns_from_notes(notes) == MTM_NONE
-
-    def test_reads_the_multi_seed_producers_record(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """The real producer's pooled note keeps the record the reader consumes."""
-        result = _pooled_multi_seed_result(monkeypatch, _series(5.0))
-        notes_json = json.dumps(_champion_entry_notes(result))
-        pipeline = OverfittingPipeline(tmp_path / "mtm.db")
-
-        columns = pipeline._mtm_columns_from_notes(notes_json)
-
-        assert all(value is not None for value in columns.values())

@@ -12,7 +12,7 @@ enums are used, because the extractors compare against them.
 ``positions()`` returns every fake position (``position_snapshots()`` stays
 empty), ``bar_types()`` lists the configured bar-type keys, ``bars(bar_type)``
 returns the bars of one bar type (and, like NT 1.231, raises ``TypeError`` when
-called without one), and ``orders()`` returns ``orders``. ``trader`` exists only
+called without one), and ``orders()`` returns the empty list. ``trader`` exists only
 when ``strategies`` is not ``None`` (an engine without a trader is a supported
 case).
 """
@@ -141,7 +141,6 @@ class FakePosition:
 def fake_engine(
     positions: list[FakePosition],
     bars_by_type: dict[str, list[Any]] | None = None,
-    orders: Any = (),
     strategies: list[Any] | None = None,
     *,
     bars_fallback: list[Any] | None = None,
@@ -153,7 +152,6 @@ def fake_engine(
         bars_by_type: bar-type string -> bars (objects with ``bar_type``,
             ``ts_init``, ``open``, ``high``, ``low``, ``close``, ``volume``).
             ``None`` -> no bars: the mark-to-market path is unavailable.
-        orders: what ``cache.orders()`` returns (unused by mode-off extraction).
         strategies: when not ``None``, ``engine.trader.strategies()`` returns it;
             ``None`` leaves the engine without a ``trader`` attribute.
         bars_fallback: bars served for a bar type absent from ``bars_by_type``.
@@ -174,7 +172,7 @@ def fake_engine(
         position_snapshots=lambda position_id=None, account_id=None: [],
         bar_types=lambda: list(groups),
         bars=cache_bars,
-        orders=lambda: list(orders),
+        orders=lambda: [],
     )
     engine = SimpleNamespace(kernel=SimpleNamespace(cache=cache), cache=cache)
     if strategies is not None:
@@ -186,7 +184,6 @@ def fake_bt_result(
     total_positions: int = 0,
     stats_pnls: dict[str, dict[str, float]] | None = None,
     stats_returns: dict[str, float] | None = None,
-    elapsed_time: float = 0.0,
 ) -> Any:
     """NT ``BacktestResult`` stub with deterministic (deliberately non-zero) stats."""
     if stats_pnls is None:
@@ -212,7 +209,7 @@ def fake_bt_result(
         total_positions=total_positions,
         total_orders=0,
         total_events=0,
-        elapsed_time=elapsed_time,
+        elapsed_time=0.0,
         stats_pnls=stats_pnls,
         stats_returns=stats_returns,
     )
@@ -222,7 +219,6 @@ def fake_venue(
     slippage: float = 0.0,
     balance: float = 1000.0,
     leverage: int = 10,
-    fee_schedule: Any = None,
 ) -> Any:
     """Validation ``VenueConfig`` stub.
 
@@ -230,7 +226,7 @@ def fake_venue(
     SPEC estimator charged by the extraction active, a positive value makes the
     engine model slippage so the extraction charges none.
     """
-    schedule = FeeSchedule() if fee_schedule is None else fee_schedule
+    schedule = FeeSchedule()
     return SimpleNamespace(
         starting_balance_usdt=balance,
         default_leverage=leverage,
@@ -243,7 +239,6 @@ def fake_venue(
 def fake_slippage(
     prob_slippage: float = 0.0,
     *,
-    impact_coefficient: float = 0.1,
     stats: dict[str, Any] | None = None,
 ) -> SlippageLegModel:
     """The SPEC slippage legs the validation extractor is handed (design-costs T3).
@@ -254,5 +249,16 @@ def fake_slippage(
     """
     from vibe_quant.validation.fill_model import SlippageEstimator
 
-    estimator = None if prob_slippage > 0.0 else SlippageEstimator(impact_coefficient)
+    estimator = None if prob_slippage > 0.0 else SlippageEstimator(0.1)
     return SlippageLegModel(estimator=estimator, stats=dict(stats or {}))
+
+
+def direct_venue(
+    runner: Any, run_config: dict[str, Any], latency_preset: Any = None, **kwargs: Any
+) -> tuple[Any, Any]:
+    """``runner._create_venue_config`` on the launch fields a validation run parses first."""
+    from vibe_quant.launch_settings import PARSE_ORDER
+    from vibe_quant.validation.runner import _launch_params, _parse_launch_fields
+
+    pre = _parse_launch_fields(_launch_params(run_config), PARSE_ORDER["validation_pre_detail"])
+    return runner._create_venue_config(run_config, latency_preset, pre=pre, **kwargs)  # type: ignore[no-any-return]

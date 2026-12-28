@@ -30,7 +30,6 @@ from vibe_quant.data.catalog import create_instrument
 from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name, compiler_version_hash
 from vibe_quant.dsl.compute_builtins import compute_ichimoku
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.nt_compat import retain_log_guard
 
 _IID = "BTCUSDT-PERP.BINANCE"
 _H = 3_600_000_000_000
@@ -57,10 +56,14 @@ def _hour_bars(closes: list[float]) -> list[Bar]:
 
 
 def _run(
-    dsl: dict[str, Any], bars: list[Bar], probe_mixin: type | None = None, **config: Any
+    dsl: dict[str, Any],
+    bars: list[Bar],
+    probe_mixin: type | None = None,
+    *,
+    symbol: str = "BTCUSDT",
+    **config: Any,
 ) -> Any:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -69,13 +72,13 @@ def _run(
         default_leverage=Decimal("10"),
         bar_execution=True,
     )
-    engine.add_instrument(create_instrument("BTCUSDT"))
+    engine.add_instrument(create_instrument(symbol))
     engine.add_data(bars)
     module = StrategyCompiler().compile_to_module(validate_strategy_dict(dsl))
     cn = _to_class_name(dsl["name"])
     base = getattr(module, f"{cn}Strategy")
     cls = type("Probe", (probe_mixin, base), {}) if probe_mixin else base
-    strat = cls(getattr(module, f"{cn}Config")(instrument_id=_IID, **config))
+    strat = cls(getattr(module, f"{cn}Config")(instrument_id=f"{symbol}-PERP.BINANCE", **config))
     engine.add_strategy(strat)
     engine.run()
     engine.dispose()
@@ -248,5 +251,6 @@ def test_compiler_version_hash_covers_all_runtime_sources(monkeypatch: pytest.Mo
         "schema.py",
         "kama.py",
         "frama.py",
+        "utils.py",
     ):
         assert name in read

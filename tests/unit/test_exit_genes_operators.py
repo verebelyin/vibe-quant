@@ -7,11 +7,11 @@ every operator, and its legacy SL/TP fields stay pinned.
 
 from __future__ import annotations
 
-import dataclasses
 import random
 
 import pytest
 
+from tests.unit.test_exit_genes_dsl import _block, _chrom
 from vibe_quant.discovery.distance import chromosome_distance
 from vibe_quant.discovery.exit_genes import (
     ATR_PERIOD,
@@ -29,10 +29,8 @@ from vibe_quant.discovery.exit_genes import (
 from vibe_quant.discovery.fitness import chromosome_sl_tp_penalty
 from vibe_quant.discovery.genome import chromosome_to_dsl
 from vibe_quant.discovery.operators import (
-    ConditionType,
     Direction,
     StrategyChromosome,
-    StrategyGene,
     _random_chromosome,
     crossover,
     initialize_population,
@@ -45,32 +43,6 @@ TF = "4h"
 ALL_DIRECTIONS = (Direction.LONG, Direction.SHORT, Direction.BOTH)
 
 
-def _gene(period: float = 14.0) -> StrategyGene:
-    return StrategyGene("RSI", {"period": period}, ConditionType.LT, 30.0)
-
-
-def _block(
-    stop: str, stop_v: float | None, target: str, target_v: float | None, atr: int | None = None
-) -> ExitBlock:
-    return canonical_block(ExitBlock(stop, stop_v, target, target_v, atr))  # type: ignore[arg-type]
-
-
-def _chrom(
-    direction: Direction, rules: ExitRules | None, *, sl: float = 2.0, tp: float = 3.0
-) -> StrategyChromosome:
-    both = direction == Direction.BOTH
-    return StrategyChromosome(
-        entry_genes=[_gene()],
-        exit_genes=[_gene(10.0)],
-        stop_loss_pct=sl,
-        take_profit_pct=tp,
-        direction=direction,
-        short_entry_genes=[_gene(9.0)] if both else [],
-        short_exit_genes=[_gene(8.0)] if both else [],
-        exit_rules=rules,
-    )
-
-
 def _assert_pinned(chrom: StrategyChromosome) -> None:
     assert chrom.stop_loss_pct == 2.0
     assert chrom.take_profit_pct == 3.0
@@ -78,11 +50,6 @@ def _assert_pinned(chrom: StrategyChromosome) -> None:
     assert chrom.stop_loss_short_pct is None
     assert chrom.take_profit_long_pct is None
     assert chrom.take_profit_short_pct is None
-
-
-# ---------------------------------------------------------------------------
-# R2: the legacy genome space draws nothing new
-# ---------------------------------------------------------------------------
 
 
 def test_legacy_genome_draws_nothing_new() -> None:
@@ -104,11 +71,6 @@ def test_legacy_genome_draws_nothing_new() -> None:
     assert sum(distances) == 0.9081948591097073
     assert sum(penalties) == 0.036729284986165726
     assert all(c.exit_rules is None for c in pop + kids)
-
-
-# ---------------------------------------------------------------------------
-# Draw order (design 2.2): a seeded extended run replays
-# ---------------------------------------------------------------------------
 
 
 _STOP_RANGE = {"fixed_pct": (0.5, 10.0), "atr_fixed": (1.0, 6.0), "atr_trailing": (1.0, 6.0)}
@@ -138,16 +100,10 @@ def _replay_rules(ref: random.Random, *, both: bool) -> ExitRules:
 )
 @pytest.mark.parametrize("direction", ALL_DIRECTIONS)
 def test_random_rules_draw_order_is_pinned(direction: Direction) -> None:
-    """Replaying the documented draw order by hand gives the same rules for 60 seeds."""
     for seed in range(60):
         random.seed(seed)
         got = random_rules(direction, TF)
         assert got == _replay_rules(random.Random(seed), both=direction == Direction.BOTH)
-
-
-# ---------------------------------------------------------------------------
-# R4c: legacy fields of an extended genome are dead and pinned
-# ---------------------------------------------------------------------------
 
 
 def test_legacy_fields_pinned() -> None:
@@ -177,10 +133,6 @@ def test_legacy_fields_pinned() -> None:
     for c in produced:
         _assert_pinned(c)
 
-
-# ---------------------------------------------------------------------------
-# R7: validity
-# ---------------------------------------------------------------------------
 
 _GOOD = _block("atr_fixed", 2.0, "fixed_pct", 4.0, 14)
 
@@ -227,11 +179,6 @@ def test_validity_rules(direction: Direction, rules: ExitRules, needle: str) -> 
     problems = rules_problems(rules, direction)
     assert any(needle in p for p in problems), problems
     assert not is_valid_chromosome(_chrom(direction, rules))
-
-
-# ---------------------------------------------------------------------------
-# R8: operators keep every child valid and renderable
-# ---------------------------------------------------------------------------
 
 
 def _assert_child_ok(child: StrategyChromosome) -> None:
@@ -325,8 +272,6 @@ def test_crossover_to_both_copies_long_block_to_short() -> None:
     ra = ExitRules(_block("atr_trailing", 2.0, "none", None, 14), None, 12)
     rb = ExitRules(_block("fixed_pct", 3.0, "fixed_pct", 6.0), None, None)
     a, b = _chrom(Direction.BOTH, ra), _chrom(Direction.BOTH, rb)
-    a.exit_rules = dataclasses.replace(ra, short=None)
-    b.exit_rules = dataclasses.replace(rb, short=None)
     random.seed(2)
     saw_both = 0
     for _ in range(200):
@@ -353,11 +298,6 @@ def test_rules_from_legacy_keeps_each_sides_effective_exit() -> None:
     rules = rules_from_legacy(both)
     assert rules.long == ExitBlock("fixed_pct", 4.0, "fixed_pct", 12.0, None)
     assert rules.short == ExitBlock("fixed_pct", 7.0, "fixed_pct", 6.0, None)
-
-
-# ---------------------------------------------------------------------------
-# R9: the penalty reads the rendered DSL
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

@@ -16,55 +16,23 @@ values, and a launch body that carries one is a 422 naming the path
 by the shared parser (R5) and by the validation runner (R7, where a stored NaN reached
 through the parameters JSON fails the run).
 
-regression: vibe-quant-zpbmo
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 
 ENDPOINTS = ("screening", "validation")
 
 BALANCE_MESSAGE = "parameters.initial_balance: initial_balance must be a whole number in"
-
-
-@pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr, tmp_db
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 def _body(state: StateManager, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -94,11 +62,11 @@ async def _post(ac: AsyncClient, endpoint: str, body: dict[str, Any]):
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 async def test_invalid_initial_balance_is_422_and_never_launches(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager, Path],
+    client: tuple[AsyncClient, StateManager, BacktestJobManager],
     endpoint: str,
 ) -> None:
     """422 naming the parameter, no run row, and Popen is not called."""
-    ac, state, job_mgr, _db = client
+    ac, state, job_mgr = client
     before = _run_count(state)
 
     with (
@@ -124,13 +92,13 @@ async def test_invalid_initial_balance_is_422_and_never_launches(
     ],
 )
 async def test_valid_initial_balance_launches_and_is_stored_unchanged(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager, Path],
+    client: tuple[AsyncClient, StateManager, BacktestJobManager],
     endpoint: str,
     value: object,
     stored: object,
 ) -> None:
     """A valid balance is accepted and stored exactly as sent."""
-    ac, state, job_mgr, _db = client
+    ac, state, job_mgr = client
 
     with (
         patch.object(job_mgr, "is_process_alive", return_value=True),
@@ -147,10 +115,10 @@ async def test_valid_initial_balance_launches_and_is_stored_unchanged(
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 async def test_absent_initial_balance_still_launches(
-    client: tuple[AsyncClient, StateManager, BacktestJobManager, Path], endpoint: str
+    client: tuple[AsyncClient, StateManager, BacktestJobManager], endpoint: str
 ) -> None:
     """The key is optional; a missing key means the 1000 default at run time."""
-    ac, state, job_mgr, _db = client
+    ac, state, job_mgr = client
 
     with (
         patch.object(job_mgr, "is_process_alive", return_value=True),

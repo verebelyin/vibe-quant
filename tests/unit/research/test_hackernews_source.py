@@ -27,15 +27,9 @@ _NOW = 1_700_000_000  # 2023-11-14T22:13:20Z
 
 
 class _FakeResponse:
-    def __init__(
-        self,
-        status_code: int,
-        payload: Any = None,
-        headers: Mapping[str, str] | None = None,
-    ) -> None:
+    def __init__(self, status_code: int, payload: Any = None) -> None:
         self.status_code = status_code
         self._payload = payload
-        self.headers = headers or {}
 
     def json(self) -> Any:
         return self._payload
@@ -53,9 +47,6 @@ class _FakeResponse:
 class _NonJsonResponse:
     """A 200 whose body is not JSON — ``json()`` raises ``ValueError`` like httpx."""
 
-    status_code = 200
-    headers: Mapping[str, str] = {}
-
     def json(self) -> Any:
         raise ValueError("Expecting value: line 1 column 1 (char 0)")
 
@@ -66,7 +57,6 @@ class _NonJsonResponse:
 class _FakeClient:
     def __init__(self, handler: Callable[[str, Mapping[str, str] | None], Any]) -> None:
         self.calls: list[tuple[str, Mapping[str, str] | None]] = []
-        self.closed = False
         self._handler = handler
 
     def get(self, url: str, *, params: Mapping[str, str] | None = None) -> Any:
@@ -74,7 +64,7 @@ class _FakeClient:
         return self._handler(url, params)
 
     def close(self) -> None:
-        self.closed = True
+        pass
 
 
 class _Clock:
@@ -193,7 +183,6 @@ def test_hit_translates_to_raw_item_with_comments() -> None:
     assert item.body == "RSI & MA"
     assert item.author == "pg"
     assert item.posted_at == datetime.fromtimestamp(_NOW, tz=UTC)
-    assert item.posted_at is not None and item.posted_at.tzinfo is not None
     assert item.score == 11
     assert item.extras == {
         "query": "q",

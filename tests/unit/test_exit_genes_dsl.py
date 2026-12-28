@@ -49,13 +49,15 @@ def _gene(period: float = 14.0) -> StrategyGene:
     )
 
 
-def _chrom(direction: Direction, rules: ExitRules | None) -> StrategyChromosome:
+def _chrom(
+    direction: Direction, rules: ExitRules | None, *, sl: float = 2.0, tp: float = 3.0
+) -> StrategyChromosome:
     both = direction == Direction.BOTH
     return StrategyChromosome(
         entry_genes=[_gene()],
         exit_genes=[_gene(10.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=3.0,
+        stop_loss_pct=sl,
+        take_profit_pct=tp,
         direction=direction,
         short_entry_genes=[_gene(9.0)] if both else [],
         short_exit_genes=[_gene(8.0)] if both else [],
@@ -64,7 +66,11 @@ def _chrom(direction: Direction, rules: ExitRules | None) -> StrategyChromosome:
 
 
 def _block(
-    stop: str, stop_v: float | None, target: str, target_v: float | None, atr: int | None
+    stop: str,
+    stop_v: float | None,
+    target: str,
+    target_v: float | None,
+    atr: int | None = None,
 ) -> ExitBlock:
     return canonical_block(
         ExitBlock(
@@ -155,7 +161,6 @@ def test_every_gene_reaches_generated_code(stop: str, target: str, variant: int)
 
 
 def test_no_time_exit_when_max_bars_none() -> None:
-    """max_bars None renders no max_bars_in_trade and no bar counter branch."""
     block = _block("fixed_pct", 3.0, "fixed_pct", 4.0, None)
     dsl, src = _compile(_chrom(Direction.SHORT, ExitRules(long=block, short=None, max_bars=None)))
     assert "max_bars_in_trade" not in dsl
@@ -206,7 +211,6 @@ def test_both_sides_render_their_own_blocks() -> None:
 
 
 def test_both_short_block_gets_its_own_atr() -> None:
-    """Long and short ATR periods stay separate indicators (exit_atr vs exit_atr_short)."""
     long_b = _block("atr_fixed", 2.0, "fixed_pct", 4.0, 14)
     short_b = _block("fixed_pct", 3.0, "atr_fixed", 2.0, 7)
     dsl, src = _compile(
@@ -401,7 +405,6 @@ def test_round_trip_and_bad_shapes() -> None:
 
 
 def test_edges_of_value_ranges_are_valid_and_just_outside_is_not() -> None:
-    """Both ends of each type's range pass; one step outside fails (equality edges)."""
     cases = [
         ("fixed_pct", "stop_value", 0.5, 10.0),
         ("atr_fixed", "stop_value", 1.0, 6.0),
@@ -460,7 +463,6 @@ def test_edges_of_value_ranges_are_valid_and_just_outside_is_not() -> None:
 
 
 def test_problems_name_direction_and_canonical_violations() -> None:
-    """The GA refuses an exit_rules problem; BOTH needs a short block, LONG forbids one."""
     block = _block("fixed_pct", 3.0, "fixed_pct", 4.0, None)
     assert rules_problems(ExitRules(block, None, None), Direction.BOTH) == [
         "exit_rules.short: required for direction=both"
@@ -473,4 +475,3 @@ def test_problems_name_direction_and_canonical_violations() -> None:
         "not canonical" in p
         for p in rules_problems(ExitRules(non_canonical, None, None), Direction.LONG)
     )
-    assert not is_valid_chromosome(_chrom(Direction.BOTH, ExitRules(block, None, None)))

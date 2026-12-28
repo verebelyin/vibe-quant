@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from vibe_quant.dsl.parser import strategy_to_dict
+from tests.unit.test_audit_dsl_translator import _cfg
 from vibe_quant.dsl.schema import StrategyDSL
 from vibe_quant.dsl.translator import translate_dsl_config
 
@@ -27,22 +27,9 @@ def _base_dsl(**overrides: Any) -> dict[str, Any]:
 
 
 def _editor_cfg(**risk_overrides: Any) -> dict[str, Any]:
-    risk: dict[str, Any] = {
-        "stop_loss": {"type": "fixed_pct", "value": 2},
-        "take_profit": {"type": "fixed_pct", "value": 4},
-        "position_sizing": {"type": "percent_equity", "value": 10},
-    }
-    risk.update(risk_overrides)
-    return {
-        "general": {"strategy_type": "momentum", "symbols": ["BTCUSDT"], "timeframe": "1h"},
-        "indicators": [{"type": "RSI", "params": {"period": 14}}],
-        "conditions": {
-            "entry": [{"left": "RSI(14)", "operator": "<", "right": "30"}],
-            "exit": [{"left": "RSI(14)", "operator": ">", "right": "70", "logic": None}],
-        },
-        "risk": risk,
-        "time": {},
-    }
+    cfg = _cfg()
+    cfg["risk"].update(risk_overrides)
+    return cfg
 
 
 @pytest.mark.parametrize(
@@ -91,14 +78,14 @@ def test_input_classes_invalid(value: Any, err_type: str) -> None:
 def test_absent_is_none_and_omitted() -> None:
     absent = StrategyDSL(**_base_dsl())
     assert absent.max_bars_in_trade is None
-    assert "max_bars_in_trade" not in strategy_to_dict(absent)
+    assert "max_bars_in_trade" not in absent.model_dump(exclude_none=True)
 
     explicit_null = StrategyDSL(**_base_dsl(max_bars_in_trade=None))
     assert explicit_null.max_bars_in_trade is None
-    assert "max_bars_in_trade" not in strategy_to_dict(explicit_null)
+    assert "max_bars_in_trade" not in explicit_null.model_dump(exclude_none=True)
 
     present = StrategyDSL(**_base_dsl(max_bars_in_trade=12))
-    assert strategy_to_dict(present)["max_bars_in_trade"] == 12
+    assert present.model_dump(exclude_none=True)["max_bars_in_trade"] == 12
 
 
 def test_translator_maps_risk_max_bars() -> None:

@@ -13,15 +13,18 @@ adapter, so every assertion is about the value the engine is actually handed.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
-from vibe_quant.db.state_manager import StateManager
+import pytest
+
+from tests.unit.test_discovery_notes_golden import MOCK_ARGV
+from tests.unit.test_run_discovery import _seeded_run
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 from vibe_quant.discovery import pooling, run
 from vibe_quant.discovery.run_spec import build_parser
 from vibe_quant.fees import FeeSchedule
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.sizing_settings import SizingSettings
@@ -31,32 +34,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-_BASE_ARGV = [
-    "--mock", "--seed", "7", "--population-size", "6", "--max-generations", "2",
-    "--max-workers", "-1", "--start-date", "2024-01-01", "--end-date", "2025-01-01",
-    "--timeframe", "4h", "--symbols", "BTCUSDT",
-]  # fmt: skip
-
-
 def _args(run_id: int, extra: list[str] | None = None) -> argparse.Namespace:
-    return build_parser().parse_args([*_BASE_ARGV, *(extra or []), "--run-id", str(run_id)])
-
-
-def _seeded_run(
-    db: Path, parameters: dict[str, object] | None = None
-) -> tuple[StateManager, BacktestJobManager, int]:
-    state = StateManager(db)
-    jobs = BacktestJobManager(db)
-    run_id = state.create_backtest_run(
-        None, "discovery", ["BTCUSDT"], "4h", "2024-01-01", "2024-06-01", parameters or {}
-    )
-    jobs.conn.execute(
-        """INSERT INTO background_jobs (run_id, pid, job_type, status)
-           VALUES (?, ?, 'discovery', 'running')""",
-        (run_id, os.getpid()),
-    )
-    jobs.conn.commit()
-    return state, jobs, run_id
+    return build_parser().parse_args([*MOCK_ARGV, *(extra or []), "--run-id", str(run_id)])
 
 
 @dataclass(frozen=True)
@@ -65,9 +44,6 @@ class _RecordingBacktests:
 
     launches: list[LaunchSettings] = field(default_factory=list)
     mock: bool = True
-
-    def data_available(self, symbols: list[str]) -> bool:
-        return True
 
     def cell_fns(
         self,
@@ -98,10 +74,6 @@ class _RecordingBacktests:
             needs_factory=needs_factory,
             evaluator=evaluator,
         )
-
-    def nt_fn(self, *, launch: LaunchSettings, **kwargs: object) -> object:
-        self.launches.append(launch)
-        return run.MockBacktests().nt_fn(launch=launch, **kwargs)  # type: ignore[arg-type]
 
 
 def _drive(
@@ -139,6 +111,23 @@ def test_grid_with_cap_above_10_still_launches(tmp_path: Path) -> None:
         assert launch.sizing.max_margin_pct == 0.5
         row = state.get_backtest_run(run_id)
         assert row is not None and row["status"] == "completed"
+    finally:
+        state.close()
+        jobs.close()
+
+
+@pytest.mark.parametrize("stored", [[], False])
+def test_stored_parameters_that_are_not_an_object_fail_the_run(
+    tmp_path: Path, stored: object
+) -> None:
+    """The entry order comes from them; a malformed row never becomes "market"."""
+    exit_code, launches, state, jobs, run_id = _drive(
+        tmp_path, [], cast("dict[str, object]", stored)
+    )
+    try:
+        row = state.get_backtest_run(run_id)
+        assert exit_code == 1 and launches == []
+        assert row is not None and row["status"] == "failed"
     finally:
         state.close()
         jobs.close()
@@ -190,7 +179,13 @@ def test_non_grid_cap_above_leverage_fails_before_the_engine(tmp_path: Path) -> 
         jobs.close()
 
 
-def test_non_grid_forwards_the_run_launch(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("parameters", "entry_order"),
+    [({"entry_order": "market"}, "market"), ({"entry_order": "limit"}, "limit")],
+)
+def test_non_grid_forwards_the_run_launch(
+    tmp_path: Path, parameters: dict[str, object], entry_order: str
+) -> None:
     """The non-grid launch is exactly the spec's settings plus the run row's entry order."""
     exit_code, launches, state, jobs, _run_id = _drive(
         tmp_path,
@@ -202,7 +197,7 @@ def test_non_grid_forwards_the_run_launch(tmp_path: Path) -> None:
             "--max-position-pct", "2",
             "--risk-per-trade", "0.01",
         ],
-        {"entry_order": "market"},
+        parameters,
     )  # fmt: skip
     try:
         assert exit_code == 0
@@ -211,36 +206,7 @@ def test_non_grid_forwards_the_run_launch(tmp_path: Path) -> None:
                 fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
                 liquidation=LiquidationSettings(mode="isolated", leverage=5.0),
                 sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
-                entry_order="market",
-            )
-        ]
-    finally:
-        state.close()
-        jobs.close()
-
-
-def test_non_grid_forwards_the_run_rows_entry_order(tmp_path: Path) -> None:
-    """``entry_order`` comes from the run row's parameters, not from the spec."""
-    exit_code, launches, state, jobs, _run_id = _drive(
-        tmp_path,
-        [
-            "--fee-tier", "VIP0",
-            "--no-bnb-discount",
-            "--leverage", "5",
-            "--liquidation-mode", "isolated",
-            "--max-position-pct", "2",
-            "--risk-per-trade", "0.01",
-        ],
-        {"entry_order": "limit"},
-    )  # fmt: skip
-    try:
-        assert exit_code == 0
-        assert launches == [
-            LaunchSettings(
-                fee_schedule=FeeSchedule(tier="VIP0", bnb_discount=False),
-                liquidation=LiquidationSettings(mode="isolated", leverage=5.0),
-                sizing=SizingSettings(max_position_pct=2.0, risk_per_trade=0.01),
-                entry_order="limit",
+                entry_order=entry_order,
             )
         ]
     finally:

@@ -22,6 +22,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pta_stream_harness import (  # noqa: E402
+    bits,
     compile_indicators,
     memo_env,
     run_stream,
@@ -186,17 +187,6 @@ def test_selfcheck_fallback_on_perturbed_fast_path(
         kama_mod._kama_port_ok.cache_clear()
 
 
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
-
-
-def _bits(a: np.ndarray) -> np.ndarray:
-    return np.ascontiguousarray(a, dtype=np.float64).view(np.uint64)
-
-
 def _stress_closes(n: int, period: int) -> np.ndarray:
     """Walk with the hostile appends: an equal close (zero peer diff at that
     bar only), a close equal to the one `period` bars back (abs_diff zero, lag
@@ -225,7 +215,7 @@ def test_kama_memo_stream_bitwise() -> None:
     for a, b in zip(on, off, strict=True):
         assert a.keys() == b.keys()
         for k in a:
-            assert _bits(np.array([a[k]]))[0] == _bits(np.array([b[k]]))[0]
+            assert bits(np.array([a[k]]))[0] == bits(np.array([b[k]]))[0]
 
     # Full arrays over a trimmed sliding window vs the unmemoized pandas reference.
     MEMO.clear()
@@ -239,7 +229,7 @@ def test_kama_memo_stream_bitwise() -> None:
         df = pd.DataFrame({"close": buf})
         got = compute_kama(df, {"period": period}).to_numpy()
         ref = kama_mod._kama_pandas(df, period).to_numpy()
-        assert np.array_equal(_bits(got), _bits(ref)), i
+        assert np.array_equal(bits(got), bits(ref)), i
     assert MEMO.hits > 400
 
 
@@ -254,8 +244,8 @@ def test_kama_equal_close_append_extends_memo_and_matches_reference() -> None:
         c2 = np.append(c, c[-1])
         b = compute_kama(pd.DataFrame({"close": c2}), {"period": 10}).to_numpy()
         ref = kama_mod._kama_pandas(pd.DataFrame({"close": c2}), 10).to_numpy()
-        assert np.array_equal(_bits(a), _bits(b[:-1]))  # history untouched (incl. NaN warmup)
-        assert np.array_equal(_bits(b), _bits(ref))
+        assert np.array_equal(bits(a), bits(b[:-1]))  # history untouched (incl. NaN warmup)
+        assert np.array_equal(bits(b), bits(ref))
         assert MEMO.hits == 1  # sc/close prefix unchanged -> extended by one step
 
 

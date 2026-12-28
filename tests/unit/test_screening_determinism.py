@@ -16,10 +16,8 @@ regression that drops the seed (anywhere along the path) flips them red.
 
 from __future__ import annotations
 
-from vibe_quant.validation.fill_model import (
-    ScreeningFillModelConfig,
-    create_screening_fill_model,
-)
+from nautilus_trader.backtest.models import FillModel
+
 from vibe_quant.validation.venue import (
     SCREENING_FILL_SEED,
     create_backtest_venue_config,
@@ -29,9 +27,7 @@ from vibe_quant.validation.venue import (
 
 def _slip_sequence(seed: int | None, n: int = 32) -> list[bool]:
     """Draw ``n`` slippage decisions from a freshly-built screening fill model."""
-    model = create_screening_fill_model(
-        ScreeningFillModelConfig(prob_slippage=0.5, random_seed=seed)
-    )
+    model = FillModel(prob_fill_on_limit=0.8, prob_slippage=0.5, random_seed=seed)
     return [model.is_slipped() for _ in range(n)]
 
 
@@ -47,12 +43,6 @@ def test_seed_actually_drives_the_rng() -> None:
     draw is ~2**-32, so this is not flaky.
     """
     assert _slip_sequence(1) != _slip_sequence(2)
-
-
-def test_config_default_seed_is_none() -> None:
-    """Direct constructors are unchanged (backward compatible) -- only the screening
-    venue opts into a fixed seed."""
-    assert ScreeningFillModelConfig().random_seed is None
 
 
 def test_seed_propagates_into_importable_fill_config() -> None:

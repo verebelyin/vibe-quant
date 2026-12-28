@@ -42,8 +42,8 @@ class _FastTierUnsupported(Exception):
     """Stand-in for ``vibe_quant.fast_tier.FastTierUnsupported``."""
 
 
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("fast_tier_parity", _SCRIPT)
+def _load_script(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -71,7 +71,7 @@ def _fake_package(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object) -
 @pytest.fixture
 def run_parity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., int]:
     """``main`` with the pool, both tiers and every ``vibe_quant`` import faked."""
-    script = _load_script()
+    script = _load_script(_SCRIPT, "fast_tier_parity")
 
     def run(genomes: list[SimpleNamespace], argv: list[str]) -> int:
         def fast_run_single(self: Any, genome: Any, start: str, end: str) -> dict[str, Any]:
@@ -167,7 +167,6 @@ def test_strict_exits_one_when_a_genome_is_unsupported(
     capsys: pytest.CaptureFixture[str],
     unsupported_first: bool,
 ) -> None:
-    """One ``FastTierUnsupported`` genome among matching ones -> ``--strict`` exits 1."""
     unsupported = _genome("SHORT", "WILLR", fast=False)
     supported = _genome("LONG", "RSI", fast=True)
     genomes = [unsupported, supported] if unsupported_first else [supported, unsupported]
@@ -185,7 +184,6 @@ def test_supported_only_genomes_exit_zero_in_both_modes(
     capsys: pytest.CaptureFixture[str],
     argv: list[str],
 ) -> None:
-    """No unsupported genome: ``--strict`` changes nothing, both modes exit 0."""
     genomes = [_genome("LONG", "RSI", fast=True), _genome("SHORT", "WILLR", fast=True)]
 
     assert run_parity(genomes, argv) == 0

@@ -10,21 +10,25 @@ run whose recorded schedule cannot be read is skipped, never fatal and never mat
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_consistency_sizing import (
+    SYMBOLS,
+    WINDOW,
+    _discovery_with_notes,
+)
+from tests.unit.test_consistency_sizing import _scoped as _ref
+from tests.unit.test_consistency_sizing import _screening as _sizing_screening
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.fees import FeeSchedule
-from vibe_quant.validation.consistency import find_screening_reference
+from vibe_quant.validation.consistency import lookup_screening_reference
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-WINDOW = ("2024-01-01", "2025-01-01")
-SYMBOLS = ["BTCUSDT"]
 BNB = FeeSchedule()
 TIER = FeeSchedule(bnb_discount=False)
 
@@ -38,34 +42,7 @@ def state(tmp_path: Path) -> StateManager:
 
 def _screening(state: StateManager, sid: int, parameters: dict[str, object], sharpe: float) -> int:
     """A completed screening run over WINDOW/SYMBOLS with one sweep row."""
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="screening",
-        symbols=SYMBOLS,
-        timeframe="4h",
-        start_date=WINDOW[0],
-        end_date=WINDOW[1],
-        parameters=parameters,
-    )
-    state.update_backtest_run_status(run_id, "completed")
-    state.conn.execute(
-        "INSERT INTO sweep_results (run_id, parameters, sharpe_ratio, total_trades)"
-        " VALUES (?, ?, ?, ?)",
-        (run_id, json.dumps({}), sharpe, 50),
-    )
-    state.conn.commit()
-    return run_id
-
-
-def _ref(state: StateManager, sid: int, name: str = "s1", **kwargs: object) -> object:
-    return find_screening_reference(
-        state,
-        sid,
-        name,
-        val_window=WINDOW,
-        val_symbols=SYMBOLS,
-        **kwargs,  # type: ignore[arg-type]
-    )
+    return _sizing_screening(state, sid, parameters, rows=[({}, sharpe, 50)])
 
 
 def test_reference_run_must_share_the_fee_schedule(state: StateManager) -> None:
@@ -129,21 +106,8 @@ def test_unreadable_recorded_fee_is_skipped(
 
 
 def _discovery(state: StateManager, notes: dict[str, object], sharpe: float) -> int:
-    run_id = state.create_backtest_run(
-        strategy_id=None,
-        run_mode="discovery",
-        symbols=SYMBOLS,
-        timeframe="4h",
-        start_date=WINDOW[0],
-        end_date=WINDOW[1],
-        parameters={},
-    )
-    state.update_backtest_run_status(run_id, "completed")
     entry = {"dsl": {"name": "genome_abc123"}, "sharpe": sharpe, "trades": 64}
-    state.save_backtest_result(
-        run_id, {"sharpe_ratio": sharpe, "notes": json.dumps({**notes, "top_strategies": [entry]})}
-    )
-    return run_id
+    return _discovery_with_notes(state, {**notes, "top_strategies": [entry]})
 
 
 def test_discovery_fallback_must_share_the_fee_schedule(state: StateManager) -> None:
@@ -155,16 +119,16 @@ def test_discovery_fallback_must_share_the_fee_schedule(state: StateManager) -> 
     not_object = _discovery(state, {"fee_schedule": "VIP0"}, 1.4)
     assert bnb < legacy < unreadable < not_object
 
-    with_bnb = find_screening_reference(state, sid, "genome_abc123", val_fee=BNB)
+    with_bnb = lookup_screening_reference(state, sid, "genome_abc123", val_fee=BNB)[0]
     assert with_bnb is not None
     assert (with_bnb.source, with_bnb.sharpe) == (f"discovery_run:{bnb}", 1.1)
 
-    plain = find_screening_reference(state, sid, "genome_abc123", val_fee=TIER)
+    plain = lookup_screening_reference(state, sid, "genome_abc123", val_fee=TIER)[0]
     assert plain is not None
     assert (plain.source, plain.sharpe) == (f"discovery_run:{legacy}", 1.2)
 
     # No filter: the newest run wins, whatever it recorded.
-    unfiltered = find_screening_reference(state, sid, "genome_abc123")
+    unfiltered = lookup_screening_reference(state, sid, "genome_abc123")[0]
     assert unfiltered is not None
     assert unfiltered.source == f"discovery_run:{not_object}"
 

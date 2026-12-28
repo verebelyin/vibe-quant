@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from tests.unit.ingest_harness import FakeCatalog, kline, stub_catalog_ingest
 from vibe_quant.data import downloader, ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.downloader import MonthlyDownloadError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     import pytest
@@ -71,20 +73,18 @@ def _client_for(served: dict[str, bytes]) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def _kline(open_ms: int, price: float = 100.0) -> tuple[object, ...]:
-    return (open_ms, price, price + 1, price - 1, price + 0.5, 10.0, open_ms + 59_999)
+def _capture_interval_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+    reply: Callable[[int, int], list[tuple[int, int]] | None],
+) -> list[tuple[int, int]]:
+    calls: list[tuple[int, int]] = []
 
+    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]] | None:
+        calls.append((year, month))
+        return reply(year, month)
 
-class _FakeInstrument:
-    id = "BTCUSDT-PERP.BINANCE"
-    size_precision = 8
-    price_precision = 2
-
-
-class _FakeCatalog:
-    def write_instrument(self, *a: object, **k: object) -> None: ...
-    def clear_bar_data(self, *a: object, **k: object) -> None: ...
-    def write_bars(self, *a: object, **k: object) -> None: ...
+    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
+    return calls
 
 
 def test_parse_vision_funding_csv(caplog: pytest.LogCaptureFixture) -> None:
@@ -178,13 +178,8 @@ def test_rate_months_missing_interval_rows_are_backfilled(
     """C6: rate months with no interval row are fetched, across a year edge —
     the old December-anchor rollover is gone."""
     archive = RawDataArchive(tmp_path / "rollover.db")
-    calls: list[tuple[int, int]] = []
+    calls = _capture_interval_fetch(monkeypatch, lambda *_: [])
 
-    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]]:
-        calls.append((year, month))
-        return []
-
-    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
     try:
         archive.insert_funding_rates(
             "SOLUSDT",
@@ -213,13 +208,7 @@ def test_older_months_without_interval_rows_are_backfilled(
 ) -> None:
     """C2: months OLDER than the newest interval row are fetched too."""
     archive = RawDataArchive(tmp_path / "older.db")
-    calls: list[tuple[int, int]] = []
-
-    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]]:
-        calls.append((year, month))
-        return [(_ms(year, month, 5), 8)]
-
-    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
+    calls = _capture_interval_fetch(monkeypatch, lambda year, month: [(_ms(year, month, 5), 8)])
     try:
         archive.insert_funding_rates(
             "SOLUSDT", [(_ms(2026, m, 5), 0.0001, 1.0) for m in range(5, 10)], "seed"
@@ -245,15 +234,10 @@ def test_404_month_is_retried_and_gap_months_fetched(
     """C3: a mid-range month whose zip 404s inserts nothing and stays missing,
     so the next run re-fetches it; months that already hold intervals do not."""
     archive = RawDataArchive(tmp_path / "gap.db")
-    calls: list[tuple[int, int]] = []
-
-    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]] | None:
-        calls.append((year, month))
-        if month == 7:
-            return None
-        return [(_ms(year, month, 5), 8)]
-
-    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
+    calls = _capture_interval_fetch(
+        monkeypatch,
+        lambda year, month: None if month == 7 else [(_ms(year, month, 5), 8)],
+    )
     now = datetime(2026, 10, 17, tzinfo=UTC)
     try:
         archive.insert_funding_rates(
@@ -275,12 +259,7 @@ def test_404_month_is_retried_and_gap_months_fetched(
 def test_current_month_is_never_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """C4: the current month is not published yet, so rates in it fetch nothing."""
     archive = RawDataArchive(tmp_path / "current.db")
-    calls: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        ingest,
-        "download_monthly_funding_intervals",
-        lambda *a, **k: calls.append((1, 1)) or [],
-    )
+    calls = _capture_interval_fetch(monkeypatch, lambda *_: [])
     try:
         archive.insert_funding_rates("SOLUSDT", [(_ms(2026, 10, 5), 0.0001, 1.0)], "seed")
 
@@ -301,13 +280,7 @@ def test_months_without_rates_are_not_fetched(
     """C7: only months holding archived rates are fetched; an interior month
     with no rates is skipped."""
     archive = RawDataArchive(tmp_path / "hole.db")
-    calls: list[tuple[int, int]] = []
-
-    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]]:
-        calls.append((year, month))
-        return []
-
-    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
+    calls = _capture_interval_fetch(monkeypatch, lambda *_: [])
     try:
         archive.insert_funding_rates(
             "SOLUSDT",
@@ -329,13 +302,7 @@ def test_months_without_rates_are_not_fetched(
 def test_ingest_months_and_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only complete months up to ``now``; the second call is a no-op."""
     archive = RawDataArchive(tmp_path / "months.db")
-    calls: list[tuple[int, int]] = []
-
-    def fake(symbol: str, year: int, month: int, *a: Any, **k: Any) -> list[tuple[int, int]]:
-        calls.append((year, month))
-        return [(_ms(year, month, 5), 8)]
-
-    monkeypatch.setattr(ingest, "download_monthly_funding_intervals", fake)
+    calls = _capture_interval_fetch(monkeypatch, lambda year, month: [(_ms(year, month, 5), 8)])
     try:
         archive.insert_funding_rates(
             "SOLUSDT", [(_ms(2026, m, 5), 0.0001, 1.0) for m in (7, 8, 9)], "seed"
@@ -360,12 +327,7 @@ def test_no_funding_no_interval_fetch(tmp_path: Path, monkeypatch: pytest.Monkey
     """C5: no archived rates means no month to fetch, even when interval rows
     exist (an interval row alone dates no fetch)."""
     archive = RawDataArchive(tmp_path / "empty.db")
-    calls: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        ingest,
-        "download_monthly_funding_intervals",
-        lambda *a, **k: calls.append((1, 1)) or [],
-    )
+    calls = _capture_interval_fetch(monkeypatch, lambda *_: [])
     try:
         archive.insert_funding_intervals("SOLUSDT", [(_ms(2026, 7, 15), 8)], "seed")
         assert ingest.ingest_funding_intervals("SOLUSDT", archive) == 0
@@ -381,7 +343,7 @@ def test_update_survives_interval_fetch_failure(
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
     archive = RawDataArchive(tmp_path / "update.db")
     try:
-        archive.insert_klines("BTCUSDT", "1m", [_kline(now_ms - 600_000)], "seed")
+        archive.insert_klines("BTCUSDT", "1m", [kline(now_ms - 600_000)], "seed")
         # Old enough that a complete Vision month exists to request.
         archive.insert_funding_rates("BTCUSDT", [(_ms(2025, 1, 5), 0.0001, 1.0)], "seed")
 
@@ -391,18 +353,15 @@ def test_update_survives_interval_fetch_failure(
         monkeypatch.setattr(ingest, "download_funding_rates", lambda *a, **k: [])
         monkeypatch.setattr(ingest, "download_monthly_funding_intervals", boom)
         monkeypatch.setattr(
-            ingest, "download_recent_klines", lambda *a, **k: [_kline(now_ms - 180_000)]
+            ingest, "download_recent_klines", lambda *a, **k: [kline(now_ms - 180_000)]
         )
-        monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-        monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-        monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+        stub_catalog_ingest(monkeypatch)
 
         with caplog.at_level(logging.WARNING, logger="vibe_quant.data.ingest"):
             counts = ingest.update_symbol(
                 "BTCUSDT",
                 archive=archive,
-                catalog=_FakeCatalog(),
+                catalog=FakeCatalog(),
                 verbose=False,  # type: ignore[arg-type]
             )
 

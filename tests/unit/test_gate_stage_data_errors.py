@@ -11,31 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_discovery_pipeline import _mock_backtest
 from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
 from vibe_quant.errors import MissingBarDataError
 
 if TYPE_CHECKING:
     from vibe_quant.discovery.operators import StrategyChromosome
-
-
-def _ga_backtest(chrom: StrategyChromosome) -> dict[str, Any]:
-    """GA-phase mock that clears guardrails (mirrors test_discovery_pipeline)."""
-    import random as _rng
-
-    n_genes = len(chrom.entry_genes) + len(chrom.exit_genes)
-    total_return = 0.5 + n_genes * 0.05
-    total_trades = 150
-    r = _rng.Random(n_genes)
-    mean_ret = total_return / total_trades
-    trade_returns = tuple(r.gauss(mean_ret, mean_ret * 0.3) for _ in range(total_trades))
-    return {
-        "sharpe_ratio": 2.0 + n_genes * 0.1,
-        "max_drawdown": 0.08,
-        "profit_factor": 2.0,
-        "total_trades": total_trades,
-        "total_return": total_return,
-        "trade_returns": trade_returns,
-    }
 
 
 def _missing_bars(_chrom: StrategyChromosome) -> dict[str, Any]:
@@ -78,8 +59,8 @@ class TestWFAGateDataErrors:
     def test_wfa_missing_bar_data_fails_the_run(self) -> None:
         pipe = DiscoveryPipeline(
             _config(wfa_oos_step_days=30, wfa_min_consistency=0.5),
-            _ga_backtest,
-            holdout_backtest_fn=_ga_backtest,
+            _mock_backtest,
+            holdout_backtest_fn=_mock_backtest,
             backtest_fn_factory=_factory(_missing_bars),
         )
         with pytest.raises(MissingBarDataError):

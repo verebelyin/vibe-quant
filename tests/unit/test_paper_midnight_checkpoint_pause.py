@@ -87,7 +87,7 @@ async def _start_with_hung_checkpoint(
     interval: float = 60,
     control_interval: float = 1.0,
     saved: list[int] | None = None,
-) -> tuple[PaperTradingNode, threading.Event, asyncio.Event, asyncio.Task[Any]]:
+) -> tuple[PaperTradingNode, threading.Event, asyncio.Task[Any]]:
     """``fail_late``: the held first save raises once released; ``saved`` counts the
     saves that succeed; ``interval``: seconds between routine (periodic) saves;
     ``control_interval``: seconds between command polls (the operator resumes below)."""
@@ -146,7 +146,7 @@ async def _start_with_hung_checkpoint(
         monkeypatch.setattr(node, "_apply_startup_halt", halt_then_apply)
     task = asyncio.create_task(node.start())
     await asyncio.wait_for(reached.wait(), 20)
-    return node, hold, stop, task
+    return node, hold, task
 
 
 def _daily_loss_halt(node: PaperTradingNode) -> None:
@@ -175,9 +175,7 @@ async def test_midnight_lift_keeps_entries_blocked_until_checkpoint_saves(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(
-        seeded, monkeypatch, True, halt_first
-    )
+    node, hold, task = await _start_with_hung_checkpoint(seeded, monkeypatch, True, halt_first)
     guard = node._guard
     assert guard is not None
     try:
@@ -207,7 +205,7 @@ async def test_midnight_lift_without_pending_checkpoint_pause_runs_normally(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(seeded, monkeypatch, False)
+    node, hold, task = await _start_with_hung_checkpoint(seeded, monkeypatch, False)
     guard = node._guard
     assert guard is not None
     try:
@@ -227,9 +225,8 @@ async def test_midnight_lift_still_blocked_alerts_still_paused_not_resumed(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The lift is re-paused inside the same transition: ONE alert says so, never RESUMED."""
     checkpoint = cause == "checkpoint"
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(
+    node, hold, task = await _start_with_hung_checkpoint(
         seeded, monkeypatch, checkpoint, halt_first=checkpoint
     )
     chat = _Chat()
@@ -267,7 +264,6 @@ async def test_midnight_lift_still_blocked_alerts_still_paused_not_resumed(
 
 
 async def _late_failure(node: PaperTradingNode, hold: threading.Event, chat: _Chat) -> None:
-    """Release the held start-up save so it fails; wait for its alert."""
     hold.set()
     assert await _poll(lambda: node._startup_checkpoint_failed)
     assert await _poll(lambda: any("failed late" in b for b in chat.bodies))
@@ -286,10 +282,8 @@ async def test_late_failure_block_clears_on_a_routine_save_then_one_resume_runs(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """1A: a later ROUTINE (periodic) save lifts the block, the guard stays PAUSED and its
-    text says what is true now; exactly ONE operator resume then reaches RUNNING."""
     saved: list[int] = []
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(
+    node, hold, task = await _start_with_hung_checkpoint(
         seeded,
         monkeypatch,
         True,
@@ -330,7 +324,7 @@ async def test_late_failure_resume_before_any_save_reports_repaused_and_alerts_o
 ) -> None:
     """A resume the unsaved checkpoint re-pauses says so (command fails with the current
     reason, one alert), never "resumed from pause"; once a save lands ONE resume runs."""
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(
+    node, hold, task = await _start_with_hung_checkpoint(
         seeded, monkeypatch, True, fail_late=True, control_interval=0.01
     )
     chat = _Chat()
@@ -370,7 +364,7 @@ async def test_late_failure_then_routine_save_midnight_lift_stays_paused_until_r
     """1A + R2: the daily-loss lift after the block cleared is re-paused (no operator resume
     yet) and its alert names the CURRENT reason; ONE resume then reaches RUNNING."""
     saved: list[int] = []
-    node, hold, _stop_ev, task = await _start_with_hung_checkpoint(
+    node, hold, task = await _start_with_hung_checkpoint(
         seeded,
         monkeypatch,
         True,

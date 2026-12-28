@@ -22,14 +22,12 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-import pytest
-
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.validation.consistency import find_screening_reference
+from vibe_quant.validation.consistency import lookup_screening_reference
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
+    import pytest
+
+    from vibe_quant.db.state_manager import StateManager
 
 Row = tuple[dict[str, object], float, int]
 
@@ -53,13 +51,6 @@ def _override_dsl() -> dict[str, object]:
     """A different strategy body (RSI 7) a screening replay ran instead."""
     dsl = _stored_dsl()
     return {**dsl, "indicators": {"rsi": {"type": "RSI", "period": 7}}}
-
-
-@pytest.fixture
-def state(tmp_path: Path) -> Iterator[StateManager]:
-    s = StateManager(db_path=tmp_path / "t.db")
-    yield s
-    s.close()
 
 
 def _run(
@@ -97,7 +88,7 @@ def test_validation_of_the_stored_dsl_ignores_a_newer_override_run(
     a = _run(state, sid, [({"rsi_period": 7}, 9.9, 30)], {"dsl_override": _override_dsl()})
     assert a > b, "the override run must be the newest so the old fallback picks it"
 
-    ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+    ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[0]
 
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.5, 20), "compared against another strategy"
@@ -110,12 +101,12 @@ def test_validation_of_the_override_picks_the_override_run(state: StateManager) 
     _run(state, sid, [({"rsi_period": 14}, 1.5, 20)])
     a = _run(state, sid, [({"rsi_period": 7}, 9.9, 30)], {"dsl_override": _override_dsl()})
 
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         DSL_NAME,
         validated_params={"dsl_override": _override_dsl(), "rsi.period": 7},
-    )
+    )[0]
 
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (9.9, 30)
@@ -130,7 +121,7 @@ def test_an_override_of_the_same_body_is_the_same_strategy(state: StateManager) 
     reordered = {key: _stored_dsl()[key] for key in reversed(list(_stored_dsl()))}
     newest = _run(state, sid, [({"rsi_period": 14}, 2.4, 25)], {"dsl_override": reordered})
 
-    ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+    ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[0]
 
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (2.4, 25)
@@ -145,7 +136,9 @@ def test_only_rows_of_another_dsl_are_refused_with_a_reason(
     a = _run(state, sid, [({"rsi_period": 7}, 9.9, 30)], {"dsl_override": _override_dsl()})
 
     with caplog.at_level(logging.WARNING, logger="vibe_quant.validation.consistency"):
-        ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+        ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[
+            0
+        ]
 
     assert ref is None, "fell back to a row of another strategy"
     assert f"screening run {a} executed a different effective DSL" in caplog.text
@@ -159,7 +152,7 @@ def test_the_best_row_fallback_stays_inside_the_same_dsl(
     b = _run(state, sid, [({"rsi_period": 13}, 1.5, 20)])
     _run(state, sid, [({"rsi_period": 14}, 9.9, 30)], {"dsl_override": _override_dsl()})
 
-    ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+    ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[0]
 
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.5, 20)
@@ -227,9 +220,9 @@ def test_corrupt_parameters_with_production_sizing_are_refused_with_a_reason(
     state.conn.commit()
 
     with caplog.at_level(logging.WARNING, logger="vibe_quant.validation.consistency"):
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state, sid, DSL_NAME, validated_params={"rsi.period": 14}, val_sizing={}
-        )
+        )[0]
         report = _validate(state, sid, {"rsi_period": 14}, -2.0, 20)
 
     assert ref is None
@@ -244,7 +237,7 @@ def test_a_different_entry_rule_is_a_different_strategy(state: StateManager) -> 
     stricter = {**_stored_dsl(), "entry_conditions": {"long": ["rsi < 20"]}}
     _run(state, sid, [({"rsi_period": 14}, 9.9, 30)], {"dsl_override": stricter})
 
-    ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+    ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[0]
 
     assert ref is None, "RSI < 20 run was compared as the RSI < 30 strategy"
 
@@ -255,9 +248,9 @@ def test_distinct_invalid_dsl_bodies_do_not_collide(state: StateManager) -> None
     same = _run(state, sid, [({"x": 1}, 1.5, 20)], {"dsl_override": {"bad": 1}})
     _run(state, sid, [({"x": 1}, 9.9, 30)], {"dsl_override": {"bad": 2}})
 
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state, sid, DSL_NAME, validated_params={"dsl_override": {"bad": 1}}
-    )
+    )[0]
 
     assert ref is not None
     assert (ref.sharpe, ref.source) == (1.5, f"screening_run:{same}:best")
@@ -268,7 +261,7 @@ def test_explicit_defaults_are_the_same_strategy(state: StateManager) -> None:
     explicit = {**_stored_dsl(), "description": "", "version": 1, "additional_timeframes": []}
     newest = _run(state, sid, [({"rsi_period": 14}, 2.4, 25)], {"dsl_override": explicit})
 
-    ref = find_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})
+    ref = lookup_screening_reference(state, sid, DSL_NAME, validated_params={"rsi.period": 14})[0]
 
     assert ref is not None
     assert ref.source == f"screening_run:{newest}"

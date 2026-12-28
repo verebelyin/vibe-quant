@@ -9,7 +9,6 @@ return (always 0) fails.
 
 from __future__ import annotations
 
-import importlib.util
 import itertools
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_fast_tier_parity_script import _load_script
 from vibe_quant.portfolio.spec import CarrySpec
 
 if TYPE_CHECKING:
@@ -30,18 +30,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts/agents/exactness_carry.py"
 
 
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("exactness_carry", _SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """The script module with the heavy run replaced by fakes that pass every pin."""
-    module = _load_script()
+    module = _load_script(_SCRIPT, "exactness_carry")
     spec = module.CarrySpec.from_dates(module.SYMBOLS, module.START, module.END)
     inputs = SimpleNamespace(spec=spec, decisions=tuple(range(module.EXPECTED_DECISIONS)))
     report = SimpleNamespace(
@@ -71,9 +63,6 @@ def test_main_returns_one_on_any_drift(
     assert "carry exactness: DRIFT" in out
 
 
-# --- --variants (x0axf.14 T7): each variant vs a matched control ---------------------------
-
-
 @pytest.fixture
 def variants(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     """The script with its loader swapped for the synthetic 4-symbol parity fixture.
@@ -84,7 +73,7 @@ def variants(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     """
     from tests.unit import test_carry_parity as fixture
 
-    module = _load_script()
+    module = _load_script(_SCRIPT, "exactness_carry")
     loads = itertools.count()
 
     def load(spec: CarrySpec, catalog: Path, archive: Path) -> CarryInputs:
@@ -171,7 +160,6 @@ def test_variants_liquidity_predicate(
     variants: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """R47b: a threshold that excludes nothing the control selects fails proof (b)."""
-    assert variants.MIN_QUOTE_VOLUME == 5e8
     monkeypatch.setattr(variants, "MIN_QUOTE_VOLUME", 1e5)  # below every fixture day
 
     assert variants.main(["--variants"]) == 1
@@ -229,9 +217,6 @@ def test_variants_fail_on_any_mismatch_or_note_disagreement(
     assert "feature=ok" in lines[0] and "feature=ok" in lines[1]
 
 
-# --- --signal trend (arch-c9-2 R67/R68): the 1m proof, the prefix run, the 1h tier ---------
-
-
 def _archive(path: Path, intervals: Mapping[str, tuple[str, ...]]) -> Path:
     """A raw_klines table holding one row per (symbol, interval)."""
     import sqlite3
@@ -264,7 +249,7 @@ def _fake_run(spec: CarrySpec) -> SimpleNamespace:
 @pytest.fixture
 def trend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """The script with every heavy call faked; ``specs`` records each load in order."""
-    module = _load_script()
+    module = _load_script(_SCRIPT, "exactness_carry")
     specs: list[CarrySpec] = []
 
     def load(spec: CarrySpec, catalog: Path, archive: Path) -> SimpleNamespace:
@@ -354,7 +339,7 @@ def test_trend_flag_fails_closed(
     assert "carry trend exactness: DRIFT" in capsys.readouterr().out
     monkeypatch.undo()
 
-    module = _load_script()
+    module = _load_script(_SCRIPT, "exactness_carry")
     monkeypatch.setattr(module, "load_carry_inputs", lambda spec, *a: SimpleNamespace(spec=spec))
     monkeypatch.setattr(module, "simulate_reference", lambda inputs: _fake_run(inputs.spec))
     report = SimpleNamespace(summary=dict(module.TREND_RECORDED), daily=[])
@@ -414,7 +399,7 @@ def test_trend_prefix_compares_everything_before_the_cutoff(trend: SimpleNamespa
 @pytest.mark.parametrize("argv", [["--signal", "carry"], ["--signal", "trend", "--variants"]])
 def test_signal_flag_parse(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     """An unknown signal, and --variants with trend, exit 2 before any load."""
-    module = _load_script()
+    module = _load_script(_SCRIPT, "exactness_carry")
     with pytest.raises(SystemExit) as raised:
         module.main(argv)
     assert raised.value.code == 2

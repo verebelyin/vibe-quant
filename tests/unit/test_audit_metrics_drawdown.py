@@ -19,12 +19,12 @@ import pytest
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FillModel, MakerTakerFeeModel
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
-from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import Venue
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import Currency, Money
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
+from tests.unit.test_audit_metrics_costs import _bar as _nt_bar
 from tests.unit.test_audit_metrics_fills import IID
 from tests.unit.test_audit_metrics_funding import empty_archive
 from vibe_quant.data.catalog import create_instrument, get_bar_type
@@ -34,13 +34,14 @@ from vibe_quant.metrics import (
     mark_to_market_max_drawdown,
     pnl_path,
 )
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.extraction import extract_results, mark_to_market_drawdown
 from vibe_quant.validation.venue import create_venue_config_for_validation
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from nautilus_trader.model.data import Bar, BarType
 
 _MIN_NS = 60_000_000_000
 
@@ -175,24 +176,10 @@ class _Script(Strategy):
         )
 
 
-def _nt_bar(p: float, minute: int) -> Bar:
-    return Bar(
-        bar_type=BT,
-        open=Price.from_str(f"{p:.1f}"),
-        high=Price.from_str(f"{p + 5:.1f}"),
-        low=Price.from_str(f"{p - 5:.1f}"),
-        close=Price.from_str(f"{p:.1f}"),
-        volume=Quantity.from_str("100.000"),
-        ts_event=minute * _MIN_NS,
-        ts_init=(minute + 1) * _MIN_NS - 1_000_000,
-    )
-
-
 @pytest.fixture
 def excursion_engine() -> BacktestEngine:
     """Long 0.05 BTC at 10000, crash to 6000, back to 10000, exit (audit repro)."""
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -234,6 +221,7 @@ def test_screening_and_validation_drawdown_agree(
         funding_archive_path=str(empty_archive(tmp_path / "empty.db")),
     )
     runner._all_timeframes = {"1m"}
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
     screening = runner._extract_metrics({}, bt_result, excursion_engine, time.time(), 1000.0)
     venue = create_venue_config_for_validation(latency_preset=None)
     # engine slippage "on" disables post-fill SPEC slippage: same costs as screening

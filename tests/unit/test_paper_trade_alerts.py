@@ -200,16 +200,13 @@ def _node(
     monkeypatch: pytest.MonkeyPatch,
     seeded: dict[str, Any],
     *,
-    telegram: _FakeTelegram | None,
     cache: _Cache | None = None,
-    trade_alerts: bool = True,
-    leverage: int = 10,
 ) -> tuple[PaperTradingNode, _FakeTelegram]:
-    node, _trace = _trace_node(monkeypatch, seeded, trade_alerts=trade_alerts)
-    fake = telegram if telegram is not None else _FakeTelegram()
+    node, _trace = _trace_node(monkeypatch, seeded, trade_alerts=True)
+    fake = _FakeTelegram()
     node._journal.telegram = fake
     node._guard = SimpleNamespace(cache=cache) if cache is not None else None
-    node._resolved = SimpleNamespace(leverage=leverage, margin_type="CROSSED")
+    node._resolved = SimpleNamespace(leverage=10, margin_type="CROSSED")
     return node, fake
 
 
@@ -244,7 +241,7 @@ async def test_disabled_sends_nothing_and_keeps_the_event_log(
     await _drain(node)
 
     assert fake.calls == []
-    assert node._journal.pending_alerts == 0
+    assert len(node._journal._alert_tasks) == 0
     opens = [c for c in _trace.calls if c[0] == "write" and c[1] == EventType.POSITION_OPEN]
     assert len(opens) == 1, "the POSITION_OPEN write is unchanged"
     assert opens[0][2]["entry_price"] == pytest.approx(67600.10)
@@ -253,108 +250,95 @@ async def test_disabled_sends_nothing_and_keeps_the_event_log(
 # ----------------------------------------------------------------- T2: entry
 
 
-async def test_entry_alert_long_with_stop_and_take(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("entry", "quantity", "entry_px", "open_orders", "expected"),
+    [
+        (
+            "BUY",
+            "0.002",
+            "67600.10",
+            (
+                _Order("STOP_MARKET", trigger_price="67498.70"),
+                _Order("LIMIT", price="67701.50"),
+            ),
+            "🟢 OPENED LONG 📈 BTCUSDT\n"
+            "💰 Size: 0.002 BTC (≈ $135.20)\n"
+            "⚡ Leverage: 10x\n"
+            "🎯 Entry: 67,600.10\n"
+            "🛑 Stop: 67,498.70 (−0.15%)\n"
+            "✅ Target: 67,701.50 (+0.15%)\n"
+            "🤖 PAPER-007 · 🧪 testnet",
+        ),
+        (
+            "SELL",
+            "1.000",
+            "68000.00",
+            (
+                _Order("STOP_MARKET", trigger_price="68136.00"),
+                _Order("LIMIT", price="67864.00"),
+            ),
+            "🔴 OPENED SHORT 📉 BTCUSDT\n"
+            "💰 Size: 1.0 BTC (≈ $68,000.00)\n"
+            "⚡ Leverage: 10x\n"
+            "🎯 Entry: 68,000.00\n"
+            "🛑 Stop: 68,136.00 (+0.20%)\n"
+            "✅ Target: 67,864.00 (−0.20%)\n"
+            "🤖 PAPER-007 · 🧪 testnet",
+        ),
+        (
+            "SELL",
+            "1.000",
+            "68000.00",
+            (_Order("LIMIT", reduce_only=False, price="68000.00"),),
+            "🔴 OPENED SHORT 📉 BTCUSDT\n"
+            "💰 Size: 1.0 BTC (≈ $68,000.00)\n"
+            "⚡ Leverage: 10x\n"
+            "🎯 Entry: 68,000.00\n"
+            "🛑 Stop: none placed\n"
+            "✅ Target: none placed\n"
+            "🤖 PAPER-007 · 🧪 testnet",
+        ),
+        (
+            "BUY",
+            "0.002",
+            "67600.10",
+            (_Order("STOP_MARKET", trigger_price="67498.70"),),
+            "🟢 OPENED LONG 📈 BTCUSDT\n"
+            "💰 Size: 0.002 BTC (≈ $135.20)\n"
+            "⚡ Leverage: 10x\n"
+            "🎯 Entry: 67,600.10\n"
+            "🛑 Stop: 67,498.70 (−0.15%)\n"
+            "✅ Target: none placed\n"
+            "🤖 PAPER-007 · 🧪 testnet",
+        ),
+    ],
+    ids=[
+        "long-with-stop-and-take",
+        "short-with-targets",
+        "short-without-protective-orders",
+        "stop-only-target-missing",
+    ],
+)
+async def test_entry_alert_text(
+    seeded: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+    quantity: str,
+    entry_px: str,
+    open_orders: tuple[Any, ...],
+    expected: str,
 ) -> None:
-    """T2: exact entry text for a LONG whose cache carries an SL and a TP."""
+    """T2: exact entry text for each protective-order shape (a non-reduce-only LIMIT is not a TP)."""
     monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    cache = _Cache(
-        open_orders=(
-            _Order("STOP_MARKET", trigger_price="67498.70"),
-            _Order("LIMIT", price="67701.50"),
-        )
-    )
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
+    node, fake = _node(monkeypatch, seeded, cache=_Cache(open_orders=open_orders))
 
-    node._on_position_opened(_Trip().opened)
+    node._on_position_opened(_Trip(entry, quantity, entry_px).opened)
     # Fire-and-forget: the NT callback returned before anything was sent.
     assert fake.calls == [], "the callback must not block on the alert"
     await _drain(node)
 
-    assert _alert_calls(fake) == [
-        "🟢 OPENED LONG 📈 BTCUSDT\n"
-        "💰 Size: 0.002 BTC (≈ $135.20)\n"
-        "⚡ Leverage: 10x\n"
-        "🎯 Entry: 67,600.10\n"
-        "🛑 Stop: 67,498.70 (−0.15%)\n"
-        "✅ Target: 67,701.50 (+0.15%)\n"
-        "🤖 PAPER-007 · 🧪 testnet"
-    ]
+    assert _alert_calls(fake) == [expected]
     assert fake.calls[0][0] is AlertType.TRADE
-
-
-async def test_entry_alert_short_with_targets(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """T2: a SHORT's stop sits ABOVE entry (+x%) and its target BELOW (−x%)."""
-    monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    cache = _Cache(
-        open_orders=(
-            _Order("STOP_MARKET", trigger_price="68136.00"),
-            _Order("LIMIT", price="67864.00"),
-        )
-    )
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
-
-    node._on_position_opened(_Trip("SELL", "1.000", "68000.00").opened)
-    await _drain(node)
-
-    assert _alert_calls(fake) == [
-        "🔴 OPENED SHORT 📉 BTCUSDT\n"
-        "💰 Size: 1.0 BTC (≈ $68,000.00)\n"
-        "⚡ Leverage: 10x\n"
-        "🎯 Entry: 68,000.00\n"
-        "🛑 Stop: 68,136.00 (+0.20%)\n"
-        "✅ Target: 67,864.00 (−0.20%)\n"
-        "🤖 PAPER-007 · 🧪 testnet"
-    ]
-
-
-async def test_entry_alert_short_without_protective_orders(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """T2: a SHORT with no reduce-only SL/TP -> both levels read 'none placed'.
-
-    A non-reduce-only LIMIT in the cache must NOT be mistaken for a take-profit.
-    """
-    monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    cache = _Cache(open_orders=(_Order("LIMIT", reduce_only=False, price="68000.00"),))
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
-
-    node._on_position_opened(_Trip("SELL", "1.000", "68000.00").opened)
-    await _drain(node)
-
-    assert _alert_calls(fake) == [
-        "🔴 OPENED SHORT 📉 BTCUSDT\n"
-        "💰 Size: 1.0 BTC (≈ $68,000.00)\n"
-        "⚡ Leverage: 10x\n"
-        "🎯 Entry: 68,000.00\n"
-        "🛑 Stop: none placed\n"
-        "✅ Target: none placed\n"
-        "🤖 PAPER-007 · 🧪 testnet"
-    ]
-
-
-async def test_entry_alert_stop_only_target_missing(
-    seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """T2: a LONG with a stop but no take-profit -> only the target reads 'none placed'."""
-    monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    cache = _Cache(open_orders=(_Order("STOP_MARKET", trigger_price="67498.70"),))
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
-
-    node._on_position_opened(_Trip().opened)
-    await _drain(node)
-
-    assert _alert_calls(fake) == [
-        "🟢 OPENED LONG 📈 BTCUSDT\n"
-        "💰 Size: 0.002 BTC (≈ $135.20)\n"
-        "⚡ Leverage: 10x\n"
-        "🎯 Entry: 67,600.10\n"
-        "🛑 Stop: 67,498.70 (−0.15%)\n"
-        "✅ Target: none placed\n"
-        "🤖 PAPER-007 · 🧪 testnet"
-    ]
 
 
 async def test_entry_alert_uses_instrument_base_currency(
@@ -363,7 +347,7 @@ async def test_entry_alert_uses_instrument_base_currency(
     """T2: the base asset is the instrument's base currency, not just the symbol suffix."""
     monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
     cache = _Cache(base_currency="XBT")
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
+    node, fake = _node(monkeypatch, seeded, cache=cache)
 
     node._on_position_opened(_Trip().opened)
     await _drain(node)
@@ -442,7 +426,7 @@ async def test_exit_alert_text(
     """
     trip = _Trip(entry=entry, exit_px=exit_px)
     assert trip.closed.side.name == "FLAT", "the NT invariant this test guards"
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=trip.cache(closing=closing))
+    node, fake = _node(monkeypatch, seeded, cache=trip.cache(closing=closing))
 
     node._on_position_closed(trip.closed)
     await _drain(node)
@@ -454,9 +438,7 @@ async def test_exit_alert_text(
 def test_exit_break_even_is_a_win(seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """T3: net == 0 is the ``>= 0`` edge -- a WIN showing +0.00 (not LOSS/−0.00)."""
     trip = _Trip("BUY", exit_px="67498.70")
-    node, _fake = _node(
-        monkeypatch, seeded, telegram=None, cache=trip.cache(closing=_Order("MARKET"))
-    )
+    node, _fake = _node(monkeypatch, seeded, cache=trip.cache(closing=_Order("MARKET")))
 
     lines = node._trade_close_message(trip.closed, 0.0, 0.0, "signal").split("\n")
 
@@ -482,7 +464,7 @@ async def test_exit_reason_text(
 ) -> None:
     """T3: each exit reason maps to its human-friendly text (fallback: ``❔ <reason>``)."""
     trip = _Trip("BUY", exit_px="67498.70")
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=trip.cache(closing=closing))
+    node, fake = _node(monkeypatch, seeded, cache=trip.cache(closing=closing))
 
     node._on_position_closed(trip.closed)
     await _drain(node)
@@ -499,7 +481,6 @@ async def test_exit_reason_unknown_falls_back(
     node, fake = _node(
         monkeypatch,
         seeded,
-        telegram=None,
         cache=trip.cache(),  # no closing order
     )
 
@@ -516,7 +497,7 @@ async def test_exit_without_cached_position_omits_entry_and_pnl_percent(
     """T3: no cached position -> 'Entry: unknown' and the P&L % is omitted."""
     trip = _Trip("BUY", exit_px="67498.70")
     cache = _Cache(orders={str(trip.closed.closing_order_id): _Order("STOP_MARKET")})
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
+    node, fake = _node(monkeypatch, seeded, cache=cache)
 
     node._on_position_closed(trip.closed)
     await _drain(node)
@@ -573,9 +554,7 @@ async def test_held_format(
 ) -> None:
     """T3: the held time comes from PositionClosed.duration_ns and is human-formatted."""
     trip = _Trip("BUY", exit_px="67498.70", hold_ns=hold_ns)
-    node, fake = _node(
-        monkeypatch, seeded, telegram=None, cache=trip.cache(closing=_Order("STOP_MARKET"))
-    )
+    node, fake = _node(monkeypatch, seeded, cache=trip.cache(closing=_Order("STOP_MARKET")))
 
     node._on_position_closed(trip.closed)
     await _drain(node)
@@ -614,16 +593,16 @@ async def test_send_raising_never_reaches_the_callback(
     caplog.set_level(logging.WARNING)
 
     cache = _Cache(open_orders=(_Order("STOP_MARKET", trigger_price="67498.70"),))
-    node, _fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
+    node, _fake = _node(monkeypatch, seeded, cache=cache)
     node._journal.telegram = _FakeTelegram(raises=RuntimeError("QQMARK"))
     monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
 
     node._on_position_opened(_Trip().opened)  # must not raise into the callback
     await _drain(node)
 
-    assert node._journal.pending_alerts == 0
+    assert len(node._journal._alert_tasks) == 0
     assert "trade alert not sent (RuntimeError)" in caplog.text
-    assert "ZZMARK" not in caplog.text and "QQMARK" not in caplog.text
+    assert "QQMARK" not in caplog.text
     assert all(record.exc_info is None for record in caplog.records)
 
 
@@ -632,7 +611,7 @@ async def test_returning_false_never_reaches_the_callback(
 ) -> None:
     """T4: a rate-limited/failed send (returns False) is swallowed."""
     monkeypatch.setattr(node_module, "TRADE_ALERT_DELAY_S", 0.0)
-    node, _fake = _node(monkeypatch, seeded, telegram=None, cache=_Cache())
+    node, _fake = _node(monkeypatch, seeded, cache=_Cache())
     fake = _FakeTelegram(result=False)
     node._journal.telegram = fake
 
@@ -640,7 +619,7 @@ async def test_returning_false_never_reaches_the_callback(
     await _drain(node)
 
     assert len(fake.calls) == 1
-    assert node._journal.pending_alerts == 0
+    assert len(node._journal._alert_tasks) == 0
 
 
 # ----------------------------------------------- TRADE rate-limit bypass
@@ -715,7 +694,7 @@ async def test_entry_alert_waits_two_seconds_before_reading_the_cache(
         await release.wait()
 
     cache = _Cache()
-    node, fake = _node(monkeypatch, seeded, telegram=None, cache=cache)
+    node, fake = _node(monkeypatch, seeded, cache=cache)
     monkeypatch.setattr(asyncio, "sleep", held_sleep)
 
     node._on_position_opened(_Trip().opened)

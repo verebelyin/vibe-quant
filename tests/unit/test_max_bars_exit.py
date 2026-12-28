@@ -17,18 +17,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pytest
 
 from tests.unit.test_screening_fill_mode import (
-    _DAY0_MS,
     _END,
-    _MIN_MS,
     _START,
     _write_catalog,
-)
-from vibe_quant.data.catalog import (
-    CatalogManager,
-    aggregate_bars,
-    create_instrument,
-    get_bar_type,
-    klines_to_bars,
 )
 from vibe_quant.discovery.operators import (
     ConditionType as C,
@@ -51,7 +42,6 @@ if TYPE_CHECKING:
 
 _H4 = 14_400_000_000_000  # 4h in ns
 _H1 = 3_600_000_000_000
-_N_MIN = 5 * 1440
 # 2024-01-03 12:00 = the 12th 4h boundary after the 2024-01-01 12:00 entry
 _STARVED_BOUNDARY = 2 * 1440 + 12 * 60  # 1m index (3600) and its +1m neighbour (3601)
 
@@ -114,46 +104,15 @@ def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         starting_balance: float = 1000.0,
         cost_ledger: Any = None,
     ) -> BacktestMetrics:
-        cache = engine.kernel.cache
-        order_types = {str(o.client_order_id): o.order_type.name for o in cache.orders()}
-        rows: dict[tuple[str, int, int | None], _Position] = {}
-        for pos in list(cache.position_snapshots()) + list(cache.positions()):
-            symbol = str(pos.instrument_id).split("-")[0]
-            closed = bool(pos.is_closed)
-            key = (symbol, int(pos.ts_opened), int(pos.ts_closed) if closed else None)
-            rows[key] = _Position(
-                symbol=symbol,
-                ts_open=int(pos.ts_opened),
-                ts_close=int(pos.ts_closed) if closed else None,
-                px_open=float(pos.avg_px_open),
-                px_close=float(pos.avg_px_close) if closed else None,
-                closing=order_types.get(str(pos.closing_order_id)) if closed else None,
-            )
-        seen["positions"] = sorted(rows.values(), key=lambda r: (r.ts_open, r.symbol))
-        seen["orders"] = sorted(
-            (
-                _Order(
-                    symbol=str(o.instrument_id).split("-")[0],
-                    reduce_only=bool(o.is_reduce_only),
-                    type=o.order_type.name,
-                    side=o.side.name,
-                    filled=float(o.filled_qty),
-                    px=float(o.avg_px),
-                    ts_last=int(o.ts_last),
-                    status=o.status.name,
-                )
-                for o in cache.orders()
-            ),
-            key=lambda o: (o.ts_last, o.symbol, o.type),
-        )
-        seen["closes"] = [
-            _Close(symbol=o.symbol, ts=o.ts_last, px=o.px)
-            for o in seen["orders"]
-            if o.reduce_only and o.filled > 0
-        ]
+        from tests.unit.test_max_bars_exit_parity import _fills_from_engine
+
+        fills = _fills_from_engine(engine)
+        seen["positions"] = list(fills.positions)
+        seen["orders"] = list(fills.orders)
+        seen["closes"] = list(fills.closes)
         seen["entries"] = [
             _Close(symbol=o.symbol, ts=o.ts_last, px=o.px)
-            for o in seen["orders"]
+            for o in fills.orders
             if not o.reduce_only and o.filled > 0
         ]
         return orig(
@@ -209,71 +168,6 @@ def _dsl(
     return dsl
 
 
-def _toy_kline(base: float, i: int) -> dict[str, Any]:
-    """Rising 1m kline ``i`` of the toy: open = base*(1+1e-4 i), close +0.5 minute."""
-    return {
-        "open_time": _DAY0_MS + i * _MIN_MS,
-        "open": base * (1 + 1e-4 * i),
-        "high": base * (1 + 1e-4 * (i + 1)),
-        "low": base * (1 + 1e-4 * (i - 1)),
-        "close": base * (1 + 1e-4 * (i + 0.5)),
-        "volume": 10.0,
-        "close_time": _DAY0_MS + i * _MIN_MS + 59_999,
-    }
-
-
-def _write_gapped_catalog(
-    root: Path,
-    drops: dict[str, set[int]],
-    *,
-    symbols: tuple[str, ...] = ("BTCUSDT",),
-    n_min: int = _N_MIN,
-    timeframes: tuple[str, ...] = ("1m", "4h"),
-) -> Path:
-    """Rising toy catalog with whole 1m minutes missing per symbol.
-
-    Coarser timeframes aggregate the COMPLETE 1m series, so primary bars continue
-    across a 1m hole while the symbol's fill-tick feed loses that boundary (R10b).
-    """
-    cm = CatalogManager(root)
-    for k, symbol in enumerate(symbols):
-        inst = create_instrument(symbol)
-        cm.write_instrument(inst)
-        base = 10_000.0 * (k + 1)
-        klines: list[Any] = [_toy_kline(base, i) for i in range(n_min)]
-        complete = klines_to_bars(
-            klines,
-            inst.id,
-            get_bar_type(symbol, "1m"),
-            inst.size_precision,
-            inst.price_precision,
-        )
-        if "1m" in timeframes:
-            drop = drops.get(symbol, set())
-            gapped: list[Any] = [_toy_kline(base, i) for i in range(n_min) if i not in drop]
-            cm.write_bars(
-                klines_to_bars(
-                    gapped,
-                    inst.id,
-                    get_bar_type(symbol, "1m"),
-                    inst.size_precision,
-                    inst.price_precision,
-                )
-            )
-        for tf, minutes in (("15m", 15), ("1h", 60), ("4h", 240)):
-            if tf in timeframes:
-                cm.write_bars(
-                    aggregate_bars(
-                        complete,
-                        get_bar_type(symbol, tf),
-                        minutes,
-                        inst.size_precision,
-                        inst.price_precision,
-                    )
-                )
-    return root
-
-
 def _entries(orders: list[_Order]) -> list[_Order]:
     """Filled entry orders (not reduce-only): their side is the position direction."""
     return [o for o in orders if not o.reduce_only and o.filled > 0]
@@ -296,11 +190,6 @@ def _by_symbol(positions: list[_Position]) -> dict[str, list[_Position]]:
 @pytest.fixture(scope="module")
 def catalog(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _write_catalog(tmp_path_factory.mktemp("catalog"), ("BTCUSDT", "ETHUSDT"))
-
-
-# ---------------------------------------------------------------------------
-# 4h screening holds exactly N bars, then the position stays open at end
-# ---------------------------------------------------------------------------
 
 
 def test_4h_screening_holds_exactly_n_bars(catalog: Path) -> None:
@@ -327,11 +216,6 @@ def test_4h_screening_holds_exactly_n_bars(catalog: Path) -> None:
     assert closes == [_Close("BTCUSDT", _ns("01-03 12:00:59.999"), 13600.4)]
 
 
-# ---------------------------------------------------------------------------
-# N=1 exits on the next bar's tick, re-enters one bar after the exit fill
-# ---------------------------------------------------------------------------
-
-
 def test_4h_n1_exits_next_bar_and_reenters_bar_after(catalog: Path) -> None:
     metrics, positions, _, _ = _run(catalog, _dsl("4h", name="nbar_r2", n=1))
 
@@ -356,11 +240,6 @@ def test_4h_n1_exits_next_bar_and_reenters_bar_after(catalog: Path) -> None:
         15520.5,
         None,
     )
-
-
-# ---------------------------------------------------------------------------
-# 1m immediate mode, N=3
-# ---------------------------------------------------------------------------
 
 
 def test_1m_screening_holds_n_bars(catalog: Path) -> None:
@@ -395,11 +274,6 @@ def test_1m_screening_holds_n_bars(catalog: Path) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# 1m N=1
-# ---------------------------------------------------------------------------
-
-
 def test_1m_n1(catalog: Path) -> None:
     metrics, positions, _, _ = _run(catalog, _dsl("1m", name="nbar_r6", n=1), end="2024-01-02")
 
@@ -414,11 +288,6 @@ def test_1m_n1(catalog: Path) -> None:
     assert positions[0].ts_close - positions[0].ts_open == 60_000_000_000
     assert (_utc(positions[1].ts_open), positions[1].px_open) == ("01-01 00:06:59.999", 10006.6)
     assert all(pos.ts_close is not None for pos in positions)  # N=1 always exits inside the run
-
-
-# ---------------------------------------------------------------------------
-# A pending delayed exit is cleared by the time exit on the same bar
-# ---------------------------------------------------------------------------
 
 
 def test_time_exit_clears_pending_delayed_exit(catalog: Path) -> None:
@@ -492,11 +361,6 @@ def test_same_bar_indicator_exit_sends_one_exit(catalog: Path) -> None:
     assert _utc(positions[1].ts_open) == "01-01 00:08:59.999"
 
 
-# ---------------------------------------------------------------------------
-# SL/TP first -- a short's untouched 10 % SL never fires
-# ---------------------------------------------------------------------------
-
-
 def test_short_time_exit(catalog: Path) -> None:
     metrics, positions, closes, orders = _run(
         catalog, _dsl("4h", name="nbar_r9", n=2, side="short"), end="2024-01-03"
@@ -516,14 +380,9 @@ def test_short_time_exit(catalog: Path) -> None:
     _assert_one_filled_close_per_position(positions, closes)
 
 
-# ---------------------------------------------------------------------------
-# A missing primary bar is not counted (the count is bars DELIVERED)
-# ---------------------------------------------------------------------------
-
-
 def test_missing_bar_not_counted(tmp_path: Path) -> None:
-    cat = _write_gapped_catalog(
-        tmp_path / "catalog", {"BTCUSDT": {5}}, n_min=1440, timeframes=("1m",)
+    cat = _write_catalog(
+        tmp_path / "catalog", n_min=1440, timeframes=("1m",), drops={"BTCUSDT": {5}}
     )
     metrics, positions, _, _ = _run(cat, _dsl("1m", name="nbar_r10", n=3), end="2024-01-02")
 
@@ -538,11 +397,6 @@ def test_missing_bar_not_counted(tmp_path: Path) -> None:
     # minute 5 is missing: 3 DELIVERED bars span 4 minutes
     assert first.ts_close is not None
     assert first.ts_close - first.ts_open == 4 * 60_000_000_000
-
-
-# ---------------------------------------------------------------------------
-# Per-instrument counters (BTC and ETH alone in one multi-symbol run)
-# ---------------------------------------------------------------------------
 
 
 def test_multi_symbol_counts_per_instrument(catalog: Path) -> None:
@@ -570,11 +424,6 @@ def test_multi_symbol_counts_per_instrument(catalog: Path) -> None:
     }
 
 
-# ---------------------------------------------------------------------------
-# The count is NOT a sweepable config field (fail closed)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("n", [12, None])
 def test_sweep_key_rejected(catalog: Path, n: int | None) -> None:
     dsl = _dsl("4h", name=f"nbar_r15_{n or 'off'}", n=n)
@@ -582,11 +431,6 @@ def test_sweep_key_rejected(catalog: Path, n: int | None) -> None:
 
     with pytest.raises(UnknownStrategyParamError, match="max_bars_in_trade"):
         runner({"max_bars_in_trade": 5})
-
-
-# ---------------------------------------------------------------------------
-# The fast tier refuses the field and falls back to NT when allowed
-# ---------------------------------------------------------------------------
 
 
 def test_fast_tier_falls_back_on_max_bars(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -624,11 +468,6 @@ def test_fast_tier_falls_back_on_max_bars(monkeypatch: pytest.MonkeyPatch) -> No
     }
 
 
-# ---------------------------------------------------------------------------
-# SL hit before N, outbox mode (4h trade ticks) -- fresh count after
-# ---------------------------------------------------------------------------
-
-
 def test_sl_before_n_outbox_keeps_a_fresh_count(catalog: Path) -> None:
     metrics, positions, closes, orders = _run(
         catalog, _dsl("4h", name="nbar_r9b_a", n=12, side="short", sl=1.0), end="2024-01-03"
@@ -655,11 +494,6 @@ def test_sl_before_n_outbox_keeps_a_fresh_count(catalog: Path) -> None:
     assert [(c.symbol, c.ts) for c in closes] == [
         (p.symbol, p.ts_close) for p in positions if p.ts_close is not None
     ]
-
-
-# ---------------------------------------------------------------------------
-# SL hit before N, 1m immediate mode -- fresh count after
-# ---------------------------------------------------------------------------
 
 
 def test_sl_before_n_immediate_keeps_a_fresh_count(catalog: Path) -> None:
@@ -689,11 +523,6 @@ def test_sl_before_n_immediate_keeps_a_fresh_count(catalog: Path) -> None:
     _assert_one_filled_close_per_position(positions, closes)
 
 
-# ---------------------------------------------------------------------------
-# TP hit before N, outbox mode (4h trade ticks) -- fresh count after
-# ---------------------------------------------------------------------------
-
-
 def test_tp_before_n_outbox_keeps_a_fresh_count(catalog: Path) -> None:
     metrics, positions, closes, orders = _run(
         catalog, _dsl("4h", name="nbar_r9b_b", n=12, side="long", tp=1.0), end="2024-01-03"
@@ -720,11 +549,6 @@ def test_tp_before_n_outbox_keeps_a_fresh_count(catalog: Path) -> None:
     assert all(p.closing == "LIMIT" for p in positions)
     assert [o for o in orders if o.status == "REJECTED"] == []
     _assert_one_filled_close_per_position(positions, closes)
-
-
-# ---------------------------------------------------------------------------
-# TP hit before N, 1m immediate mode -- fresh count after
-# ---------------------------------------------------------------------------
 
 
 def test_tp_before_n_immediate_keeps_a_fresh_count(catalog: Path) -> None:
@@ -841,9 +665,9 @@ def test_starved_release_waits_for_the_next_own_tick(tmp_path: Path) -> None:
     window's coverage check refuses a feed that stops more than one bar before the
     end, so that variant cannot be constructed here.
     """
-    cat = _write_gapped_catalog(
+    cat = _write_catalog(
         tmp_path / "catalog",
-        {"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
+        drops={"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
     )
     metrics, positions, closes, orders = _run(cat, _dsl("4h", name="nbar_r10b", n=12))
 
@@ -873,10 +697,10 @@ def test_starved_release_waits_for_the_next_own_tick(tmp_path: Path) -> None:
 
 def test_starved_release_ignores_another_symbols_tick(tmp_path: Path) -> None:
     """ETH's 12:00 tick releases ETH's queued exit; BTC's stalled one waits for BTC."""
-    cat = _write_gapped_catalog(
+    cat = _write_catalog(
         tmp_path / "catalog",
-        {"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
-        symbols=("BTCUSDT", "ETHUSDT"),
+        ("BTCUSDT", "ETHUSDT"),
+        drops={"BTCUSDT": {_STARVED_BOUNDARY, _STARVED_BOUNDARY + 1}},
     )
     metrics, positions, closes, _ = _run(
         cat, _dsl("4h", name="nbar_r10b_pair", n=12), symbols=("BTCUSDT", "ETHUSDT")

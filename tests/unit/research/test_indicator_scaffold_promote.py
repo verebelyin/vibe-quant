@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.research.test_indicator_scaffold_codegen import _isolate_plugins
+from tests.unit.research.test_indicator_scaffold_commit import _init_repo
 from vibe_quant.research import indicator_scaffold
 from vibe_quant.research.indicator_scaffold import (
     CO_AUTHOR_TRAILER,
@@ -20,9 +22,9 @@ from vibe_quant.research.indicator_scaffold import (
     PromoteResult,
     bd_remember_indicator,
     git_commit_promotion,
+    plugin_path_for,
     promote_indicator,
     promoted_path_for,
-    proposed_path_for,
     strip_auto_generated_header,
     write_promoted_plugin,
 )
@@ -64,17 +66,10 @@ def test_strip_header_handles_leading_blank_lines() -> None:
 # ---------- write_promoted_plugin ----------
 
 
-def _seed_plugins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    plugins = tmp_path / "plugins"
-    plugins.mkdir()
-    monkeypatch.setattr(indicator_scaffold, "PLUGINS_DIR", plugins)
-    return plugins
-
-
 def test_write_promoted_plugin_renames_strips_and_deletes_old(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
+    plugins = _isolate_plugins(tmp_path, monkeypatch)
     src = (
         '"""AUTO-GENERATED FROM EXTRACTION 1 ON x — review."""\n'
         "\n"
@@ -97,7 +92,7 @@ def test_write_promoted_plugin_renames_strips_and_deletes_old(
 def test_write_promoted_plugin_rejects_invalid_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _seed_plugins(tmp_path, monkeypatch)
+    _isolate_plugins(tmp_path, monkeypatch)
     with pytest.raises(PromoteError) as excinfo:
         write_promoted_plugin(name="lowercase")
     assert excinfo.value.code == "invalid_name"
@@ -106,13 +101,13 @@ def test_write_promoted_plugin_rejects_invalid_name(
 def test_write_promoted_plugin_force_overwrites_existing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
+    plugins = _isolate_plugins(tmp_path, monkeypatch)
     (plugins / "proposed_x.py").write_text('"""h"""\nNEW = 2\n')
     (plugins / "x.py").write_text("OLD = 1\n")
 
     _old, new = write_promoted_plugin(name="X", force=True)
     assert "NEW = 2" in new.read_text()
-    assert not proposed_path_for("X").exists()
+    assert not plugin_path_for("X").exists()
 
 
 # ---------- bd_remember_indicator ----------
@@ -199,18 +194,6 @@ def test_bd_remember_returns_false_on_nonzero_exit(
 # ---------- git_commit_promotion (real git, integration) ----------
 
 
-def _init_repo(tmp_path: Path) -> Path:
-    import subprocess as sp
-
-    sp.run(["git", "init", "-q", str(tmp_path)], check=True)
-    sp.run(["git", "-C", str(tmp_path), "config", "user.email", "t@t"], check=True)
-    sp.run(["git", "-C", str(tmp_path), "config", "user.name", "t"], check=True)
-    (tmp_path / "README").write_text("seed\n")
-    sp.run(["git", "-C", str(tmp_path), "add", "README"], check=True)
-    sp.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "seed"], check=True)
-    return tmp_path
-
-
 def test_git_commit_promotion_records_rename_with_expected_message(
     tmp_path: Path,
 ) -> None:
@@ -290,7 +273,7 @@ def test_git_commit_promotion_reverts_staging_on_commit_failure(
 
 
 def test_promote_indicator_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    plugins = _seed_plugins(tmp_path, monkeypatch)
+    plugins = _isolate_plugins(tmp_path, monkeypatch)
     (plugins / "proposed_demo.py").write_text(
         '"""AUTO-GENERATED FROM EXTRACTION 7 ON x — review."""\nFOO=1\n'
     )
@@ -308,7 +291,7 @@ def test_promote_indicator_happy_path(tmp_path: Path, monkeypatch: pytest.Monkey
 
     result = promote_indicator("DEMO", extraction_id=7, source_url="u")
     assert isinstance(result, PromoteResult)
-    assert result.old_path == proposed_path_for("DEMO")
+    assert result.old_path == plugin_path_for("DEMO")
     assert result.new_path == promoted_path_for("DEMO")
     assert result.bd_remember_ok is True
     assert (plugins / "demo.py").exists()

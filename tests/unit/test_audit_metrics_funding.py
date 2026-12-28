@@ -24,11 +24,12 @@ from vibe_quant.screening.nt_runner import NTScreeningRunner
 from vibe_quant.validation.funding import (
     DEFAULT_FUNDING_RATE_PER_PERIOD,
     FundingCalculator,
-    clear_rate_cache,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("_clear_rate_cache")
 
 _HOUR_NS = 3_600 * 1_000_000_000
 _DAY_NS = 24 * _HOUR_NS
@@ -69,11 +70,6 @@ def empty_archive(path: Path) -> Path:
     finally:
         archive.close()
     return path
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    clear_rate_cache()
 
 
 class TestInteriorHoles:
@@ -125,13 +121,17 @@ def _bt(n: int) -> Any:
 
 
 def _runner(archive: Path) -> NTScreeningRunner:
-    return NTScreeningRunner(
+    runner = NTScreeningRunner(
         dsl_dict={},
         symbols=["BTCUSDT"],
         start_date="2025-01-01",
         end_date="2025-01-11",
         funding_archive_path=str(archive),
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
+    return runner
 
 
 def _positions() -> list[FakePosition]:
@@ -174,9 +174,9 @@ def test_screening_charges_funding_like_validation_calculator(tmp_path: Path) ->
     )
     calc = FundingCalculator(archive)
     expected = [
-        calc.compute_funding("BTCUSDT-PERP.BINANCE", "LONG", 4000.0, p.ts_opened, p.ts_closed)
+        calc.accrue("BTCUSDT-PERP.BINANCE", "LONG", 4000.0, p.ts_opened, p.ts_closed).total
         if p.entry == OrderSide.BUY
-        else calc.compute_funding("BTCUSDT-PERP.BINANCE", "SHORT", 4000.0, p.ts_opened, p.ts_closed)
+        else calc.accrue("BTCUSDT-PERP.BINANCE", "SHORT", 4000.0, p.ts_opened, p.ts_closed).total
         for p in positions
     ]
     assert expected == [pytest.approx(3 * _RATE * 4000.0), pytest.approx(-2 * _RATE * 4000.0)]

@@ -19,7 +19,12 @@ from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.exit_genes import ExitBlock, ExitRules
 from vibe_quant.discovery.operators import ConditionType as C
 from vibe_quant.discovery.operators import Direction, StrategyChromosome, StrategyGene
-from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline, DiscoveryResult
+from vibe_quant.discovery.pipeline import (
+    DiscoveryConfig,
+    DiscoveryPipeline,
+    DiscoveryResult,
+    _confirm_key,
+)
 from vibe_quant.fast_tier import FastTierUnsupported, fallbacks
 from vibe_quant.fast_tier.backtest_fn import FastBacktestFn
 
@@ -34,23 +39,13 @@ needs_multi_catalog = pytest.mark.skipif(
     not all((BARS / f"{s}-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL").is_dir() for s in MULTI_SYMBOLS),
     reason="needs the BTCUSDT + ETHUSDT 1m catalog",
 )
+pytestmark = pytest.mark.usefixtures("clear_fallbacks")
 
 
 @pytest.fixture(autouse=True)
-def _scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    from vibe_quant.discovery.genome import MA_POOL
-    from vibe_quant.discovery.operators import _INDICATOR_NAMES, _MA_NAMES, INDICATOR_POOL
-
+def _scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VIBE_QUANT_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.chdir(REPO)
-    saved = dict(INDICATOR_POOL), list(_INDICATOR_NAMES), dict(MA_POOL), list(_MA_NAMES)
-    yield
-    INDICATOR_POOL.clear()
-    INDICATOR_POOL.update(saved[0])
-    _INDICATOR_NAMES[:] = saved[1]
-    MA_POOL.clear()
-    MA_POOL.update(saved[2])
-    _MA_NAMES[:] = saved[3]
 
 
 def _config(max_workers: int | None = None) -> DiscoveryConfig:
@@ -89,17 +84,11 @@ def _run(
     return pipe.run(), pipe
 
 
-def _fit(fr: Any) -> tuple[object, ...]:
-    from vibe_quant.discovery.pipeline import _confirm_key
-
-    return _confirm_key(fr)
-
-
 def _outcome(result: DiscoveryResult) -> dict[str, Any]:
     return {
         "evaluated": result.total_candidates_evaluated,
         "generations": [(g.best_fitness, g.mean_fitness) for g in result.generations],
-        "champions": [(repr(c), _fit(fr)) for c, fr in result.top_strategies],
+        "champions": [(repr(c), _confirm_key(fr)) for c, fr in result.top_strategies],
         "rejections": [(r.get("uid"), r.get("reasons")) for r in result.guardrail_rejections],
         "dsr_trials": result.dsr_trials,
         "dsr_records": result.dsr_records,
@@ -116,8 +105,8 @@ def test_fast_evaluator_ends_with_the_production_nt_outcome() -> None:
     fast, fast_pipe = _run(FastBacktestFn(["BTCUSDT"], "1m", START, END, nt_fallback=True))
 
     assert _outcome(fast) == _outcome(nt)
-    assert {k: _fit(v) for k, v in fast_pipe.fitness_cache.items()} == {
-        k: _fit(v) for k, v in nt_pipe.fitness_cache.items()
+    assert {k: _confirm_key(v) for k, v in fast_pipe.fitness_cache.items()} == {
+        k: _confirm_key(v) for k, v in nt_pipe.fitness_cache.items()
     }
     assert nt.fast_tier_confirm is None
     traded = {k: fr for k, fr in fast_pipe.fitness_cache.items() if fr.total_trades > 0}
@@ -300,10 +289,7 @@ def test_the_nt_confirm_leaves_the_global_random_unmoved() -> None:
 def test_unsupported_genomes_fall_back_to_nt(monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.unit.test_fast_tier import _genomes
 
-    def unsupported(self: Any, *a: Any, **k: Any) -> Any:
-        raise FastTierUnsupported("forced")
-
-    monkeypatch.setattr(FastBacktestFn, "_run_fast", unsupported)
+    monkeypatch.setattr(FastBacktestFn, "_run_fast", _unsupported("forced"))
     chromosome = _genomes()[0]
     nt = NTBacktestFn(["BTCUSDT"], "1m", START, END)._run_single(chromosome, START, END)
     fallback = FastBacktestFn(["BTCUSDT"], "1m", START, END, nt_fallback=True)
@@ -389,11 +375,6 @@ def test_nt_twin_runs_live_indicator_path(monkeypatch: pytest.MonkeyPatch) -> No
     fast._make_runner({"name": "x", "timeframe": "1m", "indicators": {}}, START, END)
     fast.nt_twin()._make_runner({"name": "x", "timeframe": "1m", "indicators": {}}, START, END)
     assert seen == [True, False]
-    # a callable built without __init__ (older pickle) defaults to ON
-    bare = NTBacktestFn.__new__(NTBacktestFn)
-    bare.__dict__.update({k: v for k, v in vars(fast).items() if k != "pta_precompute"})
-    bare._make_runner({"name": "x", "timeframe": "1m", "indicators": {}}, START, END)
-    assert seen == [True, False, True]
 
 
 # ---------------------------------------------------------------------------
@@ -408,13 +389,6 @@ _METRICS: dict[str, float | int] = {
     "total_trades": 30,
     "total_return": 0.05,
 }
-
-
-@pytest.fixture(autouse=True)
-def _clear_fallbacks() -> Any:
-    fallbacks.clear()
-    yield
-    fallbacks.clear()
 
 
 def _unsupported(reason: str) -> Any:
@@ -449,7 +423,7 @@ def _result(**over: Any) -> DiscoveryResult:
     return DiscoveryResult(**base)
 
 
-def _notes(result: DiscoveryResult) -> dict[str, object]:
+def _notes(result: DiscoveryResult, **extra: Any) -> dict[str, object]:
     from vibe_quant.discovery import record
 
     return record.provenance_notes(
@@ -469,6 +443,7 @@ def _notes(result: DiscoveryResult) -> dict[str, object]:
         bootstrap_min_sharpe=0.0,
         holdout_min_sharpe=0.0,
         symbols=["BTCUSDT"],
+        **extra,
     )
 
 

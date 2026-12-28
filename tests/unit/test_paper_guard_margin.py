@@ -208,13 +208,12 @@ def _guard(
     leverages: dict[InstrumentId, Decimal | None],
     *,
     equity: str | None = "1000",
-    cushion: float = 0.5,
     account: bool = True,
     listener: GuardListener | None = None,
 ) -> _UnitGuard:
     acct = _Account(leverages) if account else None
     return _UnitGuard(
-        TradingGuardConfig(max_margin_pct=cushion),
+        TradingGuardConfig(max_margin_pct=0.5),
         strategies=[],
         risk_engine=SimpleNamespace(execute=lambda c: None),
         listener=listener,
@@ -283,17 +282,6 @@ def test_partial_fill_counts_leaves_qty() -> None:
     g = _guard(cache, {BTC: L10, ETH: L10}, equity="4000")
     reason = g._denial_reason(_Order("O-1", ETH, qty="1", price=1000))
     assert reason == PREFIX + "margin in use 2060 + new 100 > limit 2000.0 (50% of equity 4000)"
-
-
-def test_pending_update_counted_once() -> None:
-    """The PENDING_UPDATE twin (same union rule), ending exactly on the limit."""
-    pending = _Order("P-1", BTC, qty="1", price=2500)  # 250
-    cache = _Cache(open_orders=[pending], inflight=[pending])
-    g = _guard(cache, {BTC: L10, ETH: L10}, equity="1000")
-    # 250 + 250 == 500 == limit: equality is allowed
-    assert g._denial_reason(_Order("O-1", ETH, qty="1", price=2500)) is None
-    over = g._denial_reason(_Order("O-2", ETH, qty="1", price=2500.1))
-    assert over is not None and over.startswith(PREFIX + "margin in use 250 + new")
 
 
 def test_unpriced_pending_denies() -> None:

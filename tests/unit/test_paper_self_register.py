@@ -6,6 +6,7 @@ path (which only look at ``running``) never sees the child. The child therefore
 claims the rows itself, and refuses to trade when it cannot.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import contextlib
@@ -19,16 +20,20 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from vibe_quant.db import StateManager
+from tests.unit.test_audit_platform_jobs import db  # noqa: F401  # fixture
+from tests.unit.test_audit_platform_jobs import state as state_manager  # noqa: F401  # fixture
+from tests.unit.test_paper_cli import _testnet_account
+from vibe_quant.db import run_lifecycle
 from vibe_quant.jobs import manager as manager_module
 from vibe_quant.jobs.manager import BacktestJobManager, process_start_time
 from vibe_quant.paper.account_lock import account_lock_holder
 from vibe_quant.paper.cli import run_with_config
-from vibe_quant.paper.config import BinanceTestnetConfig, account_id
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
+
+    from vibe_quant.db.state_manager import StateManager
 
 
 @pytest.fixture(autouse=True)
@@ -45,13 +50,6 @@ def db_path(tmp_path: Path) -> Path:
 @pytest.fixture
 def manager(db_path: Path) -> Generator[BacktestJobManager]:
     mgr = BacktestJobManager(db_path)
-    yield mgr
-    mgr.close()
-
-
-@pytest.fixture
-def state_manager(db_path: Path) -> Generator[StateManager]:
-    mgr = StateManager(db_path)
     yield mgr
     mgr.close()
 
@@ -97,7 +95,7 @@ def _run_error(manager: BacktestJobManager, run_id: int) -> tuple[str, str | Non
 
 def _open_pending(manager: BacktestJobManager, run_id: int) -> None:
     with manager._db_lock:
-        manager._open_attempt(run_id, "paper", None, exists=False)
+        run_lifecycle.open_attempt(manager.conn, run_id, "paper", None, exists=False)
 
 
 def _start_sleep() -> subprocess.Popen[bytes]:
@@ -115,11 +113,10 @@ def test_child_claims_the_pending_row_a_dead_parent_left(
     paper_run: int,
     db_path: Path,
 ) -> None:
-    """Pending pid 0 is claimed, then every operator path reaches the child."""
     victim = subprocess.Popen(["sleep", "30"], start_new_session=True)
     try:
         with manager._db_lock:
-            manager._open_attempt(paper_run, "paper", None, exists=False)
+            run_lifecycle.open_attempt(manager.conn, paper_run, "paper", None, exists=False)
         identity = process_start_time(victim.pid)
         assert identity is not None
 
@@ -171,7 +168,6 @@ def test_refuses_a_run_that_is_already_terminal(
     paper_run: int,
     status: str,
 ) -> None:
-    """A terminal run row is never reopened by a claim."""
     victim = _start_sleep()
     try:
         _open_pending(manager, paper_run)
@@ -195,7 +191,6 @@ def test_refuses_a_run_that_is_already_terminal(
 def test_refuses_a_job_row_that_is_already_terminal(
     manager: BacktestJobManager, paper_run: int
 ) -> None:
-    """A terminal job row refuses too, even while the run still reads running."""
     victim = _start_sleep()
     try:
         _open_pending(manager, paper_run)
@@ -224,7 +219,7 @@ def test_parent_registration_never_overwrites_a_child_pid(
     db_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The child claimed between ``_open_attempt`` and the parent's UPDATE."""
+    """The child claimed between ``open_attempt`` and the parent's UPDATE."""
     victim = _start_sleep()
     identity = process_start_time(victim.pid)
     assert identity is not None
@@ -261,7 +256,6 @@ def test_parent_registration_accepts_a_child_that_claimed_its_own_pid(
     db_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A child claiming its own pid does not make the parent's UPDATE a no-op."""
     spawned: list[int] = []
     identities: dict[int, str] = {}
     real_popen = subprocess.Popen
@@ -297,7 +291,6 @@ def test_late_completion_never_touches_a_relaunched_row(
     paper_run: int,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """After a re-launch the old process's result is not the new attempt's."""
     victim = _start_sleep()
     new_pid: int | None = None
     try:
@@ -348,7 +341,6 @@ def test_refuses_without_a_job_row(manager: BacktestJobManager, paper_run: int) 
 def test_refuses_a_recycled_pid_with_a_different_identity(
     manager: BacktestJobManager, paper_run: int
 ) -> None:
-    """The stored start time belongs to a previous process that held this pid."""
     victim = _start_sleep()
     try:
         _open_pending(manager, paper_run)
@@ -389,12 +381,6 @@ def _write_config(path: Path, db_path: Path) -> None:
     )
 
 
-def _testnet_account() -> str:
-    return account_id(
-        BinanceTestnetConfig(api_key="test_key", api_secret="test_secret", testnet=True)
-    )
-
-
 @pytest.mark.asyncio
 async def test_cli_records_its_own_pid_before_trading(
     db_path: Path,
@@ -402,7 +388,6 @@ async def test_cli_records_its_own_pid_before_trading(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """At the moment trading starts the row already names this process."""
     config_path = tmp_path / "paper_config.json"
     _write_config(config_path, db_path)
     seed = BacktestJobManager(db_path)
@@ -437,7 +422,6 @@ async def test_cli_refuses_a_row_owned_by_another_pid(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Refuse, touch nothing, never take the account lock."""
     config_path = tmp_path / "paper_config.json"
     _write_config(config_path, db_path)
     seed = BacktestJobManager(db_path)
@@ -487,7 +471,6 @@ async def test_cli_claim_error_refuses_and_hides_the_exception_text(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A claim that raises refuses with the class name only."""
     config_path = tmp_path / "paper_config.json"
     _write_config(config_path, db_path)
     seed = BacktestJobManager(db_path)

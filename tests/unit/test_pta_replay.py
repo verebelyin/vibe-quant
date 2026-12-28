@@ -15,7 +15,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.unit.pta_stream_harness import compile_indicators, random_walk_bars, run_stream
+from tests.unit.pta_stream_harness import (
+    compile_indicators,
+    ohlcv_from_bars,
+    random_walk_bars,
+    run_stream,
+)
 from vibe_quant.dsl.indicators import (
     IndicatorSpec,
     indicator_registry,
@@ -38,18 +43,6 @@ def _bars_for(cap: int) -> int:
         return 700
     trims = 2 if cap <= 800 else 1
     return cap + trims * (cap // 4 + 1) + 25
-
-
-def _ohlcv(bars: list[tuple[str, float, float, float, float, float]]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "open": [b[1] for b in bars],
-            "high": [b[2] for b in bars],
-            "low": [b[3] for b in bars],
-            "close": [b[4] for b in bars],
-            "volume": [b[5] for b in bars],
-        }
-    )
 
 
 def _runtime(snapshots: list[dict[str, float]], key: str) -> np.ndarray:
@@ -124,7 +117,7 @@ def test_replay_equals_runtime_stream_for_every_registry_compute_spec(name: str)
     cap = pta_buffer_cap([pta_lookback(spec, params)], full_history=spec.requires_full_history)
     bars = random_walk_bars(_bars_for(cap), seed=13)
     snapshots = run_stream(cls, bars, memo=False, specs={"ind": (name, params, "1h")})
-    replayed = replay_pta_series(spec, _ohlcv(bars), params, cap)
+    replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, cap)
 
     assert list(replayed) == list(spec.output_names)
     primary = spec.primary_output or spec.output_names[0]
@@ -147,6 +140,7 @@ def test_replay_equals_runtime_stream_for_every_registry_compute_spec(name: str)
         )
 
 
+@pytest.mark.slow(reason="streams 700 bars through every full-history plugin, ~2 s alone")
 def test_full_history_spec_replays_with_cap_zero() -> None:
     """A ``requires_full_history`` spec must replay as one bar-0 segment (cap 0)."""
     compiling: list[str] = []
@@ -174,7 +168,7 @@ def test_full_history_spec_replays_with_cap_zero() -> None:
         assert cap == 0
         _, cls = compile_indicators({"ind": {"type": name}})
         snapshots = run_stream(cls, bars, memo=False, specs={"ind": (name, params, "1h")})
-        replayed = replay_pta_series(spec, _ohlcv(bars), params, cap)
+        replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, cap)
         np.testing.assert_array_equal(
             replayed[spec.output_names[0]], _runtime(snapshots, "ind"), err_msg=name
         )
@@ -211,7 +205,7 @@ def test_replay_holds_last_valid_value_when_compute_returns_nan() -> None:
         params = dict(spec.default_params)
         bars = random_walk_bars(120, seed=5)
 
-        replayed = replay_pta_series(spec, _ohlcv(bars), params, 400)["value"]
+        replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, 400)["value"]
 
         lookback = pta_lookback(spec, params)
         expected = np.full(len(bars), np.nan)

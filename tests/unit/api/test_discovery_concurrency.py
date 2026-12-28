@@ -3,49 +3,18 @@
 Prevents launching new discovery batches while existing ones are running,
 avoiding resource contention that kills running processes.
 
-regression: vibe-quant-5br0
 """
 
 from __future__ import annotations
 
-from pathlib import Path  # noqa: TCH003
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-import pytest
-from httpx import ASGITransport, AsyncClient
+if TYPE_CHECKING:
+    from httpx import AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
-
-
-@pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.jobs.manager import BacktestJobManager
 
 
 def _insert_running_discovery(
@@ -61,7 +30,6 @@ def _insert_running_discovery(
         end_date="2026-03-07",
         parameters={"population": 12, "generations": 10},
     )
-    # Insert running job record
     job_mgr.conn.execute(
         """INSERT INTO background_jobs
            (run_id, pid, job_type, status, started_at, heartbeat_at)
@@ -91,7 +59,6 @@ async def test_launch_blocked_when_5_running(
     """Launch returns 409 when 5 discovery jobs are already running."""
     ac, state, job_mgr = client
 
-    # Insert 5 running discovery jobs
     with patch.object(job_mgr, "is_process_alive", return_value=True):
         for i in range(5):
             _insert_running_discovery(state, job_mgr, i)
@@ -108,7 +75,6 @@ async def test_launch_allowed_when_under_limit(
     """Launch succeeds when fewer than 5 discovery jobs are running."""
     ac, state, job_mgr = client
 
-    # Insert 4 running discovery jobs
     with patch.object(job_mgr, "is_process_alive", return_value=True):
         for i in range(4):
             _insert_running_discovery(state, job_mgr, i)
@@ -208,13 +174,11 @@ async def test_list_jobs_syncs_dead_processes(
 
     run_id = _insert_running_discovery(state, job_mgr, 0)
 
-    # Process is dead
     with patch.object(job_mgr, "is_process_alive", return_value=False):
         r = await ac.get("/api/discovery/jobs")
 
     assert r.status_code == 200
     jobs = r.json()
-    # Find our job — it should be marked failed, not running
     our_job = next((j for j in jobs if j["run_id"] == run_id), None)
     assert our_job is not None
     assert our_job["status"] == "failed"

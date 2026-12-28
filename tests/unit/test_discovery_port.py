@@ -1,5 +1,3 @@
-"""Tests for the TradingView port loader (port.yaml -> Strategy DSL dict)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -56,10 +54,10 @@ def _base_doc() -> dict[str, object]:
     }
 
 
-def _write(tmp_path: Path, doc: object, *, name: str = "port.yaml") -> Path:
+def _write(tmp_path: Path, doc: object) -> Path:
     folder = tmp_path / "09_ema_cross"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / name
+    path = folder / "port.yaml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     return path
 
@@ -82,7 +80,7 @@ def test_render_draws_no_rng(tmp_path: Path) -> None:
     before = random.getstate()
     values = port.defaults()
     port.render(values)
-    port.check_values(values)
+    port.canonical_values(values)
     port.satisfies_constraints(values)
     port.free_params()
     port.defaults()
@@ -547,7 +545,7 @@ def test_huge_int_value_for_float_param_is_domain_error(tmp_path: Path) -> None:
     with pytest.raises(PortError):
         port.render(values)
     with pytest.raises(PortError):
-        port.check_values(values)
+        port.canonical_values(values)
     with pytest.raises(PortError):
         param.canonical(10**400)
     assert param.in_domain(10**400) is False
@@ -606,7 +604,7 @@ def test_satisfies_constraints_compares_snapped_operands(tmp_path: Path) -> None
     values["mult"] = 0.5000000001
     values["lim"] = 0.5
     assert port.satisfies_constraints(values) is True
-    port.check_values(values)
+    port.canonical_values(values)
 
 
 def test_try_canonical_values_never_raises(tmp_path: Path) -> None:

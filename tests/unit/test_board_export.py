@@ -81,13 +81,9 @@ def _vb(server: BoardServer, *args: str) -> None:
 @dataclass
 class Trip:
     server: BoardServer
-    root: Path
     ns_a: str
-    ns_b: str
-    seeded: dict[str, dict[str, Any]]  # name -> the message bus.py stored on A (board ids)
     file_a: Path
     file_b: Path
-    report_a: dict[str, Any]
     report_import: dict[str, Any]
 
 
@@ -136,7 +132,7 @@ def trip(board_server: BoardServer, tmp_path_factory: pytest.TempPathFactory) ->
     (root / "empty-jobs").mkdir()
     with pytest.MonkeyPatch.context() as mp:
         _env(mp, board_server, ns_a, root)
-        seeded = _seed(board_server, root)
+        _seed(board_server, root)
         code_a, report_a = _export(root / "a.jsonl")
         mp.setenv("SWARM_BOARD_NS", ns_b)
         code_i, report_i = _main(
@@ -153,13 +149,9 @@ def trip(board_server: BoardServer, tmp_path_factory: pytest.TempPathFactory) ->
     assert report_a is not None and report_i is not None
     return Trip(
         board_server,
-        root,
         ns_a,
-        ns_b,
-        seeded,
         root / "a.jsonl",
         root / "b.jsonl",
-        report_a,
         report_i,
     )
 

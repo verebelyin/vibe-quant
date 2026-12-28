@@ -1,5 +1,3 @@
-"""Tests for screening pipeline."""
-
 from __future__ import annotations
 
 import tempfile
@@ -9,14 +7,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.dsl import parse_strategy_string
-from vibe_quant.screening import (
-    BacktestMetrics,
-    MetricFilters,
-    ScreeningPipeline,
-    compute_pareto_front,
-    filter_by_metrics,
-    rank_by_sharpe,
-)
+from vibe_quant.screening.grid import compute_pareto_front, filter_by_metrics, rank_by_sharpe
+from vibe_quant.screening.pipeline import ScreeningPipeline
+from vibe_quant.screening.types import BacktestMetrics, MetricFilters
 
 if TYPE_CHECKING:
     from vibe_quant.dsl.schema import StrategyDSL
@@ -29,7 +22,6 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def minimal_strategy_yaml() -> str:
-    """Minimal strategy with sweep parameters."""
     return """
 name: test_minimal
 timeframe: 5m
@@ -54,13 +46,11 @@ sweep:
 
 @pytest.fixture
 def strategy_with_sweep(minimal_strategy_yaml: str) -> StrategyDSL:
-    """Parsed strategy with sweep parameters."""
     return parse_strategy_string(minimal_strategy_yaml)
 
 
 @pytest.fixture
 def strategy_no_sweep() -> StrategyDSL:
-    """Strategy without sweep parameters."""
     yaml = """
 name: no_sweep_strategy
 timeframe: 5m
@@ -83,7 +73,6 @@ take_profit:
 
 @pytest.fixture
 def sample_metrics() -> list[BacktestMetrics]:
-    """Sample backtest metrics for testing filters and ranking."""
     return [
         BacktestMetrics(
             parameters={"p1": 1},
@@ -134,10 +123,7 @@ def sample_metrics() -> list[BacktestMetrics]:
 
 
 class TestFilterByMetrics:
-    """Tests for filter_by_metrics function."""
-
     def test_default_filters_pass_good_results(self, sample_metrics: list[BacktestMetrics]) -> None:
-        """Default filters should pass results meeting all criteria."""
         filters = MetricFilters()
         result = filter_by_metrics(sample_metrics, filters)
 
@@ -148,7 +134,6 @@ class TestFilterByMetrics:
         assert result[2].parameters == {"p1": 4}
 
     def test_min_sharpe_filter(self) -> None:
-        """Results below min_sharpe should be filtered out."""
         metrics = [
             BacktestMetrics(parameters={}, sharpe_ratio=0.5, profit_factor=1.5, total_trades=100),
             BacktestMetrics(parameters={}, sharpe_ratio=1.5, profit_factor=1.5, total_trades=100),
@@ -160,7 +145,6 @@ class TestFilterByMetrics:
         assert result[0].sharpe_ratio == 1.5
 
     def test_min_profit_factor_filter(self) -> None:
-        """Results below min_profit_factor should be filtered out."""
         metrics = [
             BacktestMetrics(parameters={}, sharpe_ratio=1.0, profit_factor=0.9, total_trades=100),
             BacktestMetrics(parameters={}, sharpe_ratio=1.0, profit_factor=1.5, total_trades=100),
@@ -172,7 +156,6 @@ class TestFilterByMetrics:
         assert result[0].profit_factor == 1.5
 
     def test_min_trades_filter(self) -> None:
-        """Results below min_trades should be filtered out."""
         metrics = [
             BacktestMetrics(parameters={}, sharpe_ratio=1.0, profit_factor=1.5, total_trades=30),
             BacktestMetrics(parameters={}, sharpe_ratio=1.0, profit_factor=1.5, total_trades=100),
@@ -184,12 +167,10 @@ class TestFilterByMetrics:
         assert result[0].total_trades == 100
 
     def test_empty_input_returns_empty(self) -> None:
-        """Empty input should return empty list."""
         result = filter_by_metrics([], MetricFilters())
         assert result == []
 
     def test_all_filtered_returns_empty(self) -> None:
-        """If all results fail filters, return empty list."""
         metrics = [
             BacktestMetrics(parameters={}, sharpe_ratio=-1.0, profit_factor=0.5, total_trades=10),
         ]
@@ -203,15 +184,11 @@ class TestFilterByMetrics:
 
 
 class TestRankBySharpe:
-    """Tests for rank_by_sharpe function."""
-
     def test_empty_list_returns_empty(self) -> None:
-        """Empty input should return empty list."""
         result = rank_by_sharpe([])
         assert result == []
 
     def test_single_item_returns_same(self) -> None:
-        """Single item should return unchanged."""
         metrics = [BacktestMetrics(parameters={}, sharpe_ratio=1.5)]
         result = rank_by_sharpe(metrics)
         assert len(result) == 1
@@ -261,8 +238,6 @@ class TestScreeningPipeline:
         assert result.strategy_name == "test_minimal"
         assert result.total_combinations == 9
         assert result.execution_time_seconds > 0
-        assert isinstance(result.results, list)
-        assert isinstance(result.pareto_optimal_indices, list)
 
     def test_run_calls_progress_callback(self, strategy_with_sweep: StrategyDSL) -> None:
         """run() should call progress callback."""
@@ -286,17 +261,13 @@ class TestScreeningPipeline:
 
 
 class TestPipelineDatabaseIntegration:
-    """Integration tests for pipeline with database."""
-
     def test_save_results_to_database(self, strategy_with_sweep: StrategyDSL) -> None:
-        """Pipeline should save results to database."""
         from vibe_quant.db.state_manager import StateManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
             manager = StateManager(db_path)
 
-            # Create a strategy and run record
             strategy_id = manager.create_strategy(
                 name="test_strategy",
                 dsl_config=strategy_with_sweep.model_dump(),
@@ -311,21 +282,17 @@ class TestPipelineDatabaseIntegration:
                 parameters={},
             )
 
-            # Run pipeline
             pipeline = ScreeningPipeline(
                 dsl=strategy_with_sweep,
                 max_workers=1,
             )
             result = pipeline.run()
 
-            # Save results
             pipeline.save_results(result, manager, run_id)
 
-            # Verify saved
             saved = manager.get_sweep_results(run_id)
             assert len(saved) == len(result.results)
 
-            # Check Pareto flags
             pareto_saved = manager.get_sweep_results(run_id, pareto_only=True)
             assert len(pareto_saved) == len(result.pareto_optimal_indices)
 
@@ -338,10 +305,7 @@ class TestPipelineDatabaseIntegration:
 
 
 class TestEdgeCases:
-    """Tests for edge cases and error handling."""
-
     def test_negative_sharpe_handling(self) -> None:
-        """Negative Sharpe ratios should be handled correctly."""
         metrics = [
             BacktestMetrics(parameters={}, sharpe_ratio=-0.5),
             BacktestMetrics(parameters={}, sharpe_ratio=0.5),

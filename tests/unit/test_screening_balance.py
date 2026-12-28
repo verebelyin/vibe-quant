@@ -55,7 +55,7 @@ def _bt_result(pnl_pct: float, n_positions: int = 0) -> SimpleNamespace:
 
 
 def _runner(**kwargs: Any) -> NTScreeningRunner:
-    return NTScreeningRunner(
+    runner = NTScreeningRunner(
         dsl_dict={},
         symbols=["BTCUSDT"],
         start_date="",
@@ -63,6 +63,10 @@ def _runner(**kwargs: Any) -> NTScreeningRunner:
         funding_archive_path=_NO_ARCHIVE,
         **kwargs,
     )
+    # What _ensure_compiled resolves: no bars, so no timeframe and no catalog.
+    runner._all_timeframes = set()
+    runner._resolved_catalog_path = None  # type: ignore[assignment]
+    return runner
 
 
 def test_screening_venue_and_metrics_use_initial_balance() -> None:
@@ -80,15 +84,47 @@ def test_screening_venue_and_metrics_use_initial_balance() -> None:
     assert metrics.total_return == 0.05
 
 
-def _guarded_engine() -> SimpleNamespace:
+def _guarded_engine(**kwargs: Any) -> SimpleNamespace:
     """Engine stand-in that survives ``_run_backtest``'s log-guard/reset cleanup."""
     analyzer = SimpleNamespace(register_statistic=lambda _stat: None)
     kernel = SimpleNamespace(
-        get_log_guard=lambda: None,
         cache=SimpleNamespace(),
         portfolio=SimpleNamespace(analyzer=analyzer),
     )
-    return SimpleNamespace(kernel=kernel, trader=SimpleNamespace(strategies=list))
+    return SimpleNamespace(kernel=kernel, trader=SimpleNamespace(strategies=list), **kwargs)
+
+
+class _FakeNode:
+    """``BacktestNode`` stand-in: no engine is built and no data is read."""
+
+    def __init__(
+        self,
+        configs: list[Any],
+        *,
+        engine: Any,
+        calls: list[str] | None = None,
+        get_engine_result: Any = None,
+    ) -> None:
+        self._engine = engine
+        self._calls = calls
+        self._get_engine_result = get_engine_result
+
+    def build(self) -> None:
+        return None
+
+    def run(self) -> None:
+        if self._calls is not None:
+            self._calls.append("run")
+
+    def get_engines(self) -> list[Any]:
+        return [self._engine]
+
+    def get_engine(self, _config_id: Any) -> Any:
+        return self._get_engine_result
+
+    def dispose(self) -> None:
+        if self._calls is not None:
+            self._calls.append("dispose")
 
 
 def _engine_spec(tmp_path: Path) -> EngineSpec:
@@ -117,29 +153,8 @@ def test_run_backtest_hands_extract_metrics_the_runners_balance(
     import nautilus_trader.backtest.node as nt_node
 
     seen: list[float] = []
-
-    class _FakeNode:
-        """``BacktestNode`` stand-in: no engine is built and no data is read."""
-
-        def __init__(self, configs: list[Any]) -> None:
-            self._config = configs[0]
-            self._engine = _guarded_engine()
-            self._engine.get_result = lambda: SimpleNamespace(total_orders=0, total_events=0)
-
-        def build(self) -> None:
-            return None
-
-        def run(self) -> None:
-            return None
-
-        def get_engines(self) -> list[Any]:
-            return [self._engine]
-
-        def get_engine(self, _config_id: Any) -> Any:
-            return self._engine
-
-        def dispose(self) -> None:
-            return None
+    engine = _guarded_engine()
+    engine.get_result = lambda: SimpleNamespace(total_orders=0, total_events=0)
 
     def _capture(
         _self: NTScreeningRunner,
@@ -153,7 +168,11 @@ def test_run_backtest_hands_extract_metrics_the_runners_balance(
         assert isinstance(kwargs["cost_ledger"], CostLedger)  # the run's ledger reaches extraction
         return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
 
-    monkeypatch.setattr(nt_node, "BacktestNode", _FakeNode)
+    monkeypatch.setattr(
+        nt_node,
+        "BacktestNode",
+        lambda configs: _FakeNode(configs, engine=engine, get_engine_result=engine),
+    )
     monkeypatch.setattr(
         NTScreeningRunner,
         "_build_engine_spec",
@@ -176,39 +195,16 @@ def test_screening_engine_none_returns_neg_inf(
     import nautilus_trader.backtest.node as nt_node
 
     calls: list[str] = []
-    engine = SimpleNamespace(
-        kernel=SimpleNamespace(
-            get_log_guard=lambda: None,
-            cache=SimpleNamespace(),
-            portfolio=SimpleNamespace(analyzer=SimpleNamespace(register_statistic=lambda _s: None)),
-        ),
-        trader=SimpleNamespace(strategies=list),
-        reset=lambda: calls.append("reset"),
-    )
-
-    class _FakeNode:
-        def __init__(self, configs: list[Any]) -> None:
-            pass
-
-        def build(self) -> None:
-            return None
-
-        def run(self) -> None:
-            calls.append("run")
-
-        def get_engines(self) -> list[Any]:
-            return [engine]
-
-        def get_engine(self, _config_id: Any) -> Any:
-            return None
-
-        def dispose(self) -> None:
-            calls.append("dispose")
+    engine = _guarded_engine(reset=lambda: calls.append("reset"))
 
     def _no_extract(*_a: Any, **_k: Any) -> None:
         raise AssertionError("_extract_metrics called without an engine")
 
-    monkeypatch.setattr(nt_node, "BacktestNode", _FakeNode)
+    monkeypatch.setattr(
+        nt_node,
+        "BacktestNode",
+        lambda configs: _FakeNode(configs, engine=engine, calls=calls),
+    )
     monkeypatch.setattr(
         NTScreeningRunner,
         "_build_engine_spec",
@@ -226,17 +222,18 @@ def test_screening_engine_none_returns_neg_inf(
     assert calls == ["run", "reset", "dispose"]
 
 
+class _MixedRunner:
+    def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
+        if params.get("rsi.period") == 7:
+            raise ValueError("boom")
+        return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
+
+
 def _pipeline_with_mixed_runner(starting_balance: int | None) -> Any:
     """A one-worker pipeline whose sweep has one winner and one failed (sentinel) combo."""
     from vibe_quant.screening.pipeline import ScreeningPipeline
 
     dsl = _dsl()
-
-    class _MixedRunner:
-        def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
-            if params.get("rsi.period") == 7:
-                raise ValueError("boom")
-            return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
 
     kwargs: dict[str, Any] = {"max_workers": 1}
     if starting_balance is not None:
@@ -270,23 +267,34 @@ sweep:
     )
 
 
-def _saved_rows(tmp_path: Path, starting_balance: int | None) -> list[dict[str, Any]]:
+def _seed_screening_run(db: Path, parameters: dict[str, object]) -> int:
+    """Create the balance_probe strategy + one screening run on *db*; return the run id."""
     from vibe_quant.db.state_manager import StateManager
-    from vibe_quant.screening.pipeline import FAILED_BACKTEST_SHARPE
 
-    db = tmp_path / "sweep.db"
     state = StateManager(db)
     try:
         state.create_strategy("balance_probe", {"timeframe": "5m", "indicators": {}})
-        run_id = state.create_backtest_run(
+        return state.create_backtest_run(
             strategy_id=None,
             run_mode="screening",
             symbols=["BTCUSDT"],
             timeframe="5m",
             start_date="2024-01-01",
             end_date="2024-02-01",
-            parameters={},
+            parameters=parameters,
         )
+    finally:
+        state.close()
+
+
+def _saved_rows(tmp_path: Path, starting_balance: int | None) -> list[dict[str, Any]]:
+    from vibe_quant.db.state_manager import StateManager
+    from vibe_quant.screening.pipeline import FAILED_BACKTEST_SHARPE
+
+    db = tmp_path / "sweep.db"
+    run_id = _seed_screening_run(db, {})
+    state = StateManager(db)
+    try:
         pipeline = _pipeline_with_mixed_runner(starting_balance)
         pipeline.save_results(pipeline.run(), state, run_id)
         rows = state.get_sweep_results(run_id)
@@ -297,7 +305,6 @@ def _saved_rows(tmp_path: Path, starting_balance: int | None) -> list[dict[str, 
 
 
 def test_sweep_rows_default_to_1000_without_the_kwarg(tmp_path: Path) -> None:
-    """Without the kwarg every row (sentinel included) carries 1000.0."""
     rows = _saved_rows(tmp_path, None)
     assert {row["starting_balance"] for row in rows} == {1000.0}
 
@@ -323,16 +330,11 @@ def test_create_screening_pipeline_threads_the_parsed_balance(
 
     built: list[dict[str, Any]] = []
 
-    class _CapturingRunner:
+    class _CapturingRunner(_MixedRunner):
         """``NTScreeningRunner`` stand-in: records its kwargs, fails one combo."""
 
         def __init__(self, **kwargs: Any) -> None:
             built.append(kwargs)
-
-        def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
-            if params.get("rsi.period") == 7:
-                raise ValueError("boom")
-            return BacktestMetrics(parameters=params, sharpe_ratio=1.0, total_return=0.1)
 
     monkeypatch.setattr("vibe_quant.screening.nt_runner.NTScreeningRunner", _CapturingRunner)
 
@@ -343,18 +345,9 @@ def test_create_screening_pipeline_threads_the_parsed_balance(
     assert pipeline.starting_balance == 10000
 
     db = tmp_path / "factory.db"
+    run_id = _seed_screening_run(db, {"initial_balance": 10000})
     state = StateManager(db)
     try:
-        state.create_strategy("balance_probe", {"timeframe": "5m", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-02-01",
-            parameters={"initial_balance": 10000},
-        )
         pipeline.save_results(pipeline.run(), state, run_id)
         rows = state.get_sweep_results(run_id)
     finally:
@@ -374,18 +367,11 @@ def test_invalid_stored_balance_fails_the_run(
     from vibe_quant.screening.__main__ import cmd_run
 
     db = tmp_path / "invalid.db"
+    run_id = _seed_screening_run(
+        db, {"dsl_override": _dsl().model_dump(), "initial_balance": stored}
+    )
     state = StateManager(db)
     try:
-        state.create_strategy("balance_probe", {"timeframe": "5m", "indicators": {}})
-        run_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="screening",
-            symbols=["BTCUSDT"],
-            timeframe="5m",
-            start_date="2024-01-01",
-            end_date="2024-02-01",
-            parameters={"dsl_override": _dsl().model_dump(), "initial_balance": stored},
-        )
         state.update_backtest_run_status(run_id, "running")
     finally:
         state.close()

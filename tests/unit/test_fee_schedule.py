@@ -31,14 +31,12 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
+from tests.unit.test_fill_timing import _dispose
 from vibe_quant.data.catalog import create_instrument, get_bar_type
-from vibe_quant.fees import FeeSchedule
-from vibe_quant.nt_compat import retain_log_guard
+from vibe_quant.fees import BINANCE_USDTM_TIERS, FeeSchedule
 from vibe_quant.validation.extraction import all_positions, mark_open_positions
 from vibe_quant.validation.fee_model import ScheduleFeeModel, ScheduleFeeModelConfig
 from vibe_quant.validation.venue import (
-    BINANCE_MAKER_FEE,
-    BINANCE_TAKER_FEE,
     VenueConfig,
     create_backtest_venue_config,
 )
@@ -91,7 +89,6 @@ def _bar_ohlc(o: float, h: float, low: float, c: float, minute: int) -> Bar:
 
 def _engine(fee_model: object) -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
@@ -108,9 +105,12 @@ def _engine(fee_model: object) -> BacktestEngine:
     return engine
 
 
-def _dispose(engine: BacktestEngine) -> None:
-    engine.reset()
-    engine.dispose()
+def _schedule_model(schedule: FeeSchedule) -> ScheduleFeeModel:
+    return ScheduleFeeModel(
+        config=ScheduleFeeModelConfig(
+            maker_rate=str(schedule.maker_rate), taker_rate=str(schedule.taker_rate)
+        )
+    )
 
 
 def _fills(engine: BacktestEngine) -> list[object]:
@@ -277,13 +277,7 @@ def _run_ten_round_trips(fee_model: object) -> BacktestEngine:
 
 
 def test_ten_trade_fixture_taker_vip0() -> None:
-    engine = _run_ten_round_trips(
-        ScheduleFeeModel(
-            config=ScheduleFeeModelConfig(
-                maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
-            )
-        )
-    )
+    engine = _run_ten_round_trips(_schedule_model(TIER))
     try:
         inst = engine.cache.instrument(IID)
         fills = _fills(engine)
@@ -312,13 +306,7 @@ def _run_maker_then_taker(fee_model: object) -> BacktestEngine:
 
 def test_schedule_model_matches_maker_taker_bit_identical() -> None:
     reference = _run_maker_then_taker(MakerTakerFeeModel())
-    scheduled = _run_maker_then_taker(
-        ScheduleFeeModel(
-            config=ScheduleFeeModelConfig(
-                maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
-            )
-        )
-    )
+    scheduled = _run_maker_then_taker(_schedule_model(TIER))
     try:
         ref_fills = _fills(reference)
         got_fills = _fills(scheduled)
@@ -372,16 +360,8 @@ def test_schedule_model_charges_fill_qty_not_order_qty() -> None:
     fill_qty = inst.make_qty(_FILL_QTY)
     fill_px = inst.make_price(_FILL_PX)
 
-    vip0 = ScheduleFeeModel(
-        config=ScheduleFeeModelConfig(
-            maker_rate=str(TIER.maker_rate), taker_rate=str(TIER.taker_rate)
-        )
-    )
-    bnb = ScheduleFeeModel(
-        config=ScheduleFeeModelConfig(
-            maker_rate=str(BNB.maker_rate), taker_rate=str(BNB.taker_rate)
-        )
-    )
+    vip0 = _schedule_model(TIER)
+    bnb = _schedule_model(BNB)
     reference = MakerTakerFeeModel()
 
     # 0.010 * 10000 = 100 notional; x rate -> exact USDT.
@@ -420,9 +400,7 @@ def _run_exit(fee_model: object, strategy: Strategy, bars: list[Bar]) -> Backtes
 
 
 def test_tp_limit_maker_sl_stop_taker() -> None:
-    fee_model = ScheduleFeeModel(
-        config=ScheduleFeeModelConfig(maker_rate="0.00018", taker_rate="0.00045")
-    )
+    fee_model = _schedule_model(BNB)
     tp_bars = [
         _bar_ohlc(10000, 10005, 9995, 10000, 0),
         _bar_ohlc(10000, 10005, 9995, 10000, 1),
@@ -488,15 +466,15 @@ def test_default_schedule_uses_schedule_model() -> None:
     assert built.taker_rate == Decimal("0.00045")
 
 
-def test_venue_fee_props_derive_from_schedule() -> None:
+def test_venue_default_and_tier_fee_rates() -> None:
     default_config = VenueConfig()
-    assert default_config.maker_fee == Decimal("0.00018")
-    assert default_config.taker_fee == Decimal("0.00045")
+    assert default_config.fee_schedule.maker_rate == Decimal("0.00018")
+    assert default_config.fee_schedule.taker_rate == Decimal("0.00045")
     assert not default_config.fee_schedule.is_instrument_rate
 
     tier_config = VenueConfig(fee_schedule=TIER)
-    assert tier_config.maker_fee == BINANCE_MAKER_FEE
-    assert tier_config.taker_fee == BINANCE_TAKER_FEE
+    assert tier_config.fee_schedule.maker_rate == BINANCE_USDTM_TIERS["VIP0"][0]
+    assert tier_config.fee_schedule.taker_rate == BINANCE_USDTM_TIERS["VIP0"][1]
     assert tier_config.fee_schedule.is_instrument_rate
 
 
@@ -504,19 +482,12 @@ def test_non_binance_venue_defaults_to_the_instrument_rate() -> None:
     """S4: an unset schedule on a non-Binance venue is the instrument rate, not an error."""
     ethereal = VenueConfig(name="ETHEREAL")
     assert ethereal.fee_schedule.is_instrument_rate
-    assert ethereal.maker_fee == BINANCE_MAKER_FEE
-    assert ethereal.taker_fee == BINANCE_TAKER_FEE
+    assert ethereal.fee_schedule.maker_rate == BINANCE_USDTM_TIERS["VIP0"][0]
+    assert ethereal.fee_schedule.taker_rate == BINANCE_USDTM_TIERS["VIP0"][1]
     assert create_backtest_venue_config(ethereal) is not None
     # An explicit Binance schedule on that venue still raises.
     with pytest.raises(ValueError, match="BINANCE"):
         create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=BNB))
-
-
-def test_non_binance_venue_with_schedule_raises() -> None:
-    with pytest.raises(ValueError, match="BINANCE"):
-        create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=BNB))
-    # The instrument definitions' own rate is no Binance schedule: it still builds.
-    assert create_backtest_venue_config(VenueConfig(name="ETHEREAL", fee_schedule=TIER)) is not None
 
 
 # ---------------------------------------------------------------------------

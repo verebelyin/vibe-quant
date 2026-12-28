@@ -9,17 +9,12 @@ regression: vibe-quant-q7v3f
 
 from __future__ import annotations
 
-from pathlib import Path  # noqa: TCH003
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 from pydantic import ValidationError
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.data.catalog import CatalogManager
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.genome import (
     StrategyChromosome,
     StrategyGene,
@@ -32,41 +27,14 @@ from vibe_quant.dsl.schema import (
     check_strategy_indicator_params,
 )
 from vibe_quant.dsl.translator import translate_dsl_config
-from vibe_quant.jobs.manager import BacktestJobManager
 
 EMA_STD_DEV_MSG = "Indicator 'EMA' does not use param 'std_dev'. Valid params: ['period']"
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    """Create app with temp DB, manually wire up lifespan deps (mirrors the api tests)."""
-    app = create_app()
-
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn  # force schema init
-
-    job_mgr = BacktestJobManager(tmp_db)  # never the real default DB
-    catalog_mgr = CatalogManager()
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.catalog_manager = catalog_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
+def client(app_api_client: tuple[Any, ...]) -> AsyncClient:
+    """The AsyncClient from the shared temp-DB app fixture."""
+    return app_api_client[0]
 
 
 def _ui(indicators: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
@@ -96,31 +64,16 @@ def _ui(indicators: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
                 },
             ),
         ),
+        # Stored configs with no ``indicators`` (ids 222/227/228) must still save.
+        ("t7_no_indicators", {"general": {"timeframe": "1h"}}),
+        ("t7_null_indicators", {"general": {"timeframe": "1h"}, "indicators": None}),
+        ("t7_empty_indicators", {"general": {"timeframe": "1h"}, "indicators": []}),
     ],
 )
 async def test_save_ignores_non_indicator_errors(
     client: AsyncClient, name: str, dsl_config: dict[str, Any]
 ) -> None:
     """A clean EMA saves even with an unsupported risk key / a condition the launch rejects."""
-    r = await client.post("/api/strategies", json={"name": name, "dsl_config": dsl_config})
-    assert r.status_code == 201, r.text
-
-
-# --- A config with no indicators is a no-op ---------------------------
-
-
-@pytest.mark.parametrize(
-    ("name", "dsl_config"),
-    [
-        ("t7_no_indicators", {"general": {"timeframe": "1h"}}),
-        ("t7_null_indicators", {"general": {"timeframe": "1h"}, "indicators": None}),
-        ("t7_empty_indicators", {"general": {"timeframe": "1h"}, "indicators": []}),
-    ],
-)
-async def test_save_without_indicators_noop(
-    client: AsyncClient, name: str, dsl_config: dict[str, Any]
-) -> None:
-    """Stored configs with no ``indicators`` (ids 222/227/228) must still save."""
     r = await client.post("/api/strategies", json={"name": name, "dsl_config": dsl_config})
     assert r.status_code == 201, r.text
 
@@ -174,7 +127,6 @@ def test_stoch_spellings_accepted() -> None:
 
 
 def test_macd_period_rejected() -> None:
-    """MACD has no ``period`` field; the message lists its three real params."""
     with pytest.raises(ValidationError) as exc:
         IndicatorConfig(type="MACD", period=14)
     assert (
@@ -184,7 +136,6 @@ def test_macd_period_rejected() -> None:
 
 
 def test_declared_builtins_accepted() -> None:
-    """KC ``atr_multiplier``, BBANDS ``std_dev`` and the UI ``BB`` alias all pass."""
     IndicatorConfig(type="KC", period=20, atr_multiplier=2.0)
     IndicatorConfig(type="BBANDS", period=20, std_dev=2.0)
     check_strategy_indicator_params(
@@ -201,11 +152,6 @@ def test_paramless_type_rejects_period() -> None:
 
 def test_check_runs_on_user_fields_only() -> None:
     """The check runs before defaults fill, so only user-set fields are inspected."""
-    cfg = IndicatorConfig(type="MACD")
-    assert (cfg.fast_period, cfg.slow_period, cfg.signal_period) == (12, 26, 9)
-    with pytest.raises(ValidationError) as exc:
-        IndicatorConfig(type="MACD", period=14)
-    assert "does not use param 'period'" in str(exc.value)
     # A default-filled field is invisible: the check keys off model_fields_set, not attributes.
     probe = IndicatorConfig.model_construct(type="EMA", period=14, std_dev=2.0)
     probe.__pydantic_fields_set__ = {"type"}  # as if the caller gave only ``type``
@@ -351,7 +297,6 @@ async def test_stored_null_param_validates(client: AsyncClient) -> None:
 
 
 def test_translate_drops_null_builtin_in_canonical_format() -> None:
-    """T7-R4: a canonical-format config with an explicit null builtin equals the absent-key form."""
     canonical_null = {
         "name": "t7_canon",
         "timeframe": "1h",

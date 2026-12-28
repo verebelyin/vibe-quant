@@ -16,11 +16,12 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests.unit.test_discovery_dsr_pooled import _chrom, _ns
 from vibe_quant.metrics import (
     BarSeries,
     DailyReturns,
     LedgerEvent,
-    dense_daily_returns,
+    daily_balance_returns,
     mark_to_market_daily_returns,
     pnl_path,
 )
@@ -43,31 +44,6 @@ def _path(bars: BarSeries, events: list[LedgerEvent]) -> Any:
     return (bars.ts, pnl_close, pnl_min)
 
 
-def _ns(date: str) -> int:
-    from vibe_quant.bar_loader import date_to_ns
-
-    ns = date_to_ns(date)
-    assert ns is not None
-    return ns
-
-
-def _chrom(**kw: Any) -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    base: dict[str, Any] = {
-        "entry_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        "exit_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        "stop_loss_pct": 2.0, "take_profit_pct": 4.0, "direction": Direction.LONG,
-    }  # fmt: skip
-    base.update(kw)
-    return StrategyChromosome(**base)
-
-
 # --- the metric itself ------------------------------------------------------
 
 
@@ -87,9 +63,8 @@ def test_mtm_daily_marks_overnight_position() -> None:
     assert mtm.values[1] == pytest.approx(0.05)  # day 1 marks the +5% move
 
     # The realized series books PnL only on the exit day: day 1 is exactly 0.
-    realized = dense_daily_returns(1000.0, [(int(bars.ts[2]), 50.0)], start_ns, end_ns)
-    assert realized is not None
-    assert realized.values[1] == 0.0
+    realized = daily_balance_returns(1000.0, [(int(bars.ts[2]), 50.0)], start_ns, end_ns)
+    assert realized[(D0 + 1) * DAY_NS] == 0.0
 
 
 def test_mtm_daily_equals_realized_for_intraday_trades() -> None:
@@ -104,22 +79,21 @@ def test_mtm_daily_equals_realized_for_intraday_trades() -> None:
     start_ns = D0 * DAY_NS
     end_ns = (D0 + 2) * DAY_NS
     mtm = mark_to_market_daily_returns(1000.0, [_path(bars, events)], start_ns, end_ns)
-    realized = dense_daily_returns(
+    realized = daily_balance_returns(
         1000.0, [(int(bars.ts[0]), 20.0), (int(bars.ts[1]), -20.0)], start_ns, end_ns
     )
-    assert mtm is not None and realized is not None
-    assert list(mtm.values) == pytest.approx(list(realized.values), abs=1e-12)
-    assert mtm.values[0] == pytest.approx(0.02)
+    assert mtm is not None
+    assert mtm.values[0] == pytest.approx(1020.0 / 1000.0 - 1.0, abs=1e-12)
+    assert list(mtm.values[1:]) == pytest.approx(list(realized.values()), abs=1e-12)
 
 
-def test_mtm_daily_same_grid_as_dense() -> None:
+def test_mtm_daily_grid_covers_every_day_of_the_window() -> None:
     start_ns = D0 * DAY_NS
     end_ns = (D0 + 5) * DAY_NS
     mtm = mark_to_market_daily_returns(1000.0, [], start_ns, end_ns)
-    dense = dense_daily_returns(1000.0, [], start_ns, end_ns)
-    assert mtm is not None and dense is not None
-    assert mtm.first_day == dense.first_day == D0
-    assert len(mtm) == len(dense) == 5
+    assert mtm is not None
+    assert mtm.first_day == D0
+    assert len(mtm) == 5
 
 
 def test_mtm_no_positions_is_zero_series() -> None:
@@ -196,7 +170,6 @@ def test_mtm_equity_turning_negative_on_a_later_day_fails_closed() -> None:
 def test_runner_failed_run_does_not_keep_previous_series(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reused runner whose next run fails must not expose the previous series."""
     from vibe_quant.screening.nt_runner import NTScreeningRunner
 
     runner = NTScreeningRunner({"name": "x"}, ["BTCUSDT"], "2024-01-01", "2024-02-01",
@@ -281,10 +254,10 @@ def test_mtm_chain_windows_length_is_train_days_minus_one(
     assert set(out["symbol_mtm_daily"]) == {"A", "B"}
 
 
-def _sym_mtm(sr: DailyReturns | None, ret: float = 0.2) -> dict[str, Any]:
+def _sym_mtm(sr: DailyReturns | None) -> dict[str, Any]:
     return {
         "sharpe_ratio": 1.0, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 100, "total_return": ret, "mtm_daily_returns": sr,
+        "total_trades": 100, "total_return": 0.2, "mtm_daily_returns": sr,
     }  # fmt: skip
 
 
@@ -309,10 +282,7 @@ def test_mtm_not_in_averaged_symbol_metrics() -> None:
     from vibe_quant.discovery.backtest_fn import NTBacktestFn
 
     d = DailyReturns(100, array("d", [0.01, 0.02]))
-    r = {
-        "sharpe_ratio": 1.0, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 100, "total_return": 0.2, "mtm_daily_returns": d,
-    }  # fmt: skip
+    r = _sym_mtm(d)
     out = NTBacktestFn._aggregate_symbols([dict(r), dict(r)], ["A", "B"])
     for sr in out["symbol_results"].values():
         assert "mtm_daily_returns" not in sr

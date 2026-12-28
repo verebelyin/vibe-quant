@@ -86,7 +86,8 @@ def test_no_lookahead_daily_ref() -> None:
             [DAY0 + d * DAY + h * H for h in (4, 8, 12, 16, 20)] + [DAY0 + (d + 1) * DAY],
             dtype=np.int64,
         )
-        got = aux_data.ref_close_asof("BTCUSDT", t)
+        _, ref_ts, ref_close = aux_data._ref_bars("BTCUSDT", "1d")
+        got = aux_data._ref_lookup(ref_ts, ref_close, t)
     # day D's bar closes at D+1 00:00: only the final bar may see it
     assert np.all(got[:5] == close[d - 1])
     assert got[5] == close[d]
@@ -181,7 +182,8 @@ def test_partial_current_day_bar_is_not_a_close() -> None:
             t = np.array(
                 [DAY0 + d * DAY, DAY0 + d * DAY + 4 * H, DAY0 + d * DAY + 16 * H], dtype=np.int64
             )
-            got = aux_data.ref_close_asof("BTCUSDT", t)
+            _, ref_ts, ref_close = aux_data._ref_bars("BTCUSDT", "1d")
+            got = aux_data._ref_lookup(ref_ts, ref_close, t)
         assert np.all(got == close[-1]), tag
         assert 999.0 not in got
 
@@ -190,7 +192,7 @@ def test_ref_bars_per_call_path_does_not_reload() -> None:
     close = _closes(9, 60)
     calls: list[object] = []
     with _patch_series({"BTCUSDT": _ref(close)}):
-        aux_data.ref_close_asof("BTCUSDT", np.array([DAY0 + 30 * DAY], dtype=np.int64))
+        aux_data._ref_bars("BTCUSDT", "1d")
         with patch(
             "vibe_quant.validation.extraction.load_catalog_bars", lambda *a: calls.append(a)
         ):

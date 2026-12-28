@@ -336,7 +336,6 @@ async def test_shutdown_bounded_with_hung_db(
     node = PaperTradingNode(_config(seeded))
     persistence = _HungPersistence(seeded["db"], node._config.trader_id)
     node._persistence = persistence
-    node._journal.writer = None
     node._journal = FakeJournal()
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]

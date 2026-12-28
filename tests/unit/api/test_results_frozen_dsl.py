@@ -6,25 +6,25 @@ stored DSL only while it still hashes to that value, written here by the real wr
 (``validation_input_identity``), so a strategy edited since the run is refused.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.api.test_results_cost_edge import api  # noqa: F401  # fixture
 from vibe_quant.bankroll.report import dsl_hasher
-from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.translator import translate_dsl_config
 from vibe_quant.validation.runner import validation_input_identity
 from vibe_quant.validation.venue import create_venue_config_for_validation
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
+    from httpx import AsyncClient
+
+    from vibe_quant.db.state_manager import StateManager
 
 EDITOR_DSL: dict[str, object] = {  # the frontend editor's nested format
     "general": {"strategy_type": "momentum", "symbols": ["BTCUSDT"], "timeframe": "1h"},
@@ -97,17 +97,8 @@ class World:
 
 
 @pytest.fixture()
-async def world(tmp_path: Path) -> AsyncIterator[World]:
-    app = create_app()
-    sm = StateManager(db_path=tmp_path / "state.db")
-    _ = sm.conn
-    app.state.state_manager = sm
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        try:
-            yield World(client, sm)
-        finally:
-            sm.close()
+async def world(api: tuple[AsyncClient, StateManager]) -> World:
+    return World(*api)
 
 
 @pytest.mark.parametrize(

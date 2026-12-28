@@ -15,10 +15,6 @@ from vibe_quant.dsl.indicators import indicator_registry
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.dsl.plugins.example_adaptive_rsi import compute_adaptive_rsi
 
-# ---------------------------------------------------------------------------
-# 1. Registry discovery
-# ---------------------------------------------------------------------------
-
 
 def test_adaptive_rsi_appears_in_registry() -> None:
     """The plugin loader must auto-import the example plugin so
@@ -32,11 +28,6 @@ def test_adaptive_rsi_appears_in_registry() -> None:
     assert spec.category == "Momentum"
 
 
-# ---------------------------------------------------------------------------
-# 2. GA pool enrollment
-# ---------------------------------------------------------------------------
-
-
 def test_adaptive_rsi_in_ga_pool() -> None:
     """threshold_range + param_ranges → auto-enrolled in GA pool."""
     from vibe_quant.discovery.genome import build_indicator_pool
@@ -46,11 +37,6 @@ def test_adaptive_rsi_in_ga_pool() -> None:
     entry = pool["ADAPTIVE_RSI"]
     assert entry.param_ranges == {"period": (5.0, 50.0), "alpha": (0.7, 0.9)}
     assert entry.default_threshold_range == (20.0, 80.0)
-
-
-# ---------------------------------------------------------------------------
-# 4. Strategy compilation
-# ---------------------------------------------------------------------------
 
 
 def test_adaptive_rsi_compiles_strategy_source() -> None:
@@ -75,11 +61,6 @@ def test_adaptive_rsi_compiles_strategy_source() -> None:
     camel = _to_class_name(dsl.name)
     assert hasattr(mod, f"{camel}Strategy")
     assert hasattr(mod, f"{camel}Config")
-
-
-# ---------------------------------------------------------------------------
-# 5. compute_fn golden values
-# ---------------------------------------------------------------------------
 
 
 def _make_fixture_df(n: int = 100, seed: int = 42) -> pd.DataFrame:

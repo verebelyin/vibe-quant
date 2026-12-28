@@ -87,7 +87,7 @@ def test_discovery_run_status_write_failure_logs_error(
     import vibe_quant.discovery.__main__ as discovery_main
 
     _install(monkeypatch)
-    ns = SimpleNamespace(run_id=7, db=None, mock=False)
+    ns = SimpleNamespace(run_id=7, db=None, mock=False, port=None)
     monkeypatch.setattr(
         discovery_main, "build_parser", lambda: SimpleNamespace(parse_args=lambda: ns)
     )

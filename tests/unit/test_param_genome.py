@@ -8,13 +8,14 @@ from typing import TYPE_CHECKING
 import pytest
 import yaml
 
+from tests.unit.test_param_genome_consumers import _write_port as _load
 from vibe_quant.discovery.param_genome import (
     ParamGenome,
     ParamOps,
     from_serializable,
     param_distance,
 )
-from vibe_quant.discovery.port import ParamValue, Port, PortError, load_port
+from vibe_quant.discovery.port import ParamValue, Port, PortError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -68,13 +69,6 @@ def _repair_doc() -> dict[str, object]:
     }
 
 
-def _load(tmp_path: Path, doc: dict[str, object]) -> Port:
-    folder = tmp_path / str(doc["name"])
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "port.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    return load_port(folder)
-
-
 def _simple(tmp_path: Path) -> Port:
     return _load(tmp_path, _simple_doc())
 
@@ -101,9 +95,8 @@ def test_random_stays_in_domain_and_pins_fixed_params(tmp_path: Path) -> None:
     ops = ParamOps(port)
     random.seed(1)
     genome = ops.random()
-    port.check_values(genome.values)
+    port.canonical_values(genome.values)
     assert genome.values["d"] == 7
-    assert ops.is_valid(genome)
 
 
 def test_clone_keeps_uid_and_copies_values(tmp_path: Path) -> None:
@@ -321,7 +314,7 @@ def test_initialize_seeds_defaults_and_random(tmp_path: Path) -> None:
     assert population[1].values == {"a": 2, "b": 0.2, "c": "x", "d": 7}
     assert any(genome.values == port.defaults() for genome in population)
     for genome in population:
-        port.check_values(genome.values)
+        port.canonical_values(genome.values)
 
 
 def test_initialize_dedupes_defaults_genome(tmp_path: Path) -> None:

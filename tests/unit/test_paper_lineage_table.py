@@ -493,6 +493,7 @@ def test_rotation_and_corrupt_rows_pin_the_restore_lineage(
 def _own_row(
     db: Any,
     *,
+    trader_id: str = TRADER,
     cursors: dict[str, int],
     seen: dict[str, int],
     stamp: str,
@@ -500,7 +501,7 @@ def _own_row(
 ) -> None:
     row_id = _put(
         db,
-        TRADER,
+        trader_id,
         account=K_NEW,
         risk=_risk(high_water_mark=high_water_mark),
         extra={"liquidation_watch": {"cursors": cursors, "seen": seen}},
@@ -516,14 +517,14 @@ def _other_row(
     stamp: str,
     high_water_mark: str = "12000",
 ) -> None:
-    row_id = _put(
+    _own_row(
         db,
-        "PAPER-041",
-        account=K_NEW,
-        risk=_risk(high_water_mark=high_water_mark),
-        extra={"liquidation_watch": {"cursors": cursors, "seen": seen}},
+        trader_id="PAPER-041",
+        cursors=cursors,
+        seen=seen,
+        stamp=stamp,
+        high_water_mark=high_water_mark,
     )
-    _sql(db, "UPDATE paper_trading_checkpoints SET created_at = ? WHERE id = ?", stamp, row_id)
 
 
 _OWN_STAMP = "2026-01-01 00:00:03"

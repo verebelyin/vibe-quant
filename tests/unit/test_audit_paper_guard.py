@@ -34,7 +34,6 @@ from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
 from vibe_quant.data.catalog import create_instrument, get_bar_type
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.paper.guard import (
     GATE_DENIAL_PREFIX,
     RESTORED_HALT_PREFIX,
@@ -56,7 +55,6 @@ _ENGINES: list[BacktestEngine] = []
 
 def _new_engine() -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     _ENGINES.append(engine)
     return engine
 
@@ -310,9 +308,9 @@ def build(
     *,
     symbols: tuple[str, ...] = ("BTCUSDT",),
     strategy_kwargs: dict[str, Any] | None = None,
+    strategies: list[Any] | None = None,
     limits: dict[str, Any] | None = None,
     latency_ns: int | None = None,
-    starting_usdt: int = 10_000,
     risk_state: RiskState | None = None,
     restored_halt: RestoredHalt | None = None,
 ) -> Harness:
@@ -321,26 +319,27 @@ def build(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,
         account_type=AccountType.MARGIN,
-        starting_balances=[Money(starting_usdt, Currency.from_str("USDT"))],
+        starting_balances=[Money(10_000, Currency.from_str("USDT"))],
         default_leverage=Decimal("10"),
         fill_model=FillModel(prob_fill_on_limit=1.0, prob_slippage=0.0),
         latency_model=LatencyModel(base_latency_nanos=latency_ns) if latency_ns else None,
         bar_execution=True,
     )
-    strategies: list[NaiveStrategy] = []
+    built: list[Any] = list(strategies) if strategies is not None else []
     for idx, symbol in enumerate(symbols):
         engine.add_instrument(create_instrument(symbol))
-        cfg = NaiveConfig(
-            instrument_id=InstrumentId.from_str(f"{symbol}-PERP.BINANCE"),
-            bar_type=get_bar_type(symbol, "1m"),
-            order_id_tag=f"{idx:03d}",
-            **(strategy_kwargs or {}),
-        )
-        strategies.append(NaiveStrategy(cfg))
+        if strategies is None:
+            cfg = NaiveConfig(
+                instrument_id=InstrumentId.from_str(f"{symbol}-PERP.BINANCE"),
+                bar_type=get_bar_type(symbol, "1m"),
+                order_id_tag=f"{idx:03d}",
+                **(strategy_kwargs or {}),
+            )
+            built.append(NaiveStrategy(cfg))
     listener = RecordingListener()
     guard = TradingGuard(
         TradingGuardConfig(check_interval_secs=60, **(limits or {})),
-        strategies=strategies,
+        strategies=built,
         risk_engine=engine.kernel.risk_engine,
         listener=listener,
         risk_state=risk_state,
@@ -353,9 +352,9 @@ def build(
         )
     )
     engine.add_actor(guard)
-    for s in strategies:
+    for s in built:
         engine.add_strategy(s)
-    return Harness(engine=engine, guard=guard, strategies=strategies, listener=listener)
+    return Harness(engine=engine, guard=guard, strategies=built, listener=listener)
 
 
 def run(
@@ -372,7 +371,6 @@ def _dispose_engines() -> Any:
     yield
     while _ENGINES:
         eng = _ENGINES.pop()
-        retain_log_guard(eng)
         eng.dispose()
 
 
@@ -403,8 +401,28 @@ def test_max_drawdown_halts_flattens_and_blocks_new_entries() -> None:
     # The flattening order is reduce-only and filled.
     closers = [o for o in h.orders() if o.is_reduce_only and o.status == OrderStatus.FILLED]
     assert len(closers) == 1
-    dd = h.guard.risk_state.drawdown_pct
+    dd = h.guard._risk.drawdown_pct
     assert dd is not None and dd >= Decimal("0.05")
+
+
+@pytest.mark.simple_target(
+    reason="order gate: NautilusTrader calls on_dispose by name, nothing imports it"
+)
+def test_disposed_guard_gives_the_order_endpoint_back() -> None:
+    """A second guard can install its gate after the first one is disposed."""
+    h = build()
+    h.guard.install_gate()
+    h.engine.kernel.trader.clear_actors()
+
+    successor = TradingGuard(
+        TradingGuardConfig(), strategies=[], risk_engine=h.engine.kernel.risk_engine
+    )
+    h.engine.add_actor(successor)
+    successor.install_gate()
+
+    # MessageBus.deregister raises unless the successor's gate is the live endpoint
+    successor.uninstall_gate()
+    assert "RiskEngine.execute" in h.engine.kernel.msgbus.endpoints()
 
 
 def test_daily_loss_halts_until_utc_rollover() -> None:
@@ -703,34 +721,10 @@ def test_compiled_dsl_strategy_dd_halt_flattens_and_stops() -> None:
         )
     )
     strat = module.AuditGuardProbeStrategy(config=cfg)
-    engine = _new_engine()
-    engine.add_venue(
-        venue=Venue("BINANCE"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
-        starting_balances=[Money(10_000, Currency.from_str("USDT"))],
-        default_leverage=Decimal("10"),
-        bar_execution=True,
-    )
-    engine.add_instrument(create_instrument("BTCUSDT"))
-    listener = RecordingListener()
-    guard = TradingGuard(
-        TradingGuardConfig(
-            check_interval_secs=60,
-            max_drawdown_pct=Decimal("0.05"),
-            max_daily_loss_pct=Decimal("0.5"),
-        ),
+    h = build(
         strategies=[strat],
-        risk_engine=engine.kernel.risk_engine,
-        listener=listener,
+        limits={"max_drawdown_pct": Decimal("0.05"), "max_daily_loss_pct": Decimal("0.5")},
     )
-    listener.clock_ns = lambda: guard.clock.timestamp_ns()
-    engine.add_actor(
-        VerifiedLeverage([InstrumentId.from_str("BTCUSDT-PERP.BINANCE")], Decimal("10"))
-    )
-    engine.add_actor(guard)
-    engine.add_strategy(strat)
-    h = Harness(engine=engine, guard=guard, strategies=[strat], listener=listener)
     closes = [10000.0] * 5 + [9900.0, 9800.0, 9700.0, 9600.0, 9500.0] + [9400.0] * 12
     snaps: dict[str, Any] = {}
     run(
@@ -739,7 +733,7 @@ def test_compiled_dsl_strategy_dd_halt_flattens_and_stops() -> None:
         actions=[(h.at(19.5), h.snap(snaps, "after"))],
     )
 
-    assert guard.halt_reason == HaltReason.MAX_DRAWDOWN
+    assert h.guard.halt_reason == HaltReason.MAX_DRAWDOWN
     assert snaps["after"]["running"] == [False]
     assert snaps["after"]["positions_open"] == 0
     assert snaps["after"]["orders_open"] == []

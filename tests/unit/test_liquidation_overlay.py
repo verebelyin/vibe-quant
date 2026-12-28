@@ -16,11 +16,13 @@ import numpy as np
 import pytest
 
 from tests.unit.fake_engine import fake_engine
+from tests.unit.test_liquidation_scan import marks
+from tests.unit.test_validation_liquidation import exec_series
 from vibe_quant.liquidation import OverlayResult, liquidation_overlay, position_views
 from vibe_quant.liquidation.overlay import RefinedExitConflict
 from vibe_quant.liquidation.scan import MissingMarkSeries
 from vibe_quant.liquidation.tiers import load_tier_tables
-from vibe_quant.metrics import BarSeries, LedgerBook, LedgerEvent, mark_to_market_equity, pnl_path
+from vibe_quant.metrics import LedgerBook, LedgerEvent, mark_to_market_equity, pnl_path
 from vibe_quant.validation.extraction import (
     mark_to_market_drawdown,
     mark_to_market_paths,
@@ -80,35 +82,6 @@ class Marks(NamedTuple):
     high: np.ndarray
     close: np.ndarray
     open: np.ndarray
-
-
-def marks(
-    lows: list[float],
-    highs: list[float] | None = None,
-    closes: list[float] | None = None,
-    opens: list[float] | None = None,
-) -> Marks:
-    n = len(lows)
-    low = np.asarray(lows, dtype=np.float64)
-    high = np.full(n, 41000.0) if highs is None else np.asarray(highs, dtype=np.float64)
-    close = low.copy() if closes is None else np.asarray(closes, dtype=np.float64)
-    open_ = np.concatenate((close[:1], close[:-1])) if opens is None else np.asarray(opens, float)
-    return Marks(BASE + np.arange(n, dtype=np.int64) * MIN, low, high, close, open_)
-
-
-def exec_series(mk: Marks) -> BarSeries:
-    """1m LAST execution bars equal to the mark bars, in production timestamps: a catalog
-    bar's ``ts_init`` is its minute close less 1 ms, a mark bar's ``ts`` its OPEN, so exec bar
-    ``i`` is stamped ``mark.ts[i] + 1 minute - 1 ms``. A flat warm-up bar closes just before
-    ``mark.ts[0]`` (a run's first fill always follows a closed bar)."""
-    first = mk.open[:1]
-    return BarSeries(
-        ts=np.concatenate((mk.ts[:1] - 1_000_000, mk.ts + MIN - 1_000_000)),
-        open=np.concatenate((first, mk.open)),
-        high=np.concatenate((first, mk.high)),
-        low=np.concatenate((first, mk.low)),
-        close=np.concatenate((first, mk.close)),
-    )
 
 
 def engine_for(positions: list[Any], series: dict[str, Marks]) -> Any:
@@ -220,7 +193,7 @@ def test_zero_hits_is_identity_and_ledgers_none_leaves_mtm_untouched() -> None:
     ov = isolated([p], {"BTCUSDT": mk})
     assert ov.is_identity and ov.ledgers is None
     assert ov.hits_by_key == {} and ov.dropped_keys == frozenset() and ov.exit_override == {}
-    assert ov.result.is_empty
+    assert not ov.result.hits and not ov.result.dropped_keys
 
     engine = engine_for([p], {BTC: mk})
     before = pnl_path(exec_series(mk), position_ledger_events([p])[BTC])
@@ -641,15 +614,7 @@ def test_gap_liquidation_never_marks_past_the_post_liquidation_equity(
     45000 (0.125)."""
     gap = 35000.0 if is_long else 45000.0
     p = one_lot_position(BUY if is_long else SELL, LIMIT)
-    if is_long:
-        mk = marks([39000, gap, gap, gap], opens=[40000, gap, gap, gap])
-    else:
-        mk = marks(
-            [39000, 39000, 39000, 39000],
-            highs=[41000, gap, gap, gap],
-            closes=[40000, gap, gap, gap],
-            opens=[40000, gap, gap, gap],
-        )
+    mk = gap_marks(is_long)
     ov = isolated([p], {"BTCUSDT": mk})
     (hit,) = ov.result.hits
     assert hit.ts == bar(1) and hit.price == gap
@@ -822,14 +787,8 @@ def test_partial_stop_and_limit_at_the_hit_cap_the_liquidated_quantity_only() ->
     assert equity_close[-1] == pytest.approx(42600.0, abs=1e-9)
 
 
-def test_multi_leg_cross_bust_with_gap_keeps_every_leg_above_zero() -> None:
-    """Cross, wallet 1000: BTC +0.1 @ 40000 (resting LIMIT) and ETH +1 @ 2000 (MARKET)
-    opened a bar before the bust. Minute 1 gaps BTC to 25000 (raw -1500) while ETH closes at
-    2100 (+100): the account is -400 past zero, so the venue absorbs 400 (BTC closes at the
-    bankruptcy-equivalent 29000). Equity must end 0 and never dip below it, bust bar
-    included: close [1000, 1100, 0, 0], min [1000, 800, 0, 0]."""
-    btc = make_pos("P-1", BTC, [Fill(bar(0), BUY, 0.1, 40000.0, order_type=LIMIT)], False)
-    eth = make_pos("P-2", ETH, [Fill(bar(0), BUY, 1.0, 2000.0, order_type=MARKET)], False)
+def _cross_bust_marks() -> tuple[Marks, Marks]:
+    """BTC gaps to 25000 at minute 1; ETH closes at 2100: the cross-bust mark presets."""
     btc_mk = marks(
         [39000, 25000, 25000],
         highs=[41000, 25000, 25000],
@@ -842,6 +801,18 @@ def test_multi_leg_cross_bust_with_gap_keeps_every_leg_above_zero() -> None:
         closes=[2100, 2100, 2100],
         opens=[2000, 2100, 2100],
     )
+    return btc_mk, eth_mk
+
+
+def test_multi_leg_cross_bust_with_gap_keeps_every_leg_above_zero() -> None:
+    """Cross, wallet 1000: BTC +0.1 @ 40000 (resting LIMIT) and ETH +1 @ 2000 (MARKET)
+    opened a bar before the bust. Minute 1 gaps BTC to 25000 (raw -1500) while ETH closes at
+    2100 (+100): the account is -400 past zero, so the venue absorbs 400 (BTC closes at the
+    bankruptcy-equivalent 29000). Equity must end 0 and never dip below it, bust bar
+    included: close [1000, 1100, 0, 0], min [1000, 800, 0, 0]."""
+    btc = make_pos("P-1", BTC, [Fill(bar(0), BUY, 0.1, 40000.0, order_type=LIMIT)], False)
+    eth = make_pos("P-2", ETH, [Fill(bar(0), BUY, 1.0, 2000.0, order_type=MARKET)], False)
+    btc_mk, eth_mk = _cross_bust_marks()
     series = {"BTCUSDT": btc_mk, "ETHUSDT": eth_mk}
     ov = cross([btc, eth], series)
     by_symbol = {h.symbol: h for h in ov.result.hits}
@@ -922,18 +893,7 @@ def test_multi_leg_cross_cash_at_the_bust_ts_keeps_every_bar_above_zero(
     at and after the bust bar is 0 (not -400), the close path [1000, 1100, 0, 0]."""
     btc = make_pos("P-1", BTC, [Fill(bar(0), BUY, 0.1, 40000.0, order_type=MARKET)], False)
     eth = make_pos("P-2", ETH, [Fill(bar(0), BUY, 1.0, 2000.0, order_type=MARKET)], False)
-    btc_mk = marks(
-        [39000, 25000, 25000],
-        highs=[41000, 25000, 25000],
-        closes=[40000, 25000, 25000],
-        opens=[40000, 25000, 25000],
-    )
-    eth_mk = marks(
-        [1900, 2100, 2100],
-        highs=[2200, 2100, 2100],
-        closes=[2100, 2100, 2100],
-        opens=[2000, 2100, 2100],
-    )
+    btc_mk, eth_mk = _cross_bust_marks()
     flows = {key_of(btc): [(bar(1), 100.0)]}
     kw: dict[str, Any] = (
         {"funding_by_position": flows} if channel == "funding" else {"cash_by_position": flows}

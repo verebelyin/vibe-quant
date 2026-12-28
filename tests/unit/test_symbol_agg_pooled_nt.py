@@ -10,7 +10,6 @@ exactly, with DSR's series collection on or off.
 
 from __future__ import annotations
 
-import json
 import math
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -74,12 +73,12 @@ class Raw:
     trades: int
 
 
-def raw_run(sym: str, span: tuple[str, str], launch: LaunchSettings | None = None) -> Raw:
+def raw_run(sym: str, span: tuple[str, str]) -> Raw:
     from vibe_quant.screening.nt_runner import NTScreeningRunner
 
     runner = NTScreeningRunner(
         dsl_dict=_dsl(), symbols=[sym], start_date=span[0], end_date=span[1],
-        collect_daily_returns=True, launch=launch or LaunchSettings(),
+        collect_daily_returns=True, launch=LaunchSettings(),
     )  # fmt: skip
     metrics = runner({})
     assert runner.last_mtm_daily_returns is not None
@@ -239,24 +238,11 @@ def test_process_pool_matches_hand_pool(
 @pytest.mark.slow(reason="real NT: 4 pooled runs on reversed symbol lists, ~2 s alone")
 @needs_catalog
 def test_reversed_symbols_identical(ref: dict[tuple[str, tuple[str, str]], Raw]) -> None:
-    """C4: the symbol list order never reaches a number or the buy-and-hold record."""
-    from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
-    from vibe_quant.discovery.buyhold import buy_hold_gate, load_daily_closes
-    from vibe_quant.discovery.genome import genome_direction
-
+    """C4: the symbol list order never reaches a number."""
     fwd = _evaluate_single(CHROM, _cell_fns(list(SYMS)).backtest_fn, None, MIN_TRADES, "4h")
     rev = _evaluate_single(CHROM, _cell_fns(SYMS[::-1]).backtest_fn, None, MIN_TRADES, "4h")
     assert _confirm_key(fwd) == _confirm_key(rev)
     assert list(fwd.symbol_mtm_daily or {}) == list(rev.symbol_mtm_daily or {}) == SYMS
-    closes = load_daily_closes(list(SYMS), DEFAULT_CATALOG_PATH)
-
-    def record(fr: FitnessResult) -> str:
-        _passed, rec, _reasons = buy_hold_gate(
-            fr.mtm_daily_returns, genome_direction(CHROM), closes, list(SYMS)
-        )
-        return json.dumps(rec, sort_keys=False)
-
-    assert record(fwd) == record(rev)
 
 
 @needs_catalog

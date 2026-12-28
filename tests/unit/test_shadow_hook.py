@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_shadow_store import _row as _store_row
 from vibe_quant.data import catalog as catalog_mod
 from vibe_quant.data import ingest
 from vibe_quant.db.state_manager import (
@@ -30,33 +31,12 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 _REPO = Path(__file__).resolve().parents[2]
-_PREREG = "Pre-registered: forward Sharpe > 1 on BTC 4h after costs."
 
 
 def _row(
     name: str, symbols: list[str], params: dict[str, object], **over: object
 ) -> dict[str, object]:
-    row: dict[str, object] = {
-        "name": name,
-        "source_kind": "strategy",
-        "dsl_json": "{}",
-        "dsl_sha256": "ab" * 32,
-        "compiler_hash": "c0ffee",
-        "symbols": symbols,
-        "timeframe": "4h",
-        "parameters": params,
-        "frozen_identity": {},
-        "enrolled_at": "2026-11-22T18:00:00.000000+00:00",
-        "first_day": "2026-11-23",
-        "run_start": "2026-05-27",
-        "family": "F1",
-        "pre_registration": _PREREG,
-        "max_dd_limit": 0.2,
-        "engine_epoch": 1,
-        "engine_epoch_last": 1,
-    }
-    row.update(over)
-    return row
+    return _store_row(name=name, symbols=symbols, parameters=params, **over)
 
 
 def _db(path: Path, *rows: dict[str, object]) -> Path:
@@ -193,6 +173,22 @@ def test_skip_shadow(
     assert hook.updates == []
     assert hook.notified == []
     assert mark.fetched == []
+
+
+def test_update_with_blank_symbols_never_means_every_symbol(
+    hook: Hook, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    updated: list[str] = []
+
+    def record(symbol: str, **_: object) -> dict[str, object]:
+        updated.append(symbol)
+        raise ValueError(f"Unsupported symbol '{symbol}'")
+
+    monkeypatch.setattr(ingest, "update_symbol", record)
+    for text in ("", ","):
+        with pytest.raises(ValueError, match="Unsupported symbol ''"):
+            ingest.main(["update", "--symbols", text, "--state-db", str(_db(tmp_path / "s.db"))])
+    assert updated == ["", ""]
 
 
 def test_update_error_skips_hook(

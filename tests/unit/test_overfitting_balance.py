@@ -15,8 +15,6 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-import pytest
-
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.overfitting.nt_cv_runner import NTPurgedKFoldRunner
 from vibe_quant.overfitting.nt_runner import NTWFARunner
@@ -24,7 +22,7 @@ from vibe_quant.overfitting.nt_runner import NTWFARunner
 if TYPE_CHECKING:
     from pathlib import Path
 
-_RUN_ID = 1
+    import pytest
 
 
 def _seed(
@@ -71,51 +69,10 @@ def _sweep_row(starting_balance: object = None, sharpe: float = 1.0) -> dict[str
 # ------------------------------------------------- The legacy regression
 
 
-class _Capture:
-    """``NTScreeningRunner`` stand-in capturing the launch it was built with."""
-
-    def __init__(
-        self,
-        dsl_dict: object,
-        symbols: object,
-        start_date: object,
-        end_date: object,
-        catalog_path: object = None,
-        fill_ticks: object = None,
-        launch: object = None,
-    ) -> None:
-        captures.append({"fill_ticks": fill_ticks, "launch": launch})
-
-    def __call__(self, _params: dict[str, object]) -> object:
-        return type("M", (), {"sharpe_ratio": 1.0, "total_return": 0.1})()
-
-
-captures: list[dict[str, object]] = []
-
-
-@pytest.fixture(autouse=True)
-def _clear_captures() -> None:
-    captures.clear()
-
-
-def _install_capture(monkeypatch: pytest.MonkeyPatch) -> None:
-    import vibe_quant.screening.nt_runner as ntr
-    import vibe_quant.screening.pipeline as sp
-
-    monkeypatch.setattr(ntr, "NTScreeningRunner", _Capture)
-    monkeypatch.setattr(sp, "ParentFillTicks", lambda *a, **k: _NoTicks())
-
-
-class _NoTicks:
-    def get(self, _start: str, _end: str) -> None:
-        return None
-
-
 def test_legacy_wfa_rerun_uses_1000_not_the_params(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capture_runner: list[dict[str, object]]
 ) -> None:
     """Params say 10000, sweep rows are NULL -> the WFA rerun builds 1000."""
-    _install_capture(monkeypatch)
     db, run_id = _seed(
         tmp_path,
         "legacy_wfa",
@@ -123,14 +80,13 @@ def test_legacy_wfa_rerun_uses_1000_not_the_params(
         sweep=[_sweep_row(), _sweep_row()],
     )
     NTWFARunner(run_id=run_id, db_path=db).backtest("x", date(2024, 2, 1), date(2024, 3, 1), {})
-    assert [c["launch"].starting_balance for c in captures] == [1000]
+    assert [c["launch"].starting_balance for c in capture_runner] == [1000]
 
 
 def test_legacy_cv_rerun_uses_1000_not_the_params(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capture_runner: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Same legacy parent -> the CV rerun builds 1000 on every fold backtest."""
-    _install_capture(monkeypatch)
     monkeypatch.setattr(NTPurgedKFoldRunner, "_load_bar_timestamps", lambda _self: None)
     db, run_id = _seed(
         tmp_path,
@@ -140,28 +96,28 @@ def test_legacy_cv_rerun_uses_1000_not_the_params(
     )
     runner = NTPurgedKFoldRunner(run_id=run_id, db_path=db, catalog_path=tmp_path / "catalog")
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
-    assert [c["launch"].starting_balance for c in captures] == [1000]
+    assert [c["launch"].starting_balance for c in capture_runner] == [1000]
 
 
 def test_wfa_rerun_follows_a_recorded_10000(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capture_runner: list[dict[str, object]]
 ) -> None:
     """A run whose sweep rows recorded 10000 reruns at 10000, not at 1000."""
-    _install_capture(monkeypatch)
     db, run_id = _seed(
         tmp_path, "recorded_wfa", sweep=[_sweep_row(10000.0), _sweep_row(10000.0, 2.0)]
     )
     NTWFARunner(run_id=run_id, db_path=db).backtest("x", date(2024, 2, 1), date(2024, 3, 1), {})
-    assert [c["launch"].starting_balance for c in captures] == [10000]
+    assert [c["launch"].starting_balance for c in capture_runner] == [10000]
 
 
-def test_cv_rerun_follows_a_recorded_10000(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cv_rerun_follows_a_recorded_10000(
+    tmp_path: Path, capture_runner: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Same for the CV runner."""
-    _install_capture(monkeypatch)
     monkeypatch.setattr(NTPurgedKFoldRunner, "_load_bar_timestamps", lambda _self: None)
     db, run_id = _seed(
         tmp_path, "recorded_cv", sweep=[_sweep_row(10000.0), _sweep_row(10000.0, 2.0)]
     )
     runner = NTPurgedKFoldRunner(run_id=run_id, db_path=db, catalog_path=tmp_path / "catalog")
     runner._backtest("2024-02-01", "2024-03-01")  # noqa: SLF001
-    assert [c["launch"].starting_balance for c in captures] == [10000]
+    assert [c["launch"].starting_balance for c in capture_runner] == [10000]

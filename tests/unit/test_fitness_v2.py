@@ -49,8 +49,7 @@ def _own(
 def _seeded_series() -> tuple[list[float], list[float]]:
     """The reviewer's profitable (1 of 3 windows positive) and vol-drag loser series."""
     rng = np.random.default_rng(0)
-    first = rng.normal(0.0, 0.01, 900)  # drawn to keep the stream aligned
-    del first
+    rng.normal(0.0, 0.01, 900)  # drawn to keep the stream aligned
     loser = rng.normal(0.0, 0.04, 900)
     loser = loser - loser.mean() + 0.0006
     profitable = rng.normal(0.0, 0.005, 900)
@@ -167,14 +166,7 @@ def test_window_factor() -> None:
 def _series_for(chrom_trades: int, level: float) -> dict[str, Any]:
     rng = np.random.default_rng(7)
     values = (rng.normal(level, 0.01, 200)).tolist()
-    return {
-        "sharpe_ratio": 1.0,
-        "max_drawdown": 0.1,
-        "profit_factor": 1.5,
-        "total_trades": chrom_trades,
-        "total_return": 0.1,
-        "mtm_daily_returns": _dr(values),
-    }
+    return _bt(values, trades=chrom_trades, ret=0.1)
 
 
 def test_penalties_multiply_at_caps() -> None:
@@ -254,8 +246,8 @@ def _bt(
     return out
 
 
-def _score(bt: dict[str, Any], chrom: StrategyChromosome | None = None, **kw: Any):  # type: ignore[no-untyped-def]
-    return _evaluate_single(chrom or _make_chromosome(), lambda _c: bt, None, K, "4h", **kw)
+def _score(bt: dict[str, Any], **kw: Any):  # type: ignore[no-untyped-def]
+    return _evaluate_single(_make_chromosome(), lambda _c: bt, None, K, "4h", **kw)
 
 
 def test_v2_forwards_series_trades_and_windows() -> None:

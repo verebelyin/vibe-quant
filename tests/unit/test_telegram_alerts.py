@@ -10,10 +10,8 @@ import asyncio
 import json
 import logging
 import os
-from datetime import UTC, datetime
-from decimal import Decimal
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import httpx
@@ -23,7 +21,6 @@ from vibe_quant.alerts import telegram as telegram_mod
 from vibe_quant.alerts.telegram import (
     RATE_LIMIT_SECONDS,
     AlertType,
-    DailySummary,
     TelegramBot,
     TelegramConfig,
 )
@@ -62,9 +59,6 @@ def test_format_message_prefix_clock_and_escaping() -> None:
         header = bot._format_message(alert_type, "").split("\n")[0]
         assert header.startswith(f"{prefix} · ")
         assert header.endswith(" UTC")
-
-    fallback = bot._format_message(cast("AlertType", "WAT"), "")
-    assert fallback.startswith("🔔 ALERT · ")
 
     body = bot._format_message(AlertType.ERROR, "<b>&").split("\n")[1]
     assert body == "&lt;b&gt;&amp;"
@@ -148,7 +142,7 @@ async def test_send_alert_posts_to_send_message(bot: TelegramBot) -> None:
 
 async def test_bypass_rate_limit_sends(bot: TelegramBot, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(telegram_mod.time, "time", lambda: 1_000.0)
-    bot._update_rate_limit(AlertType.ERROR)  # criticals pass bypass_rate_limit
+    bot._last_alert_times[AlertType.ERROR] = 1_000.0  # criticals pass bypass_rate_limit
     posts: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -214,46 +208,6 @@ async def test_send_circuit_breaker_carries_reason_and_details(
     assert (details in texts[0]) if details else texts[0].count("\n") == 1
 
 
-async def test_send_trade_formats_the_trade(bot: TelegramBot) -> None:
-    texts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        texts.append(json.loads(request.content)["text"])
-        return _ok_response()
-
-    bot._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    assert await bot.send_trade(
-        symbol="BTCUSDT", side="BUY", quantity=Decimal("0.5"), price=Decimal("50000.00")
-    )
-    assert "💹 TRADE" in texts[0]
-    assert "BUY 0.5 BTCUSDT @ 50000.00" in texts[0]
-
-    # A non-positive quantity/price is refused before the wire.
-    assert (
-        await bot.send_trade(
-            symbol="BTCUSDT", side="BUY", quantity=Decimal("0"), price=Decimal("50000")
-        )
-        is False
-    )
-    assert len(texts) == 1
-
-
-async def test_send_daily_summary_formats_the_day(bot: TelegramBot) -> None:
-    texts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        texts.append(json.loads(request.content)["text"])
-        return _ok_response()
-
-    bot._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    await bot.send_daily_summary(
-        DailySummary(date=datetime(2024, 1, 15, tzinfo=UTC), total_pnl=Decimal("100.00"))
-    )
-    assert "📊 DAILY" in texts[0] and "2024-01-15" in texts[0] and "+100.00" in texts[0]
-
-
 # --------------------------------------- burst backpressure
 
 
@@ -289,13 +243,7 @@ class TestTradeBurstBackpressure:
         try:
             tasks = [
                 asyncio.create_task(
-                    bot.send_trade(
-                        "BTCUSDT",
-                        "BUY",
-                        Decimal("0.5"),
-                        Decimal("50000"),
-                        bypass_rate_limit=True,
-                    )
+                    bot.send_alert(AlertType.TRADE, "BUY BTCUSDT", bypass_rate_limit=True)
                 )
                 for _ in range(50)
             ]
@@ -305,14 +253,14 @@ class TestTradeBurstBackpressure:
 
             try:
                 assert len(requests) == 5, "only 5 trade sends may be in flight"
-                assert bot.trade_alerts_dropped == 45
+                assert bot._trade_dropped == 45
                 assert "trade alert dropped" in caplog.text
             finally:
                 release.set()  # never leave the in-flight handlers parked
                 results = await asyncio.gather(*tasks)
 
             assert results.count(True) == 5
-            assert bot.trade_alerts_dropped == 45, "the drop count does not move on success"
+            assert bot._trade_dropped == 45, "the drop count does not move on success"
         finally:
             await bot.close()
 
@@ -353,13 +301,7 @@ class TestTradeBurstBackpressure:
             )
             trades = [
                 asyncio.create_task(
-                    bot.send_trade(
-                        "BTCUSDT",
-                        "BUY",
-                        Decimal("0.5"),
-                        Decimal("50000"),
-                        bypass_rate_limit=True,
-                    )
+                    bot.send_alert(AlertType.TRADE, "BUY BTCUSDT", bypass_rate_limit=True)
                 )
                 for _ in range(50)
             ]
@@ -373,7 +315,7 @@ class TestTradeBurstBackpressure:
         assert "Max drawdown" in delivered[0]
         assert sleeps == [1.0], "Telegram's retry_after is honoured, not 1s/2s backoff"
         assert results[1:].count(True) == 0, "no trade alert got through the 429 chat"
-        assert bot.trade_alerts_dropped == 50
+        assert bot._trade_dropped == 50
         assert "trade alert dropped" in caplog.text
 
     @pytest.mark.asyncio
@@ -509,14 +451,12 @@ class TestCriticalRetryAfterAndPriority:
 
         bot._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
-            sent = await bot.send_trade(
-                "BTCUSDT", "BUY", Decimal("1"), Decimal("50000"), bypass_rate_limit=True
-            )
+            sent = await bot.send_alert(AlertType.TRADE, "BUY BTCUSDT", bypass_rate_limit=True)
         finally:
             await bot.close()
         assert sent is False
         assert posts == 1
-        assert bot.trade_alerts_dropped == 1
+        assert bot._trade_dropped == 1
 
     @pytest.mark.asyncio
     async def test_trade_arriving_during_breaker_backoff_is_dropped(
@@ -540,9 +480,7 @@ class TestCriticalRetryAfterAndPriority:
         try:
             breaker = asyncio.create_task(bot.send_circuit_breaker("DD", bypass_rate_limit=True))
             await asyncio.wait_for(sleeper.parked_event.wait(), 2)
-            sent = await bot.send_trade(
-                "BTCUSDT", "BUY", Decimal("1"), Decimal("50000"), bypass_rate_limit=True
-            )
+            sent = await bot.send_alert(AlertType.TRADE, "BUY BTCUSDT", bypass_rate_limit=True)
             sleeper.gate.set()
             assert await breaker is True
         finally:
@@ -550,7 +488,7 @@ class TestCriticalRetryAfterAndPriority:
             await bot.close()
         assert sent is False
         assert trade_posts == 0
-        assert bot.trade_alerts_dropped == 1
+        assert bot._trade_dropped == 1
 
     @pytest.mark.asyncio
     async def test_admitted_trade_retry_yields_to_breaker(
@@ -580,9 +518,7 @@ class TestCriticalRetryAfterAndPriority:
         bot._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
             trade = asyncio.create_task(
-                bot.send_trade(
-                    "BTCUSDT", "BUY", Decimal("1"), Decimal("50000"), bypass_rate_limit=True
-                )
+                bot.send_alert(AlertType.TRADE, "BUY BTCUSDT", bypass_rate_limit=True)
             )
             await asyncio.wait_for(sleeper.parked[1.0].wait(), 2)
             breaker = asyncio.create_task(bot.send_circuit_breaker("DD", bypass_rate_limit=True))
@@ -599,5 +535,5 @@ class TestCriticalRetryAfterAndPriority:
         assert results == [False, True]
         assert trade_posts == 1, "the pending trade retry must not be sent"
         assert order == ["trade", "breaker", "breaker"]
-        assert bot.trade_alerts_dropped == 1
+        assert bot._trade_dropped == 1
         assert 7.0 in sleeper.delays

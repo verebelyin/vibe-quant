@@ -13,26 +13,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.objects import Price, Quantity
 
+from tests.unit.dsl.test_nt_indicators import _bar
 from vibe_quant.dsl.compute_builtins import compute_stoch
 from vibe_quant.dsl.nt_indicators import SmaDStochastics
-
-_BT = BarType.from_str("BTCUSDT-PERP.BINANCE-1-HOUR-LAST-EXTERNAL")
-
-
-def _bar(h: float, low: float, c: float, i: int) -> Bar:
-    return Bar(
-        bar_type=_BT,
-        open=Price(c, 2),
-        high=Price(h, 2),
-        low=Price(low, 2),
-        close=Price(c, 2),
-        volume=Quantity.from_str("1"),
-        ts_event=i,
-        ts_init=i,
-    )
 
 
 def _ohlc(n: int = 200, seed: int = 7) -> pd.DataFrame:

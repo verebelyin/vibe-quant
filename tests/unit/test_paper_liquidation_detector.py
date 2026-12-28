@@ -23,11 +23,11 @@ the chief's round-1 rulings R47e (``mode`` vocabulary) and R50c (restore boundar
 No network and no wall-clock sleeping: the fetch is a fake and the clock is injected.
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -36,9 +36,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import vibe_quant.paper.node as node_module
-from tests.unit.test_audit_paper_node import DSL, FakeExecEngine, _config
+from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import node_timing  # noqa: F401  # fixture
 from tests.unit.test_paper_risk_inherit import _risk
+from tests.unit.test_paper_startup_and_estimate import _Alerts
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper import lineage
@@ -84,16 +85,6 @@ class _Clock:
         self.now += timedelta(seconds=seconds)
 
 
-class _Alerts:
-    """Records every journal ``alert`` call the node makes."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, bool]] = []
-
-    def __call__(self, alert: Alert) -> None:
-        self.calls.append((alert.kind, alert.message, alert.critical))
-
-
 class _Trace:
     """One ordered log of the side effects a contract orders (SF1 / R1 irdig).
 
@@ -117,8 +108,7 @@ class _Trace:
 class _Spy:
     """A money-touching method that records its calls instead of running."""
 
-    def __init__(self, name: str) -> None:
-        self.name = name
+    def __init__(self) -> None:
         self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:
@@ -132,7 +122,7 @@ def _spy_methods(
     spies: dict[str, _Spy] = {}
     for name in names:
         assert hasattr(target, name), f"{target!r} has no {name} to spy on"
-        spy = _Spy(name)
+        spy = _Spy()
         monkeypatch.setattr(target, name, spy)
         spies[name] = spy
     return spies
@@ -174,64 +164,6 @@ class _FetchFactory:
     ) -> _FakeFetch:
         self.credentials.append((api_key, api_secret, account_type, testnet))
         return self.fetch
-
-
-class _FakeKernel:
-    class _RiskEngine:
-        def execute(self, command: object) -> None:
-            pass
-
-    def __init__(self) -> None:
-        self.risk_engine = self._RiskEngine()
-        self.exec_engine = FakeExecEngine()
-
-
-class _FakeTrader:
-    def __init__(self) -> None:
-        self.actors: list[object] = []
-        self.strategies: list[object] = []
-
-    def add_actor(self, actor: object) -> None:
-        self.actors.append(actor)
-
-    def add_strategy(self, strategy: object) -> None:
-        self.strategies.append(strategy)
-
-
-class _FakeTradingNode:
-    """Stand-in for ``nautilus_trader.live.node.TradingNode`` (no venue, no connect)."""
-
-    instances: list[_FakeTradingNode] = []
-
-    def __init__(self, config: Any) -> None:
-        self.config = config
-        self.kernel = _FakeKernel()
-        self.trader = _FakeTrader()
-        _FakeTradingNode.instances.append(self)
-
-    def add_data_client_factory(self, name: str, factory: object) -> None:
-        pass
-
-    def add_exec_client_factory(self, name: str, factory: object) -> None:
-        pass
-
-    def build(self) -> None:
-        pass
-
-    async def run_async(self) -> None:
-        return
-
-    async def stop_async(self) -> None:
-        return
-
-
-@pytest.fixture()
-def fake_tradingnode(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTradingNode]:
-    import nautilus_trader.live.node as live_node
-
-    _FakeTradingNode.instances = []
-    monkeypatch.setattr(live_node, "TradingNode", _FakeTradingNode)
-    return _FakeTradingNode
 
 
 @dataclass
@@ -312,17 +244,29 @@ def seeded(tmp_path: Path) -> dict[str, Any]:
     return {"db": db, "sid": sid, "rid": rid, "tmp": tmp_path}
 
 
-def _validation_run(seeded: dict[str, Any], parameters: dict[str, Any]) -> int:
+_VALIDATION_PARAMS: dict[str, Any] = {
+    "rsi_14_period": 21,
+    "take_profit_risk_reward": 3.0,
+    "leverage": 5,
+}
+
+
+def _validation_run(
+    seeded: dict[str, Any],
+    parameters: dict[str, Any] | None = None,
+    *,
+    symbols: Sequence[str] = _SYMBOLS,
+) -> int:
     sm = StateManager(seeded["db"])
     try:
         rid = sm.create_backtest_run(
             strategy_id=seeded["sid"],
             run_mode="validation",
-            symbols=list(_SYMBOLS),
+            symbols=list(symbols),
             timeframe="1h",
             start_date="2024-01-01",
             end_date="2024-12-31",
-            parameters=parameters,
+            parameters=_VALIDATION_PARAMS if parameters is None else parameters,
         )
         sm.update_backtest_run_status(rid, "completed")
     finally:
@@ -406,7 +350,6 @@ async def test_force_order_writes_liquidation_event_and_critical_alert_without_o
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """One base LIQUIDATION event (full payload) and one CRITICAL alert, no orders."""
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
     node = harness.node
     try:
@@ -462,14 +405,13 @@ async def test_watcher_never_submits_cancels_closes_or_halts(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """A row on each symbol reports and moves nothing - strategy/guard untouched."""
     orders = {
         "BTCUSDT": [_order()],
         "ETHUSDT": [_order(symbol="ETHUSDT", order_id=99, update_time_ms=_START_MS - 30_000)],
     }
     harness = await _harness(monkeypatch, seeded, orders=orders)
     node = harness.node
-    guard = node.guard
+    guard = node._guard
     assert guard is not None
     money_names = (
         "submit_order",
@@ -518,8 +460,8 @@ async def test_mode_follows_the_resolved_margin_type(
     harness = await _harness(
         monkeypatch, seeded, orders={"BTCUSDT": [_order()]}, validation_run_id=rid
     )
-    assert harness.node.resolved_config is not None
-    assert harness.node.resolved_config.margin_type == margin_type
+    assert harness.node._resolved is not None
+    assert harness.node._resolved.margin_type == margin_type
     watcher = harness.node._build_liquidation_watcher()
     await watcher.poll_once()
 
@@ -533,7 +475,6 @@ async def test_missing_event_writer_raises_so_the_cycle_retries(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """A missing writer raises; the cycle keeps the cursor and the next one retries."""
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
     node = harness.node
     watcher = node._build_liquidation_watcher()
@@ -591,7 +532,6 @@ async def test_restore_uses_checkpoint_cursors_and_timestamp_for_missing_symbols
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """Stored cursors win; an omitted traded symbol gets the checkpoint stamp."""
     _write_checkpoint(
         seeded,
         trader_id=_RESTART_ID,
@@ -746,19 +686,6 @@ _HALT_STAMP = "2026-01-02 00:30:00"
 _HALT_STAMP_MS = 1_767_313_800_000
 
 
-def _newest_checkpoint_cursors(seeded: dict[str, Any]) -> Any:
-    """The watch cursors of the newest row (persistence picks ``ORDER BY id DESC``)."""
-    conn = sqlite3.connect(seeded["db"])
-    try:
-        row = conn.execute(
-            "SELECT node_status FROM paper_trading_checkpoints ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-    finally:
-        conn.close()
-    assert row is not None
-    return json.loads(row[0])["liquidation_watch"]["cursors"]
-
-
 async def _started_session(
     monkeypatch: pytest.MonkeyPatch,
     seeded: dict[str, Any],
@@ -821,7 +748,7 @@ async def test_halted_error_shutdown_checkpoint_keeps_the_polled_watch(
     assert len(exchange) == 1, "run1 reports the liquidation it polled"
     assert first.status.state is NodeState.STOPPED
     assert first.status.halt_reason is (HaltReason.ERROR if halt is not None else None)
-    assert _newest_checkpoint_cursors(seeded) == {
+    assert _latest_watch(seeded, _TRADER_ID)["cursors"] == {
         "BTCUSDT": _START_MS,
         "ETHUSDT": _START_MS,
     }, "the final row carries the polled cursors, not the pre-poll copy"
@@ -844,7 +771,6 @@ async def test_watcher_build_failure_reports_one_risk_check_and_one_critical_ale
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """A dead detector is loud (RISK_CHECK + ONE critical alert); the node survives."""
     harness = await _harness(monkeypatch, seeded)
     node = harness.node
 
@@ -878,7 +804,6 @@ async def test_watcher_run_failure_reports_the_same_way(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """A failure after the build (inside ``run``) is reported identically."""
     harness = await _harness(monkeypatch, seeded)
     node = harness.node
 
@@ -1141,7 +1066,6 @@ async def test_watch_failure_alert_survives_a_failing_event_write(
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """The task's terminal handler never raises, even when the write does."""
     harness = await _harness(monkeypatch, seeded)
     node = harness.node
     trace, _error, restore = _trace_side_effects(monkeypatch, harness, fail_write=True)
@@ -1180,7 +1104,6 @@ async def test_failing_write_log_carries_the_class_only_not_the_fetch_exception_
     seeded: dict[str, Any],
     fake_tradingnode: type[_FakeTradingNode],
 ) -> None:
-    """A write failing inside on_warning while a fetch error is active never prints it."""
     harness = await _harness(monkeypatch, seeded)
     _trace_side_effects(monkeypatch, harness, fail_write=True)
 

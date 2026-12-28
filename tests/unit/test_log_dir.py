@@ -133,7 +133,7 @@ def test_load_trades_default_unset_keeps_project_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from vibe_quant import reconciliation as recon_module
-    from vibe_quant.logging import query as query_module
+    from vibe_quant.logging.writer import EventWriter
 
     monkeypatch.delenv("VIBE_QUANT_LOG_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -141,4 +141,4 @@ def test_load_trades_default_unset_keeps_project_root(
     with pytest.raises(FileNotFoundError) as excinfo:
         recon_module.load_trades("NOPE-UNSET")
 
-    assert str(query_module._DEFAULT_BASE_PATH / "NOPE-UNSET.jsonl") in str(excinfo.value)
+    assert str(EventWriter._DEFAULT_BASE_PATH / "NOPE-UNSET.jsonl") in str(excinfo.value)

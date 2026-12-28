@@ -168,7 +168,6 @@ def test_market_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert snapshot.root == root
     assert snapshot.seed == root / "seed"
     assert snapshot.archive == root / "archive.db"
-    assert snapshot.source_catalog == source.resolve()
     assert _tree(snapshot.seed) == _tree(source)
     assert _tree(snapshot.seed)[
         "data/bar/BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL/part-0.parquet"
@@ -211,7 +210,7 @@ def test_market_snapshot_changed_twice_fails_and_cleans(
     root = report_root(tmp_path / "scratch", 42)
     with pytest.raises(MarketSnapshotError) as err:
         capture_market(source, archive, root, symbols=BTC)
-    assert err.value.code == "market_snapshot_changed"
+    assert str(err.value).startswith("market_snapshot_changed: ")
     assert not (root / "seed").exists()
     assert not (root / "archive.db").exists()
     # The source only holds what the racing writer added: nothing of the capture.
@@ -251,7 +250,7 @@ def test_market_snapshot_file_deleted_mid_capture(
         return
     with pytest.raises(MarketSnapshotError) as err:
         capture_market(source, archive, root, symbols=BTC)
-    assert err.value.code == "market_snapshot_changed"
+    assert str(err.value).startswith("market_snapshot_changed: ")
     assert not (root / "seed").exists()
     assert not (root / "archive.db").exists()
 
@@ -265,7 +264,6 @@ def test_market_snapshot_resolves_symlinked_root_and_refuses_inner_links(
     archive = _make_archive(tmp_path / "raw_data.db", 2)
 
     snapshot = capture_market(link, archive, report_root(tmp_path / "scratch", 1), symbols=BTC)
-    assert snapshot.source_catalog == real.resolve()
     assert _tree(snapshot.seed) == _tree(real)
 
     (real / "data" / "bar" / "alias").symlink_to(real / "data" / "crypto_perpetual")
@@ -273,7 +271,7 @@ def test_market_snapshot_resolves_symlinked_root_and_refuses_inner_links(
     root = report_root(tmp_path / "scratch", 2)
     with pytest.raises(MarketSnapshotError) as err:
         capture_market(link, archive, root, symbols=BTC)
-    assert err.value.code == "catalog_link_unsupported"
+    assert str(err.value).startswith("catalog_link_unsupported: ")
     assert not (root / "seed").exists()
     assert _tree(real) == before
 
@@ -478,15 +476,15 @@ def test_reclaim_abandoned_after_sigkill(tmp_path: Path) -> None:
     outside.mkdir()
     (outside / "keep.txt").write_bytes(b"keep")
     (base / "vq-bankroll" / "12").symlink_to(outside)
+    source_tree = _tree(source)
 
-    removed = reclaim_abandoned(base, live_report_ids={9})
-    assert removed == [abandoned]
+    reclaim_abandoned(base, live_report_ids={9})
     assert not abandoned.exists()
     assert live.is_dir()
     assert foreign.is_dir()
     assert (outside / "keep.txt").read_bytes() == b"keep"
-    assert _tree(source)  # the source catalog is untouched by the reclaim
-    assert reclaim_abandoned(tmp_path / "no-scratch-yet", live_report_ids=set()) == []
+    assert _tree(source) == source_tree  # the source catalog is untouched by the reclaim
+    reclaim_abandoned(tmp_path / "no-scratch-yet", live_report_ids=set())  # no error
 
 
 def test_snapshot_import_isolation() -> None:

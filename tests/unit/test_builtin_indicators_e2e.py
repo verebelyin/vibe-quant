@@ -25,10 +25,6 @@ from vibe_quant.dsl.parser import validate_strategy_dict
 
 
 def _threshold_for(spec: IndicatorSpec) -> float:
-    """Pick a sensible numeric threshold for a condition against this indicator.
-
-    Uses the spec's ``threshold_range`` midpoint when available, else 0.
-    """
     if spec.threshold_range is not None:
         lo, hi = spec.threshold_range
         return (lo + hi) / 2
@@ -36,10 +32,6 @@ def _threshold_for(spec: IndicatorSpec) -> float:
 
 
 def _sub_value_for(spec: IndicatorSpec) -> str | None:
-    """Pick a valid sub-value reference for multi-output indicators."""
-    if spec.output_names == ("value",):
-        return None
-    # Prefer the first output name that isn't the placeholder 'value'.
     for name in spec.output_names:
         if name != "value":
             return name
@@ -60,17 +52,10 @@ _DSL_CONFIG_OVERRIDES: dict[str, dict[str, Any]] = {
     # Volume-only indicators need an explicit source override.
     "VOLSMA": {"period": 20, "source": "volume"},
     "OBV": {"source": "volume"},
-    "VWAP": {},
 }
 
 
 def _build_indicator_config(spec: IndicatorSpec) -> dict[str, Any]:
-    """Build the minimal IndicatorConfig dict for a spec.
-
-    Special-cases multi-param indicators whose DSL field names diverge
-    from their spec.default_params keys; everything else gets the
-    canonical ``period`` field.
-    """
     cfg: dict[str, Any] = {"type": spec.name}
     if spec.name in _DSL_CONFIG_OVERRIDES:
         cfg.update(_DSL_CONFIG_OVERRIDES[spec.name])
@@ -129,11 +114,9 @@ def test_every_spec_compiles_to_importable_module(spec: IndicatorSpec) -> None:
 
 
 def test_all_specs_fixture_covers_full_registry() -> None:
-    """Meta-guard: the parametrization picks up every built-in indicator."""
     specs = indicator_registry.all_specs()
     # 20 built-ins per CLAUDE.md + SPEC.md; Phase 6 may add plugins at runtime.
     assert len(specs) >= 20, f"Expected >= 20 specs, got {len(specs)}"
-    # Smoke: a handful of well-known names are present.
     names = {s.name for s in specs}
     for required in ("RSI", "MACD", "BBANDS", "STOCH", "ATR", "ADX", "CCI"):
         assert required in names, f"Missing core indicator: {required}"

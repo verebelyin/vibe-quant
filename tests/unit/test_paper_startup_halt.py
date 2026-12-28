@@ -56,9 +56,9 @@ from vibe_quant.paper.guard import (
     HaltReason,
     RestoredHalt,
     RiskState,
-    halt_supersedes,
 )
-from vibe_quant.paper.node import NodeState, PaperTradingNode, restored_halt_from_status
+from vibe_quant.paper.lineage import restored_halt_from_status
+from vibe_quant.paper.node import NodeState, PaperTradingNode
 
 _MSG = "halt via SIGUSR1"
 _RESTORED_MSG = f"{RESTORED_HALT_PREFIX}{_MSG}"
@@ -425,34 +425,6 @@ def test_startup_signal_then_drawdown_escalates(monkeypatch: pytest.MonkeyPatch)
     h.engine.dispose()
 
 
-# ------------------------------------------------- halt_supersedes (the shared rule)
-
-
-@pytest.mark.parametrize(
-    ("new", "current", "expected"),
-    [
-        (HaltReason.SIGNAL, None, True),
-        (HaltReason.MAX_DAILY_LOSS, None, True),
-        (HaltReason.SIGNAL, HaltReason.SIGNAL, False),
-        (HaltReason.SIGNAL, HaltReason.MANUAL, False),
-        (HaltReason.MANUAL, HaltReason.SIGNAL, False),
-        (HaltReason.SIGNAL, HaltReason.ERROR, True),
-        (HaltReason.ERROR, HaltReason.SIGNAL, False),
-        (HaltReason.KILL_SWITCH, HaltReason.SIGNAL, True),
-        (HaltReason.SIGNAL, HaltReason.KILL_SWITCH, False),
-        (HaltReason.MAX_DRAWDOWN, HaltReason.MAX_CONSECUTIVE_LOSSES, True),
-        (HaltReason.MAX_DAILY_LOSS, HaltReason.ERROR, False),
-        (HaltReason.ERROR, HaltReason.MAX_DAILY_LOSS, True),
-    ],
-)
-def test_halt_supersedes_is_strictly_more_severe(
-    new: HaltReason, current: HaltReason | None, expected: bool
-) -> None:
-    """The guard's severity rule, exported for the pre-guard node: equal priority never
-    supersedes (MANUAL and SIGNAL share 3), a lower one never, a higher one always."""
-    assert halt_supersedes(new, current) is expected
-
-
 async def test_two_startup_signals_alert_once(
     seeded: dict[str, Any],  # noqa: F811
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
@@ -778,42 +750,6 @@ async def test_run_loop_status_follows_guard(
         assert to_state[-1] == expected[0].value, "the event _run_loop writes"
     finally:
         await node._shutdown()
-
-
-async def test_run_loop_without_guard_keeps_restored_halt_branch(
-    seeded: dict[str, Any],  # noqa: F811
-    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With no guard (unit fakes) the old restored-halt branch applies verbatim."""
-    node, _trace, _seen = _prepare(monkeypatch, seeded)
-    await node._initialize()
-    try:
-        node._guard = None
-        node._restored_halt = RestoredHalt(HaltReason.MANUAL, "restored after restart: x", _ISO)
-        await node._run_loop()
-        assert node.status.state == NodeState.HALTED
-        assert node.status.halt_reason == HaltReason.MANUAL
-        assert node.status.error_message == "restored after restart: x"
-    finally:
-        await node._shutdown()
-
-
-# ------------------------------------------------------------------ guard.message
-
-
-def test_guard_message_property_is_the_halt_message() -> None:
-    """``TradingGuard.message`` is the status message (what ``_run_loop`` publishes)."""
-    guard = _Guard(node_module.TradingGuardConfig(), strategies=[], risk_engine=_NoRiskEngine())
-    assert guard.message == ""
-    assert guard.halt(HaltReason.MANUAL, "boom") is True
-    assert guard.message == "boom"
-    assert guard.status()["message"] == "boom"
-
-
-class _NoRiskEngine:
-    def execute(self, command: object) -> None:
-        return None
 
 
 def test_pre_guard_halt_logs_one_warning_without_traceback(

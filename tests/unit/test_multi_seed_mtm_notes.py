@@ -14,9 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.unit.test_dsr_cumulative_n import _chrom, _fit, _mock_cfg, _series
-from vibe_quant.discovery import pooling, record
-from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult
+from tests.unit.test_dsr_cumulative_n import (
+    _chrom,
+    _fit,
+    _multi_seed_result,
+    _series,
+)
+from vibe_quant.discovery import record
 from vibe_quant.overfitting.pipeline import OverfittingPipeline
 
 if TYPE_CHECKING:
@@ -33,17 +37,7 @@ def _pooled_multi_seed_result(monkeypatch: pytest.MonkeyPatch, mtm: Any) -> Any:
     champion re-check -- and so the DSR record -- is the real production code.
     """
     champ = (_chrom(), _fit(mtm_daily_returns=mtm))
-
-    def fake_run(self: Any) -> DiscoveryResult:
-        return DiscoveryResult(
-            generations=[], top_strategies=[champ], total_candidates_evaluated=400,
-            converged=False, convergence_generation=None,
-        )  # fmt: skip
-
-    monkeypatch.setattr(DiscoveryPipeline, "run", fake_run)
-    return pooling._run_multi_seed(
-        3, _mock_cfg(prior_trials_fn=lambda s, e: 30), lambda c: {}, "/tmp/vq_eb_notes.json"
-    )
+    return _multi_seed_result(monkeypatch, champ, "/tmp/vq_eb_notes.json")
 
 
 def _champion_entry_notes(result: Any) -> dict[str, Any]:

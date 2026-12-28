@@ -1,5 +1,3 @@
-"""Tests for validation CLI entrypoint."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -26,7 +24,6 @@ class _FakeManager:
 
 
 def test_main_unpacks_run_with_heartbeat_tuple(tmp_path: Path, monkeypatch) -> None:
-    """CLI should unpack (manager, stop_fn) and call both manager.close and stop_fn."""
     fake_manager = _FakeManager()
     stop_called = {"value": False}
 
@@ -35,7 +32,6 @@ def test_main_unpacks_run_with_heartbeat_tuple(tmp_path: Path, monkeypatch) -> N
 
     class FakeRunner:
         def __init__(self, db_path: Path) -> None:
-            self.db_path = db_path
             self.closed = False
 
         def run(self, run_id: int, **kwargs: object):  # noqa: ANN001

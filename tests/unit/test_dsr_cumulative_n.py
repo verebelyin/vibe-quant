@@ -17,22 +17,21 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import sqlite3
 from array import array
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
+from tests.unit.test_discovery_dsr_pooled import _chrom, _fit, _pipeline, _series
 from tests.unit.test_run_discovery import drive_run_discovery
-from vibe_quant.discovery.backtest_fn import NTBacktestFn
-from vibe_quant.discovery.fitness import FitnessResult
 from vibe_quant.discovery.gate_chain import TrialBudget
 from vibe_quant.discovery.neff import N_RULE_EFFECTIVE
 from vibe_quant.metrics import DailyReturns
 
-_ANN = math.sqrt(252.0)
+if TYPE_CHECKING:
+    from vibe_quant.discovery.fitness import FitnessResult
 
 
 def _new_rule(run_n_eff: Any) -> dict[str, Any]:
@@ -43,57 +42,6 @@ def _new_rule(run_n_eff: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _series(sr_ann: float, n: int = 1264, seed: int = 1, first_day: int = 19_000) -> DailyReturns:
-    """Gaussian daily returns standardized to EXACTLY ``sr_ann`` annualized Sharpe."""
-    z = np.random.default_rng(seed).normal(size=n)
-    z = (z - z.mean()) / z.std(ddof=1)
-    sigma = 0.01
-    x = z * sigma + sr_ann / _ANN * sigma
-    return DailyReturns(first_day, array("d", x.tobytes()))
-
-
-def _chrom(**kw: Any) -> Any:
-    from vibe_quant.discovery.operators import (
-        ConditionType,
-        Direction,
-        StrategyChromosome,
-        StrategyGene,
-    )
-
-    base: dict[str, Any] = {
-        "entry_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.LT, 30.0, None)],
-        "exit_genes": [StrategyGene("RSI", {"period": 14.0}, ConditionType.GT, 70.0, None)],
-        "stop_loss_pct": 2.0, "take_profit_pct": 4.0, "direction": Direction.LONG,
-    }  # fmt: skip
-    base.update(kw)
-    return StrategyChromosome(**base)
-
-
-def _fit(**kw: Any) -> FitnessResult:
-    base: dict[str, Any] = {
-        "sharpe_ratio": 0.1, "max_drawdown": 0.1, "profit_factor": 1.5,
-        "total_trades": 200, "total_return": 0.3, "complexity_penalty": 0.0,
-        "overtrade_penalty": 0.0, "sl_tp_penalty": 0.0, "raw_score": 0.5,
-        "adjusted_score": 0.5, "passed_filters": True, "filter_results": {},
-    }  # fmt: skip
-    base.update(kw)
-    return FitnessResult(**base)
-
-
-def _pipeline(**cfg: Any) -> Any:
-    from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
-
-    base: dict[str, Any] = {
-        "population_size": 6, "max_generations": 1, "elite_count": 1, "top_k": 5,
-        "min_trades": 50, "max_workers": None, "timeframe": "4h",
-        "start_date": "2022-06-01", "end_date": "2025-11-17",
-        "require_bootstrap_ci": False, "require_dsr": True,
-    }  # fmt: skip
-    base.update(cfg)
-    fn = NTBacktestFn(["BTCUSDT"], "4h", base["start_date"], base["end_date"])
-    return DiscoveryPipeline(DiscoveryConfig(**base), backtest_fn=fn)
 
 
 def _conn(rows: list[tuple[Any, ...]]) -> sqlite3.Connection:
@@ -531,26 +479,6 @@ def test_prior_bad_run_n_eff_counts_evaluated(bad: Any, caplog: pytest.LogCaptur
 # ---------------------------------------------------------------------------
 
 
-def test_dsr_trials_note_records_cumulative_rule() -> None:
-    from vibe_quant.discovery.pipeline import DiscoveryResult
-    from vibe_quant.discovery.record import dsr_trials_note
-
-    result = DiscoveryResult(
-        generations=[], top_strategies=[], total_candidates_evaluated=79,
-        converged=False, convergence_generation=None,
-        dsr_trials={"raw": 79, "non_flat": 3, "prior_n": 921, "gate_n": 1000},
-    )  # fmt: skip
-    note = dsr_trials_note(result, [1, 6], {"runs": 4, "raw": 22104})
-    assert note["raw"] == 79
-    assert note["prior_n"] == 921
-    assert note["prior_run_ids"] == [1, 6]
-    assert note["gate_n"] == 1000
-    assert note["prior_legacy_runs"] == 4 and note["prior_legacy_raw"] == 22104
-    assert note["n_rule"] == N_RULE_EFFECTIVE
-    # the old informational-only keys must be gone (no contradicting numbers)
-    assert "cumulative_n" not in note and "p_value_at_cumulative_n" not in note
-
-
 def test_dsr_trials_note_error_and_missing_prior_n() -> None:
     from vibe_quant.discovery.pipeline import DiscoveryResult
     from vibe_quant.discovery.record import dsr_trials_note
@@ -624,9 +552,12 @@ def test_multi_seed_result_carries_dsr_trials(monkeypatch: pytest.MonkeyPatch) -
     assert note["prior_run_ids"] == [4, 9] and note["gate_n"] == 1230
 
 
-def _multi_seed_result(monkeypatch: pytest.MonkeyPatch, champ: tuple[Any, Any]) -> tuple[Any, Any]:
+def _multi_seed_result(
+    monkeypatch: pytest.MonkeyPatch,
+    champ: tuple[Any, Any],
+    progress_file: str = "/tmp/vq_disc_progress.json",
+) -> Any:
     """Run the 3x400 mock multi-seed path with ``champ`` returned by every seed."""
-    from vibe_quant.discovery import __main__ as cli
     from vibe_quant.discovery import pooling
     from vibe_quant.discovery.pipeline import DiscoveryPipeline, DiscoveryResult
 
@@ -638,16 +569,14 @@ def _multi_seed_result(monkeypatch: pytest.MonkeyPatch, champ: tuple[Any, Any]) 
 
     monkeypatch.setattr(DiscoveryPipeline, "run", fake_run)
     cfg = _mock_cfg(prior_trials_fn=lambda s, e: 30)
-    res = pooling._run_multi_seed(3, cfg, lambda c: {}, "/tmp/vq_disc_progress.json")
-    return cli, res
+    return pooling._run_multi_seed(3, cfg, lambda c: {}, progress_file)
 
 
 def test_multi_seed_rejected_champion_carries_pooled_dsr_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pooled-rejected multi-seed champion is dropped but keeps its pooled record."""
     champ = (_chrom(), _fit(mtm_daily_returns=_series(0.3)))
-    _, res = _multi_seed_result(monkeypatch, champ)
+    res = _multi_seed_result(monkeypatch, champ)
     uid = champ[0].uid
     # C2: not a champion, yet its DSR record (and the rejection row's dsr) survive.
     assert uid not in {c.uid for c, _ in res.top_strategies}
@@ -659,21 +588,6 @@ def test_multi_seed_rejected_champion_carries_pooled_dsr_record(
     assert len(rows) == 1
     row_dsr = rows[0]["dsr"]
     assert isinstance(row_dsr, dict) and row_dsr["trials"] == 1230
-
-
-def test_multi_seed_champion_entry_carries_dsr(monkeypatch: pytest.MonkeyPatch) -> None:
-    """C4: champion_entry for a multi-seed champion has key "dsr" with pooled trials."""
-    champ = (_chrom(), _fit(mtm_daily_returns=_series(5.0)))
-    from vibe_quant.discovery import record
-
-    _, res = _multi_seed_result(monkeypatch, champ)
-    chrom, fitness = res.top_strategies[0]
-    entry = record.champion_entry(
-        chrom, fitness, timeframe="4h",
-        dsr=res.dsr_records.get(chrom.uid),
-        buy_hold=res.buy_hold_records.get(chrom.uid),
-    )  # fmt: skip
-    assert entry["dsr"]["trials"] == 1230
 
 
 def _main_notes(

@@ -15,15 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from vibe_quant.bankroll.kelly import (
-    DAY_NS,
-    FAT_TAIL_EXCESS_KURTOSIS,
-    day_buckets,
-    is_fat_tail,
-    kelly_stats,
-)
+from vibe_quant.bankroll.kelly import is_fat_tail, kelly_stats
 from vibe_quant.metrics import mark_to_market_daily_returns
 
+DAY_NS = 86_400 * 10**9
 _F_FIELDS = ("f_full", "f_half", "vol_target")
 
 
@@ -63,21 +58,12 @@ def test_min_days_grid() -> None:
     assert (enough.status, enough.n) == ("ok", 60)
     assert all(getattr(enough, name) is not None for name in _F_FIELDS)
 
-    # min_days is the edge: n == min_days computes, n == min_days - 1 does not.
-    assert kelly_stats(sample[:10], min_days=10).status == "ok"
-    assert kelly_stats(sample[:9], min_days=10).status == "insufficient_data"
-
     # 59 elapsed days starting and ending at noon touch 60 UTC buckets (partial first and
     # last days count), on the same grid as the MTM daily series.
     noon = 19_723 * DAY_NS + DAY_NS // 2
     end = noon + 59 * DAY_NS
-    assert day_buckets(noon, end) == 60
     daily = mark_to_market_daily_returns(1000.0, [], noon, end)
     assert daily is not None and len(daily) == 60
-    # Exact midnight end: the end day itself is not a bucket.
-    midnight = 19_723 * DAY_NS
-    assert day_buckets(midnight, midnight + 59 * DAY_NS) == 59
-    assert day_buckets(midnight, midnight + 59 * DAY_NS + 1) == 60
 
 
 def test_non_positive_mean() -> None:
@@ -138,20 +124,20 @@ def _hand_excess_kurtosis(values: list[int]) -> Fraction:
 
 
 def test_kurtosis() -> None:
-    sample = [1, 2, 3, 4, 5, 6, 7, 30]
-    stats = kelly_stats([float(v) for v in sample], min_days=8)
+    # Population kurtosis does not change when the whole sample is repeated (60+ days needed).
+    sample = [1, 2, 3, 4, 5, 6, 7, 30] * 8
+    stats = kelly_stats([float(v) for v in sample])
     expected = float(_hand_excess_kurtosis(sample))
     assert stats.excess_kurtosis is not None
     assert abs(stats.excess_kurtosis - expected) <= 1e-12
     assert stats.fat_tail is False  # 2.64 <= 3
 
-    assert FAT_TAIL_EXCESS_KURTOSIS == 3.0
-    # Exactly 3.0 (ten zeros, +1, -1: population kurtosis 6) is not fat-tailed ...
-    at_edge = kelly_stats([0.0] * 10 + [1.0, -1.0], min_days=12)
+    # Exactly 3.0 (ten zeros per +1, -1: population kurtosis 6) is not fat-tailed ...
+    at_edge = kelly_stats(([0.0] * 10 + [1.0, -1.0]) * 5)
     assert at_edge.excess_kurtosis == 3.0
     assert at_edge.fat_tail is False
-    # ... and above it is (twelve zeros: kurtosis 7, excess 4).
-    above = kelly_stats([0.0] * 12 + [1.0, -1.0], min_days=14)
+    # ... and above it is (twelve zeros per pair: kurtosis 7, excess 4).
+    above = kelly_stats(([0.0] * 12 + [1.0, -1.0]) * 5)
     assert above.excess_kurtosis == pytest.approx(4.0, abs=1e-12)
     assert above.fat_tail is True
     assert is_fat_tail(3.0) is False

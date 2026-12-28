@@ -7,15 +7,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 from nautilus_trader.model.data import Bar, BarType
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
-    from pathlib import Path
 from nautilus_trader.model.enums import BarAggregation, PriceType
-from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.objects import Price, Quantity
 
-from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.catalog import (
     INSTRUMENT_CONFIGS,
     aggregate_bars,
@@ -25,23 +19,18 @@ from vibe_quant.data.catalog import (
 )
 from vibe_quant.data.downloader import SUPPORTED_SYMBOLS
 
+if TYPE_CHECKING:
+    from vibe_quant.data.archive import RawDataArchive
+
 
 @pytest.fixture
 def btc_bar_type_1m() -> BarType:
-    """Create 1m bar type for BTCUSDT."""
     return get_bar_type("BTCUSDT", "1m")
 
 
 @pytest.fixture
 def btc_bar_type_5m() -> BarType:
-    """Create 5m bar type for BTCUSDT."""
     return get_bar_type("BTCUSDT", "5m")
-
-
-@pytest.fixture
-def btc_instrument_id() -> InstrumentId:
-    """Create instrument ID for BTCUSDT."""
-    return InstrumentId(Symbol("BTCUSDT-PERP"), Venue("BINANCE"))
 
 
 def make_bar(
@@ -54,7 +43,6 @@ def make_bar(
     ts_event_ms: int,
     ts_init_ms: int,
 ) -> Bar:
-    """Create a Bar for testing."""
     return Bar(
         bar_type=bar_type,
         open=Price.from_str(str(open_price)),
@@ -102,7 +90,6 @@ class TestAggregateBars:
     def test_aggregate_bars_single_bar(
         self, btc_bar_type_1m: BarType, btc_bar_type_5m: BarType
     ) -> None:
-        """Single bar produces single aggregated bar."""
         bars_1m = [
             make_bar(btc_bar_type_1m, 100.0, 105.0, 95.0, 102.0, 10.0, 0, 59999),
         ]
@@ -257,23 +244,11 @@ class TestAggregateBarsAlignment:
 
 
 class TestKlinesToBars:
-    """Tests for klines_to_bars function."""
-
-    @pytest.fixture
-    def archive(self, tmp_path: Path) -> Generator[RawDataArchive]:
-        """Create archive with temp database."""
-        db_path = tmp_path / "test_catalog.db"
-        arc = RawDataArchive(db_path)
-        yield arc
-        arc.close()
-
     def test_klines_to_bars(
         self,
         archive: RawDataArchive,
-        btc_instrument_id: InstrumentId,
         btc_bar_type_1m: BarType,
     ) -> None:
-        """Conversion produces valid Bar objects."""
         klines = [
             (1704067200000, 42000.0, 42500.0, 41800.0, 42300.0, 100.0, 1704067259999),
             (1704067260000, 42300.0, 42600.0, 42200.0, 42500.0, 150.0, 1704067319999),
@@ -281,7 +256,7 @@ class TestKlinesToBars:
         archive.insert_klines("BTCUSDT", "1m", klines, "test")
         rows = archive.get_klines("BTCUSDT", "1m")
 
-        bars = klines_to_bars(rows, btc_instrument_id, btc_bar_type_1m)
+        bars = klines_to_bars(rows, btc_bar_type_1m, 8, 2)
 
         assert len(bars) == 2
 
@@ -303,17 +278,15 @@ class TestKlinesToBars:
     def test_klines_to_bars_preserves_precision(
         self,
         archive: RawDataArchive,
-        btc_instrument_id: InstrumentId,
         btc_bar_type_1m: BarType,
     ) -> None:
-        """Conversion preserves decimal precision."""
         klines = [
             (1704067200000, 42000.12, 42500.34, 41800.56, 42300.78, 100.123, 1704067259999),
         ]
         archive.insert_klines("BTCUSDT", "1m", klines, "test")
         rows = archive.get_klines("BTCUSDT", "1m")
 
-        bars = klines_to_bars(rows, btc_instrument_id, btc_bar_type_1m)
+        bars = klines_to_bars(rows, btc_bar_type_1m, 8, 2)
 
         assert len(bars) == 1
         # NautilusTrader Price preserves precision from string conversion
@@ -322,47 +295,24 @@ class TestKlinesToBars:
 
 
 class TestGetBarType:
-    """Tests for get_bar_type function."""
-
-    def test_get_bar_type_1m(self) -> None:
-        """1m bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "1m")
-        assert bar_type.spec.step == 1
-        assert bar_type.spec.aggregation == BarAggregation.MINUTE
+    @pytest.mark.parametrize(
+        ("interval", "step", "aggregation"),
+        [
+            ("1m", 1, BarAggregation.MINUTE),
+            ("5m", 5, BarAggregation.MINUTE),
+            ("1h", 1, BarAggregation.HOUR),
+            ("4h", 4, BarAggregation.HOUR),
+            ("1s", 1, BarAggregation.SECOND),
+            ("5s", 5, BarAggregation.SECOND),
+        ],
+    )
+    def test_get_bar_type(self, interval: str, step: int, aggregation: BarAggregation) -> None:
+        bar_type = get_bar_type("BTCUSDT", interval)
+        assert bar_type.spec.step == step
+        assert bar_type.spec.aggregation == aggregation
         assert bar_type.spec.price_type == PriceType.LAST
 
-    def test_get_bar_type_5m(self) -> None:
-        """5m bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "5m")
-        assert bar_type.spec.step == 5
-        assert bar_type.spec.aggregation == BarAggregation.MINUTE
-
-    def test_get_bar_type_1h(self) -> None:
-        """1h bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "1h")
-        assert bar_type.spec.step == 1
-        assert bar_type.spec.aggregation == BarAggregation.HOUR
-
-    def test_get_bar_type_4h(self) -> None:
-        """4h bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "4h")
-        assert bar_type.spec.step == 4
-        assert bar_type.spec.aggregation == BarAggregation.HOUR
-
-    def test_get_bar_type_1s(self) -> None:
-        """1s bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "1s")
-        assert bar_type.spec.step == 1
-        assert bar_type.spec.aggregation == BarAggregation.SECOND
-
-    def test_get_bar_type_5s(self) -> None:
-        """5s bar type has correct spec."""
-        bar_type = get_bar_type("BTCUSDT", "5s")
-        assert bar_type.spec.step == 5
-        assert bar_type.spec.aggregation == BarAggregation.SECOND
-
     def test_get_bar_type_instrument_id(self) -> None:
-        """Bar type has correct instrument ID."""
         bar_type = get_bar_type("ETHUSDT", "5m")
         assert str(bar_type.instrument_id.symbol) == "ETHUSDT-PERP"
         assert str(bar_type.instrument_id.venue) == "BINANCE"
@@ -417,7 +367,6 @@ class TestInstrumentConfigs:
             assert config["size_increment"] == size_increment
             assert config["min_quantity"] == min_qty
             assert config["min_notional"] == min_notional
-            assert config["max_leverage"] == Decimal("75")
             assert config["margin_init"] == Decimal("0.02")
             assert config["margin_maint"] == Decimal("0.01")
             assert config["maker_fee"] == Decimal("0.0002")

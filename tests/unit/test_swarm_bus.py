@@ -32,12 +32,6 @@ bus = _load()
 
 
 @pytest.fixture(autouse=True)
-def _jsonl_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every test here exercises the JSONL store (test_board_store.py covers the board)."""
-    monkeypatch.setenv("SWARM_STORE", "jsonl")
-
-
-@pytest.fixture(autouse=True)
 def _fast_poll(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     monkeypatch.setattr(bus, "POLL_S", 0.05)
     # `bd ready --json` costs ~0.5 s and every `status` screen asks it: a `bd` on PATH that
@@ -52,10 +46,9 @@ def _fast_poll(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPat
     monkeypatch.setattr(bus, "comparability_breaks", lambda: [])  # tests that demote pass their own
     # never let a test write the real committed board
     monkeypatch.setenv("SWARM_BOARD", str(tmp_path_factory.mktemp("global_board")))
-    # ...or discover real job buses (an empty jobs root) / inherit a real identity from the caller's env
+    # ...or discover real job buses (an empty jobs root). SWARM_BUS/SWARM_AGENT are already
+    # stripped by tests/unit/conftest.py's _forbid_inherited_swarm_env guard.
     monkeypatch.setenv("SWARM_JOBS", str(tmp_path_factory.mktemp("jobs")))
-    monkeypatch.delenv("SWARM_BUS", raising=False)
-    monkeypatch.delenv("SWARM_AGENT", raising=False)
 
 
 def _writer(path: str, name: str, n: int) -> None:
@@ -74,9 +67,6 @@ def test_concurrent_writers_never_corrupt_lines(tmp_path: Path) -> None:
     lines = (tmp_path / "messages.jsonl").read_text().splitlines()
     assert len(lines) == 200
     assert all(json.loads(line)["body"].endswith("x" * 500) for line in lines)
-
-
-# --- regression: findings from the harden review ------------------------------
 
 
 def _delivered(tmp_path: Path) -> list[str]:

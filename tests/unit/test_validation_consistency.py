@@ -1,5 +1,3 @@
-"""Validation-vs-screening consistency flags."""
-
 from __future__ import annotations
 
 import json
@@ -9,7 +7,7 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.validation.consistency import (
     ScreeningReference,
     assess_consistency,
-    find_screening_reference,
+    lookup_screening_reference,
 )
 
 if TYPE_CHECKING:
@@ -60,30 +58,9 @@ class TestFindScreeningReference:
     def test_falls_back_to_discovery_notes(self, tmp_path: Path) -> None:
         state = StateManager(db_path=tmp_path / "t.db")
         sid = state.create_strategy("genome_abc123", {"name": "genome_abc123"})
-        disc_id = state.create_backtest_run(
-            strategy_id=None,
-            run_mode="discovery",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2024-01-01",
-            end_date="2025-01-01",
-            parameters={},
-        )
-        state.update_backtest_run_status(disc_id, "completed")
-        notes = json.dumps(
-            {
-                "top_strategies": [
-                    {
-                        "dsl": {"name": "genome_abc123"},
-                        "sharpe": 1.8,
-                        "trades": 64,
-                    }
-                ]
-            }
-        )
-        state.save_backtest_result(disc_id, {"sharpe_ratio": 1.8, "notes": notes})
+        disc_id = self._disc_run(state, {"name": "genome_abc123"}, 1.8)
 
-        ref = find_screening_reference(state, sid, "genome_abc123")
+        ref = lookup_screening_reference(state, sid, "genome_abc123")[0]
         assert ref is not None
         assert ref.sharpe == 1.8
         assert ref.trades == 64
@@ -113,7 +90,7 @@ class TestFindScreeningReference:
         old = self._disc_run(state, mine, 1.8)
         for i in range(6):
             self._disc_run(state, {"name": "genome_abc123", "entry": f"rsi<{i}"}, 9.9)
-        ref = find_screening_reference(state, sid, "genome_abc123")
+        ref = lookup_screening_reference(state, sid, "genome_abc123")[0]
         assert ref is not None
         assert ref.sharpe == 1.8
         assert ref.source == f"discovery_run:{old}"
@@ -124,7 +101,7 @@ class TestFindScreeningReference:
         sid = state.create_strategy("genome_x_2", {"name": "genome_x_2", "entry": "rsi<30"})
         rid = self._disc_run(state, {"name": "genome_x", "entry": "rsi<30"}, 1.8)
         self._disc_run(state, {"name": "genome_x", "entry": "rsi<20"}, 9.9)
-        ref = find_screening_reference(state, sid, "genome_x_2")
+        ref = lookup_screening_reference(state, sid, "genome_x_2")[0]
         assert ref is not None
         assert ref.sharpe == 1.8
         assert ref.source == f"discovery_run:{rid}"
@@ -136,14 +113,14 @@ class TestFindScreeningReference:
         for i in range(6):
             self._disc_run(state, {"name": "genome_abc123", "entry": f"b{i}"}, 9.9)
         # strategy 9999 has no row -> DSL unknown; newest name match wins
-        ref = find_screening_reference(state, 9999, "genome_abc123")
+        ref = lookup_screening_reference(state, 9999, "genome_abc123")[0]
         assert ref is not None
         assert ref.sharpe == 9.9
         # an old-only name still found past 5 newer LIKE hits
         only_old = self._disc_run(state, {"name": "genome_zzz", "entry": "z"}, 2.2)
         for i in range(6):
             self._disc_run(state, {"name": "genome_zzz_other", "entry": f"c{i}"}, 5.0)
-        ref2 = find_screening_reference(state, 9999, "genome_zzz")
+        ref2 = lookup_screening_reference(state, 9999, "genome_zzz")[0]
         assert ref2 is not None
         assert ref2.source == f"discovery_run:{only_old}"
         assert old < only_old
@@ -155,7 +132,7 @@ class TestFindScreeningReference:
         sid = state.create_strategy("genome_abc123", mine)
         self._disc_run(state, mine, 1.8)
         newest = self._disc_run(state, mine, 2.4)
-        ref = find_screening_reference(state, sid, "genome_abc123")
+        ref = lookup_screening_reference(state, sid, "genome_abc123")[0]
         assert ref is not None
         assert ref.sharpe == 2.4
         assert ref.source == f"discovery_run:{newest}"
@@ -164,7 +141,7 @@ class TestFindScreeningReference:
     def test_no_reference_returns_none(self, tmp_path: Path) -> None:
         state = StateManager(db_path=tmp_path / "t.db")
         sid = state.create_strategy("lonely", {"name": "lonely"})
-        assert find_screening_reference(state, sid, "lonely") is None
+        assert lookup_screening_reference(state, sid, "lonely")[0] is None
         state.close()
 
 
@@ -202,9 +179,9 @@ class TestScreeningReferenceMatchesValidationScope:
         state = StateManager(db_path=tmp_path / "t.db")
         sid = state.create_strategy("h2b", {"name": "h2b"})
         self._screening(state, sid, self.PORTFOLIO, "2020-10-01", "2022-05-31", 1.81)
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state, sid, "h2b", val_window=("2020-10-01", "2022-05-31"), val_symbols=["BTCUSDT"]
-        )
+        )[0]
         assert ref is None
         state.close()
 
@@ -212,9 +189,9 @@ class TestScreeningReferenceMatchesValidationScope:
         state = StateManager(db_path=tmp_path / "t.db")
         sid = state.create_strategy("h2b", {"name": "h2b"})
         self._screening(state, sid, self.PORTFOLIO, "2020-10-01", "2022-05-31", 1.81)
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state, sid, "h2b", val_window=("2022-06-01", "2026-09-30"), val_symbols=self.PORTFOLIO
-        )
+        )[0]
         assert ref is None
         state.close()
 
@@ -223,13 +200,13 @@ class TestScreeningReferenceMatchesValidationScope:
         sid = state.create_strategy("h2b", {"name": "h2b"})
         same = self._screening(state, sid, self.PORTFOLIO, "2020-10-01", "2022-05-31", 1.81)
         self._screening(state, sid, ["BTCUSDT"], "2020-10-01", "2022-05-31", 0.9)
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state,
             sid,
             "h2b",
             val_window=("2020-10-01", "2022-05-31"),
             val_symbols=list(reversed(self.PORTFOLIO)),  # symbol order is irrelevant
-        )
+        )[0]
         assert ref is not None
         assert ref.source == f"screening_run:{same}"
         assert ref.sharpe == 1.81

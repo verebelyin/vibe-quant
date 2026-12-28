@@ -16,12 +16,15 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 
+from tests.unit.ingest_harness import FakeCatalog, patch_httpx_client, stub_catalog_ingest
 from vibe_quant.data import downloader, ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.downloader import MonthlyDownloadError, download_monthly_klines
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("no_sleep")
 
 
 def _zip_bytes(filename: str = "BTCUSDT-1m-2024-01.csv") -> bytes:
@@ -43,13 +46,6 @@ def _client(responses: list[httpx.Response | Exception]) -> tuple[httpx.Client, 
         return item
 
     return httpx.Client(transport=httpx.MockTransport(handler)), calls
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    delays: list[float] = []
-    monkeypatch.setattr("time.sleep", delays.append)
-    return delays
 
 
 class TestMonthlyRetry:
@@ -135,36 +131,16 @@ class TestRestRetry:
             calls.append(1)
             return seq[len(calls) - 1]
 
-        real_client = httpx.Client
-        monkeypatch.setattr(
-            httpx,
-            "Client",
-            lambda **k: real_client(transport=httpx.MockTransport(handler)),
-        )
+        patch_httpx_client(monkeypatch, handler)
         out = downloader.download_recent_klines("BTCUSDT", "1m", 0, 10**13)
         assert len(out) == 1503
         assert len(calls) == 4
         assert no_sleep == [1.0]
 
 
-class _FakeInstrument:
-    id = "BTCUSDT-PERP.BINANCE"
-    size_precision = 8
-    price_precision = 2
-
-
-class _FakeCatalog:
-    def write_instrument(self, *a: object, **k: object) -> None: ...
-    def clear_bar_data(self, *a: object, **k: object) -> None: ...
-    def write_bars(self, *a: object, **k: object) -> None: ...
-
-
 @pytest.fixture
 def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RawDataArchive:
-    monkeypatch.setattr(ingest, "create_instrument", lambda _s: _FakeInstrument())
-    monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+    stub_catalog_ingest(monkeypatch)
     return RawDataArchive(tmp_path / "raw.db")
 
 
@@ -176,7 +152,7 @@ def _run(archive: RawDataArchive, **kw: Any) -> dict[str, Any]:
     return ingest.ingest_symbol(
         "BTCUSDT",
         archive=archive,
-        catalog=_FakeCatalog(),  # type: ignore[arg-type]
+        catalog=FakeCatalog(),  # type: ignore[arg-type]
         verbose=False,
         **kw,
     )
@@ -260,7 +236,13 @@ class TestCliExit:
         monkeypatch.setattr(
             ingest,
             "ingest_all",
-            lambda **k: {"BTCUSDT": {"failed_months": failed, "unavailable_months": []}},
+            lambda **k: {
+                "BTCUSDT": {
+                    "failed_months": failed,
+                    "unavailable_months": [],
+                    "failed_ranges": [],
+                }
+            },
         )
 
     def test_exit_1_and_lists_failed_months(

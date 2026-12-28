@@ -48,6 +48,39 @@ _N_MIN = 5 * 1440
 RATE = 0.0001
 
 
+def _write_klines(
+    cm: CatalogManager,
+    symbol: str,
+    inst: Any,
+    klines: list[Any],
+    timeframes: tuple[str, ...],
+    drop: set[int] | None = None,
+) -> None:
+    """Write 1m bars (``drop`` minutes omitted) and the requested aggregated timeframes."""
+    bars_1m = klines_to_bars(
+        klines, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
+    )
+    if "1m" in timeframes:
+        write = bars_1m
+        if drop:
+            kept = [k for i, k in enumerate(klines) if i not in drop]
+            write = klines_to_bars(
+                kept, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
+            )
+        cm.write_bars(write)
+    for tf, minutes in (("15m", 15), ("1h", 60), ("4h", 240), ("1d", 1440)):
+        if tf in timeframes:
+            cm.write_bars(
+                aggregate_bars(
+                    bars_1m,
+                    get_bar_type(symbol, tf),
+                    minutes,
+                    inst.size_precision,
+                    inst.price_precision,
+                )
+            )
+
+
 def _write_catalog(
     root: Path,
     price_at: Any,
@@ -78,10 +111,7 @@ def _write_catalog(
                     "close_time": _DAY0_MS + i * _MIN_MS + 59_999,
                 }
             )
-        bars_1m = klines_to_bars(
-            klines, inst.id, get_bar_type(symbol, "1m"), inst.size_precision, inst.price_precision
-        )
-        cm.write_bars(bars_1m)
+        _write_klines(cm, symbol, inst, klines, timeframes)
         if marks:  # MARK 1m bars for the liquidation overlay, same prices as LAST
             from nautilus_trader.model.data import Bar
             from nautilus_trader.model.enums import PriceType
@@ -103,17 +133,6 @@ def _write_catalog(
                     for i in range(n_min)
                 ]
             )
-        for tf, minutes in (("15m", 15), ("1h", 60), ("4h", 240), ("1d", 1440)):
-            if tf in timeframes:
-                cm.write_bars(
-                    aggregate_bars(
-                        bars_1m,
-                        get_bar_type(symbol, tf),
-                        minutes,
-                        inst.size_precision,
-                        inst.price_precision,
-                    )
-                )
     return root
 
 
@@ -616,7 +635,7 @@ def test_equal_instant_sizing_inherits_same_ts_order_sensitivity(tmp_path: Path)
         qty=10.0,
         entry_side=OrderSide.BUY,
     )
-    model = CostModel(FundingCalculator(str(archive)), frozenset(), "1h", 3_600_000_000_000, None)
+    model = CostModel(FundingCalculator(str(archive)), frozenset(), "1h", None)
     unprocessed = CostLedger(model, None)
     assert unprocessed.paid_through(now, [pos]) == pytest.approx(0.2)
     processed = CostLedger(model, None)

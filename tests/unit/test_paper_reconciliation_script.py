@@ -1,5 +1,3 @@
-"""Tests for scripts/paper_reconciliation.py (paper log + DB trades)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -122,8 +120,6 @@ def test_script_reads_paper_default_dir_and_db_trades(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Paper trades come from the event log, validation trades from the DB."""
-    _ = tmp_db
     val_id = _insert_validation_run(tmp_db)
     logs_dir = tmp_path / "paper_logs"
     _write_paper_pair(logs_dir, "PAPER-042")

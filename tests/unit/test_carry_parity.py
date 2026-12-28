@@ -47,12 +47,12 @@ import math
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import pytest
 
+from scripts.agents.exactness_carry import reweighted as _reweighted
 from tests.unit.test_carry_bars import (
     DEFAULT_FILTERS,
     HOUR_MS,
@@ -108,7 +108,6 @@ _EIGHT_HOURS = 8 * _HOUR
 _BAR_TS_INIT = 59_999_000_000  # catalog 1m bar: ts_init = open + 59.999 s
 _JITTER_MS = 3  # archived funding_time carries a few ms after the boundary
 _JITTER_NS = _JITTER_MS * 1_000_000
-_MINUTE_MS = 60_000
 
 _SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT")
 _MARK = {"BTCUSDT": 51000.0, "ETHUSDT": 3000.0, "SOLUSDT": 150.0, "BNBUSDT": 500.0}
@@ -134,16 +133,10 @@ _SIGNALS = (
     {"BTCUSDT": 0.0001, "ETHUSDT": 0.0002, "BNBUSDT": 0.0003, "SOLUSDT": 0.0004},
 )
 # D3's hole: an uncovered 8h boundary inside its lookback window (R3, R49).
-_HOLE = None  # set below, once START is known
 _HOLE_SYMBOLS = frozenset({"ETHUSDT", "SOLUSDT", "BNBUSDT"})
 
 
-def _ns(date: str) -> int:
-    """``YYYY-MM-DD`` 00:00 UTC -> epoch ns."""
-    return int(datetime.fromisoformat(date).replace(tzinfo=UTC).timestamp()) * 10**9
-
-
-START = _ns("2024-06-03")  # a Monday 00:00 UTC
+START = ns("2024-06-03")  # a Monday 00:00 UTC
 END = START + 6 * _WEEK  # six weekly decisions, the last one a week before END
 _DECISIONS = tuple(decision_times(START, END))
 _HOLE = START + _WEEK + 16 * _HOUR  # Monday week 2, 16:00 -- in D3's window
@@ -477,14 +470,6 @@ def test_compare_runs_reports_excluded_drift(parity: _Parity) -> None:
     assert any("decisions[2].excluded" in message for message in mismatches), mismatches
 
 
-def test_compare_runs_ignores_the_engine_field(parity: _Parity) -> None:
-    """``CarryRun.engine`` ('nt' vs 'reference') is the ONLY excluded field."""
-    assert (parity.engine.engine, parity.reference.engine) == ("nt", "reference")
-    # a third label, different from BOTH, is still ignored -- proves it is never read
-    swapped = replace(parity.reference, engine="ignored-label")
-    assert compare_runs(parity.engine, swapped, parity.engine_report, parity.reference_report) == []
-
-
 def _priced(run: CarryRun, index: int, price: float) -> CarryRun:
     """``run`` with fill ``index``'s price set to ``price``: one field changed, length kept."""
     fills = list(run.fills)
@@ -550,32 +535,6 @@ def _divisor_two(weighting: str) -> CarrySpec:
     )
 
 
-def _sides(decision: Decision) -> tuple[frozenset[str], frozenset[str]]:
-    longs = frozenset(s for s, w in decision.weights.items() if w > 0.0)
-    shorts = frozenset(s for s, w in decision.weights.items() if w < 0.0)
-    return longs, shorts
-
-
-def _reweighted(variant: CarryRun, control: CarryRun) -> list[int]:
-    """Decisions (by ts) with 2 legs a side, the control's selected sets, a changed
-    absolute weight within a side, and a vol for every selected leg."""
-    by_ts = {decision.ts: decision for decision in control.decisions}
-    hits: list[int] = []
-    for decision in variant.decisions:
-        other = by_ts.get(decision.ts)
-        longs, shorts = _sides(decision)
-        if other is None or len(longs) != 2 or len(shorts) != 2 or _sides(other) != (longs, shorts):
-            continue
-        changed = any(
-            len({abs(decision.weights[s]) for s in side}) > 1
-            and any(abs(decision.weights[s]) != abs(other.weights[s]) for s in side)
-            for side in (longs, shorts)
-        )
-        if changed and decision.vols is not None and (longs | shorts) <= set(decision.vols):
-            hits.append(decision.ts)
-    return hits
-
-
 def test_variant_parity_inverse_vol(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """R25: engine == reference under inverse_vol; it really re-weights vs a matched control."""
     variant_inputs = _inputs(
@@ -586,15 +545,7 @@ def test_variant_parity_inverse_vol(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     reference = simulate_reference(variant_inputs)
     control = simulate_reference(control_inputs)
 
-    assert (
-        compare_runs(
-            engine,
-            reference,
-            carry_metrics(engine, variant_inputs),
-            carry_metrics(reference, variant_inputs),
-        )
-        == []
-    )
+    assert _same(engine, reference, variant_inputs) == []
     hits = _reweighted(reference, control)
     assert hits == [_DECISIONS[i] for i in (0, 1, 3, 4, 5)]  # D3 is flat (funding hole)
     first = reference.decisions[0]
@@ -654,15 +605,7 @@ def test_variant_parity_liquidity(tmp_path: Path) -> None:
     reference = simulate_reference(variant_inputs)
     control = simulate_reference(control_inputs)
 
-    assert (
-        compare_runs(
-            engine,
-            reference,
-            carry_metrics(engine, variant_inputs),
-            carry_metrics(reference, variant_inputs),
-        )
-        == []
-    )
+    assert _same(engine, reference, variant_inputs) == []
     d4 = _DECISIONS[3]
     assert control.decisions[3].ts == d4
     assert control.decisions[3].weights["SOLUSDT"] == -0.5  # the control shorts SOL at D4

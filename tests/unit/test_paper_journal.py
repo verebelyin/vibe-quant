@@ -336,13 +336,6 @@ async def test_attach_replaces_trader_and_strategy_metadata() -> None:
     ]
 
 
-async def test_has_writer_and_telegram_properties() -> None:
-    h = _harness()
-    assert h.journal.has_writer is True
-    assert h.journal.telegram is h.telegram
-    assert h.journal.pending_alerts == 0
-
-
 # ---------------------------------------------------------- durable writes
 
 
@@ -479,7 +472,6 @@ def _funnel(monkeypatch: pytest.MonkeyPatch, h: _Harness) -> list[Alert]:
 async def test_record_sends_its_alert_through_the_funnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """(a) ``record(..., alert=A)`` collects ``[A]`` once."""
     h = _harness()
     raised = _funnel(monkeypatch, h)
 
@@ -491,7 +483,6 @@ async def test_record_sends_its_alert_through_the_funnel(
 async def test_record_durable_sends_its_alert_through_the_funnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """(c) a confirmed durable write collects ``[A]`` once."""
     h = _harness()
     raised = _funnel(monkeypatch, h)
 
@@ -503,7 +494,6 @@ async def test_record_durable_sends_its_alert_through_the_funnel(
 async def test_record_durable_sends_its_alert_through_the_funnel_on_a_write_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """(c) a worker error collects ``[A]`` once and re-raises the same object."""
     error = OSError("disk full")
     h = _harness(submit_error=error)
     raised = _funnel(monkeypatch, h)
@@ -520,7 +510,6 @@ async def test_record_durable_sends_its_alert_through_the_funnel_on_a_write_erro
 async def test_check_health_sends_both_alerts_through_the_funnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """(d) the outage and the recovery alert are both collected, with their flags."""
     h = _harness()
     raised = _funnel(monkeypatch, h)
 
@@ -587,7 +576,7 @@ async def test_alert_without_telegram_does_nothing() -> None:
     h.journal.alert(Alert("error", "plain"))
     await h.journal.wait_alerts(None)
 
-    assert h.journal.pending_alerts == 0
+    assert len(h.journal._alert_tasks) == 0
     assert h.order == []
 
 
@@ -597,7 +586,7 @@ def test_alert_without_a_running_loop_warns_by_class(caplog: pytest.LogCaptureFi
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         h.journal.alert(Alert("error", "plain"))
 
-    assert h.journal.pending_alerts == 0
+    assert len(h.journal._alert_tasks) == 0
     assert "telegram alert not sent (no running event loop): error" in caplog.text
 
 
@@ -626,7 +615,7 @@ async def test_wait_alerts_ignores_a_cancelled_alert_task(
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         await h.journal.wait_alerts(None)
 
-    assert h.journal.pending_alerts == 0
+    assert len(h.journal._alert_tasks) == 0
     assert "telegram alert task failed" not in caplog.text
 
 
@@ -637,12 +626,12 @@ async def test_trade_alert_bypasses_the_rate_limit() -> None:
     h = _harness()
 
     h.journal.trade_alert(lambda: "OPENED LONG", delay=0.0, enabled=True)
-    assert h.journal.pending_alerts == 1
+    assert len(h.journal._alert_tasks) == 1
     await h.journal.wait_alerts(None)
 
     assert h.telegram is not None
     assert h.telegram.calls == [("send_alert", "TRADE", "OPENED LONG", True)]
-    assert h.journal.pending_alerts == 0
+    assert len(h.journal._alert_tasks) == 0
 
 
 async def test_trade_alert_disabled_or_no_telegram_schedules_nothing() -> None:
@@ -651,9 +640,9 @@ async def test_trade_alert_disabled_or_no_telegram_schedules_nothing() -> None:
     silent = _harness(telegram=False)
     silent.journal.trade_alert(lambda: "T", delay=0.0, enabled=True)
 
-    assert disabled.journal.pending_alerts == 0
+    assert len(disabled.journal._alert_tasks) == 0
     assert disabled.order == []
-    assert silent.journal.pending_alerts == 0
+    assert len(silent.journal._alert_tasks) == 0
 
 
 async def test_trade_alert_waits_the_entry_delay_before_building(
@@ -699,7 +688,7 @@ def test_trade_alert_without_a_running_loop_warns_by_class(
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         h.journal.trade_alert(lambda: "T", delay=0.0, enabled=True)
 
-    assert h.journal.pending_alerts == 0
+    assert len(h.journal._alert_tasks) == 0
     assert "trade alert not sent (RuntimeError)" in caplog.text
 
 
@@ -890,9 +879,8 @@ def test_writer_and_strategy_name_accessors() -> None:
     assert h.journal.telegram is h.telegram
 
 
-@pytest.mark.parametrize("name", ["alpha_probe", "beta_probe"])
-def test_sink_setters_change_one_sink_and_keep_the_others(name: str) -> None:
-    """``writer``/``telegram`` setters keep the other two journal fields."""
+def test_sink_setters_change_one_sink_and_keep_the_others() -> None:
+    name = "alpha_probe"
     h = _harness()
     bot = cast("TelegramBot", _RecordingTelegram(h.order))
     first_writer = cast("EventWriter", object())
@@ -934,19 +922,6 @@ def test_event_log_accessor_rebinds_the_submit_worker() -> None:
     assert h.journal.event_log is other
     assert [event.data for event in other.submitted] == [{"a": 1}]
     assert h.event_log.submitted == []
-
-
-async def test_alert_tasks_accessor_is_the_live_set() -> None:
-    h = _harness()
-    h.journal.alert(Alert("error", "plain"))
-
-    assert h.journal.alert_tasks is h.journal._alert_tasks
-    assert h.journal.pending_alerts == 1
-    task = next(iter(h.journal.alert_tasks))
-
-    await h.journal.wait_alerts(None)
-    assert task not in h.journal.alert_tasks
-    assert h.journal.alert_tasks == set()
 
 
 # ----------------------------------------------------------- fake journal

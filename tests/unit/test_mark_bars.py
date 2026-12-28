@@ -228,7 +228,6 @@ class TestLastBarsUnaffected:
         last_bt = "BTCUSDT-PERP.BINANCE-1-MINUTE-LAST-EXTERNAL"
         bars = klines_to_bars(
             archive.get_klines("BTCUSDT", "1m"),
-            instrument.id,
             get_bar_type("BTCUSDT", "1m"),
             instrument.size_precision,
             instrument.price_precision,
@@ -261,12 +260,12 @@ class TestRequireMarkCoverage:
 
     def test_gap_at_limit_passes(self) -> None:
         # Bars 0..19 then 79..119: the bridge (minute 19 -> 79) is exactly 60
-        # minutes, which is within max_gap_minutes=60 (only > raises).
+        # minutes, which is within the 60-minute limit (only > raises).
         idx = np.concatenate([np.arange(20), np.arange(79, 120)])
         ts = T0_MS * 1_000_000 + idx.astype(np.int64) * _MINUTE_NS
         s = _series_from_ts(ts)
         assert int((s.ts[20] - s.ts[19]) // _MINUTE_NS) == 60
-        require_mark_coverage(s, "BTCUSDT", s.ts[0], s.ts[-1], max_gap_minutes=60)
+        require_mark_coverage(s, "BTCUSDT", s.ts[0], s.ts[-1])
 
     # Window is half-open [start_ns, end_ns): every minute with start <= m < end
     # must be a bar or inside an allowed gap. Bars 0..9 and 100..119 leave
@@ -399,7 +398,6 @@ def _append_mark_file(catalog: CatalogManager, start: int, stop: int) -> None:
     ]
     bars = klines_to_bars(
         rows,  # type: ignore[arg-type]
-        instrument.id,
         get_bar_type("BTCUSDT", "1m", price_type=PriceType.MARK),
         instrument.size_precision,
         instrument.price_precision,
@@ -492,7 +490,6 @@ class TestCacheGenerations:
         catalog_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """An append that adds a NEW parquet file mid-decode forces a re-decode."""
         _build(archive, catalog, THREE_DAYS - 100)
         real_decode = mark_bars._decode_mark_bars
         calls = {"n": 0}
@@ -519,7 +516,6 @@ class TestCacheGenerations:
         catalog_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A cache hit for an outdated signature is not returned once parquet moved on."""
         _build(archive, catalog, THREE_DAYS - 100)
         assert load_mark_series(catalog_path, "BTCUSDT") is not None  # publish gen 1
         real_load = mark_bars._load_generation

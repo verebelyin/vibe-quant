@@ -169,7 +169,7 @@ _EVIL = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
             "application/x-www-form-urlencoded",
             id="form-post-indicators",
         ),
-        pytest.param("/api/backtest/jobs/1/heartbeat", "text/plain", id="text-plain-heartbeat"),
+        pytest.param("/api/backtest/jobs/cleanup-stale", "text/plain", id="text-plain-cleanup"),
     ],
 )
 async def test_cross_site_simple_post_rejected(
@@ -191,6 +191,7 @@ async def test_frontend_style_and_non_browser_posts_allowed(client: Client) -> N
         headers={"Origin": "http://localhost:5173", "Content-Type": "application/json"},
     )
     assert r.status_code == 200
+    assert r.json() == {"cleaned": 0}
     r = await ac.post(
         "/api/backtest/jobs/cleanup-stale",
         headers={"Origin": "http://localhost:5175", "X-Requested-With": "fetch"},
@@ -337,6 +338,7 @@ async def test_database_switch_endpoint_removed(client: Client, db: Path) -> Non
     assert r.status_code == 405
     info = (await ac.get("/api/settings/database")).json()
     assert info["path"] == str(db)
+    assert "backtest_runs" in info["tables"]
 
 
 # ---------------------------------------------------------------------------

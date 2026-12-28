@@ -16,13 +16,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 from vibe_quant.fees import FeeSchedule
-from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.validation.runner import ValidationRunner
 
 if TYPE_CHECKING:
@@ -40,34 +36,6 @@ _VALID_DSL: dict = {
     "stop_loss": {"type": "fixed_pct", "percent": 2.0},
     "take_profit": {"type": "fixed_pct", "percent": 4.0},
 }
-
-
-@pytest.fixture()
-def tmp_db(tmp_path: Path) -> Path:
-    return tmp_path / "test.db"
-
-
-@pytest.fixture()
-async def client(tmp_db: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_db)
-    _ = state_mgr.conn
-
-    job_mgr = BacktestJobManager(db_path=tmp_db)
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr, tmp_db
-
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
 
 
 _STRATEGY_SEQ = itertools.count(1)
@@ -95,15 +63,8 @@ def _body(
     return body
 
 
-def _launch_patches(job_mgr):
-    return (
-        patch.object(job_mgr, "is_process_alive", return_value=True),
-        patch("subprocess.Popen"),
-    )
-
-
 async def test_api_rejects_post_only_for_screening(client) -> None:
-    ac, state, _job_mgr, _db = client
+    ac, state, _job_mgr = client
 
     top_level = await ac.post("/api/backtest/screening", json=_body(state, entry_order="post_only"))
     assert top_level.status_code == 422
@@ -118,7 +79,7 @@ async def test_api_rejects_post_only_for_screening(client) -> None:
 
 
 async def test_validation_launch_post_only_params_stored(client) -> None:
-    ac, state, job_mgr, _db = client
+    ac, state, job_mgr = client
 
     body = _body(state, entry_order="post_only", maker_offset_ticks=2, maker_entry_timeout_bars=5)
     with (
@@ -137,7 +98,7 @@ async def test_validation_launch_post_only_params_stored(client) -> None:
 
 
 async def test_default_launch_params_unchanged(client) -> None:
-    ac, state, job_mgr, _db = client
+    ac, state, job_mgr = client
 
     body = _body(state, parameters={"initial_balance": 1000, "leverage": 5})
     with (
@@ -155,7 +116,8 @@ async def test_default_launch_params_unchanged(client) -> None:
 
 async def test_post_only_validation_run_refused_by_paper(client, tmp_path: Path) -> None:
     """Risk-officer contract: API-created post-only run -> paper resolve raises."""
-    ac, state, job_mgr, db_path = client
+    ac, state, job_mgr = client
+    db_path = tmp_path / "test.db"
     sid = state.create_strategy(name="entry_order_contract", dsl_config=_VALID_DSL)
     body = {
         "strategy_id": sid,
@@ -206,11 +168,6 @@ async def test_post_only_validation_run_refused_by_paper(client, tmp_path: Path)
     assert str(rid) in str(excinfo.value)
 
 
-# ---------------------------------------------------------------------------
-# API-stored params through the REAL ValidationRunner._run_backtest (review F4)
-# ---------------------------------------------------------------------------
-
-
 async def _launch_and_run(
     client_parts: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **launch: object
 ) -> tuple[int, ValidationResult, list[str]]:
@@ -223,7 +180,8 @@ async def _launch_and_run(
         write_synthetic_catalog,
     )
 
-    ac, state, job_mgr, db = client_parts
+    ac, state, job_mgr = client_parts
+    db = tmp_path / "test.db"
     write_synthetic_catalog(tmp_path / "catalog")
     monkeypatch.setattr(catalog_mod, "DEFAULT_CATALOG_PATH", tmp_path / "catalog")
     sid = state.create_strategy(name="maker_real_run_api", dsl_config=SYNTHETIC_DSL)
@@ -282,7 +240,7 @@ async def test_api_post_only_run_completes_with_twin_and_one_result(
         maker_offset_ticks=1,
         maker_entry_timeout_bars=2,
     )
-    _ac, state, _job_mgr, _db = client
+    _ac, state, _job_mgr = client
 
     # the primary engine got post_only, the twin engine got market
     assert seen == ["post_only", "market"]
@@ -330,7 +288,7 @@ async def test_api_market_run_has_no_twin_and_no_maker_notes(
     client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_id, result, seen = await _launch_and_run(client, tmp_path, monkeypatch)
-    _ac, state, _job_mgr, _db = client
+    _ac, state, _job_mgr = client
 
     assert seen == ["market"]  # a single engine, no twin
     run = state.get_backtest_run(run_id)

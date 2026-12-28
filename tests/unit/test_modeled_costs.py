@@ -33,11 +33,9 @@ from tests.unit.test_screening_liquidation_exit_timing import (
     OrderAccepted,
     write_last_bars,
 )
+from vibe_quant import modeled_costs
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.liquidation.exit_timing import MissingExitBars
-
-# The module under test is imported lazily in ``_module()`` so the RED run of this file reports
-# one missing-name error per contract row instead of a collection error (see the handoff).
 from vibe_quant.trade_ledger import (
     SCREENING_RULES,
     PositionCosts,
@@ -49,19 +47,11 @@ from vibe_quant.validation.fill_model import SlippageEstimator
 from vibe_quant.validation.funding import FundingAccrual, FundingCalculator
 
 E1D = 86_400_000_000_000
-E4H = 4 * 3_600 * 1_000_000_000
 MIN = 60_000_000_000
 ONE_MS = 1_000_000
 ETH = "ETHUSDT-PERP.BINANCE"
 SL_LEVEL = 95.0
 DAY_MIN = 1440
-
-
-def _module() -> Any:
-    """The module under test (missing on the RED run)."""
-    from vibe_quant import modeled_costs
-
-    return modeled_costs
 
 
 def model(
@@ -73,12 +63,10 @@ def model(
     slippage: Any | None = None,
 ) -> Any:
     """A ``CostModel`` over ``archive`` (the design's screening/validation shapes)."""
-    bar_ns = {None: 0, "1d": E1D, "4h": E4H}[execution_tf]
-    return _module().CostModel(
+    return modeled_costs.CostModel(
         funding=FundingCalculator(str(archive)),
         refine=refine,
         execution_tf=execution_tf,
-        execution_bar_ns=bar_ns,
         catalog_path=str(catalog) if catalog is not None else None,
         slippage=slippage,
     )
@@ -87,7 +75,7 @@ def model(
 def ledger_for(archive: Path, orders: dict[str, Any] | None = None, **kwargs: Any) -> Any:
     """A ``CostLedger`` over a cache that serves exactly ``orders`` (all refinement reads)."""
     cache = SimpleNamespace(order=lambda cid: (orders or {}).get(str(cid)))
-    return _module().CostLedger(model(archive, **kwargs), cache)
+    return modeled_costs.CostLedger(model(archive, **kwargs), cache)
 
 
 @pytest.fixture()
@@ -106,7 +94,6 @@ def closed(
     instrument: str = BTC,
     entry_ns: int,
     exit_ns: int,
-    entry_px: float = 100.0,
     exit_px: float = 110.0,
     qty: float = 10.0,
     entry_side: Any = OrderSide.BUY,
@@ -117,7 +104,7 @@ def closed(
         instrument,
         entry_ns=entry_ns,
         exit_ns=exit_ns,
-        entry_price=entry_px,
+        entry_price=100.0,
         exit_price=exit_px,
         qty=qty,
         entry_side=entry_side,
@@ -236,7 +223,6 @@ def test_paid_through_counts_closed_and_open_funding(archive: Path) -> None:
     assert paid == 0.6000000000000001
     assert ledger.finalized == {position_key(pos): 0.6000000000000001}
     nt_balance = 1000.0 + float(pos.realized_pnl)  # 1100.0
-    assert nt_balance == 1100.0
     costed = nt_balance - paid
     assert costed == pytest.approx(1099.4)
     assert math.floor(costed / 110.0 * 1000.0) / 1000.0 == 9.994  # 9.994 vs the old 10.000
@@ -300,8 +286,6 @@ def test_received_funding_raises_costed(archive: Path) -> None:
 
     paid = ledger.paid_through(exit_ns, [])
     assert paid == -0.1
-    nt_balance = 1000.0 + float(pos.realized_pnl)
-    assert nt_balance - paid > nt_balance
 
 
 # ------------------------------------------------- The refined exit
@@ -436,8 +420,8 @@ def test_reconcile_mismatch(archive: Path) -> None:
     ledger.finalized[key] = 0.30000000001
     costed = _position_costs(pos, total=0.30000000000000004)
 
-    with pytest.raises(_module().ModeledCostIntegrityError) as ei:
-        _module().reconcile(ledger, [costed])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError) as ei:
+        modeled_costs.reconcile(ledger, [costed])
 
     assert str(ei.value) == (
         f"modeled costs: sizing ledger and trade ledger disagree for {key}: "
@@ -472,24 +456,24 @@ def test_reconcile_requires_every_finalized_key_to_have_a_closed_trade(archive: 
     ledger.on_position_closed(b)
     both = [*_costed_from_ledger(ledger, a), *_costed_from_ledger(ledger, b)]
 
-    _module().reconcile(ledger, both)  # every key represented: fine
+    modeled_costs.reconcile(ledger, both)  # every key represented: fine
 
-    with pytest.raises(_module().ModeledCostIntegrityError) as ei:
-        _module().reconcile(ledger, [])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError) as ei:
+        modeled_costs.reconcile(ledger, [])
     assert position_key(a) in str(ei.value)
-    with pytest.raises(_module().ModeledCostIntegrityError) as ei:
-        _module().reconcile(ledger, both[:1])  # B finalized, no trade
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError) as ei:
+        modeled_costs.reconcile(ledger, both[:1])  # B finalized, no trade
     assert position_key(b) in str(ei.value)
     assert position_key(a) not in str(ei.value)
 
     mark = SimpleNamespace(ts=at(DAY_MIN), price=110.0, unrealized=10.0, exit_fee=0.0)
     as_open = PositionCosts(**{**both[1].__dict__, "mark": mark})
-    with pytest.raises(_module().ModeledCostIntegrityError):
-        _module().reconcile(ledger, [both[0], as_open])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError):
+        modeled_costs.reconcile(ledger, [both[0], as_open])
 
     ledger.stopped(at(DAY_MIN))  # the stop forgives unfinalized closes, never finalized ones
-    with pytest.raises(_module().ModeledCostIntegrityError):
-        _module().reconcile(ledger, [])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError):
+        modeled_costs.reconcile(ledger, [])
 
 
 SNAP = "5f0c1b2e-3d4a-4b6c-8d9e-0a1b2c3d4e5f"  # a uuid4, as NT's NETTING snapshot suffix
@@ -505,14 +489,14 @@ def test_reconcile_matches_a_netting_snapshot_id_to_the_live_close(archive: Path
     ledger.on_position_closed(live)
 
     assert list(ledger.finalized) == [f"X-000@{at(60)}"]
-    _module().reconcile(ledger, _costed_from_ledger(ledger, snap))
+    modeled_costs.reconcile(ledger, _costed_from_ledger(ledger, snap))
 
     other = dataclasses.replace(live, id="X-000-notauuid")  # v1 uuid, wrong shape, no strip
     v1 = dataclasses.replace(live, id="X-000-5f0c1b2e-3d4a-1b6c-8d9e-0a1b2c3d4e5f")
     for pos in (other, v1):
-        assert _module().cost_key(pos) == f"{pos.id}@{at(60)}"
-        with pytest.raises(_module().ModeledCostIntegrityError):
-            _module().reconcile(ledger, _costed_from_ledger(ledger, pos))
+        assert modeled_costs.cost_key(pos) == f"{pos.id}@{at(60)}"
+        with pytest.raises(modeled_costs.ModeledCostIntegrityError):
+            modeled_costs.reconcile(ledger, _costed_from_ledger(ledger, pos))
 
     second = closed(pid="X-000", entry_ns=at(2 * 60), exit_ns=at(10 * 60))
     ledger.on_position_closed(second)
@@ -521,7 +505,7 @@ def test_reconcile_matches_a_netting_snapshot_id_to_the_live_close(archive: Path
         *_costed_from_ledger(ledger, snap),
         *_costed_from_ledger(ledger, dataclasses.replace(second, id=f"X-000-{SNAP}")),
     ]
-    _module().reconcile(ledger, both)
+    modeled_costs.reconcile(ledger, both)
 
 
 def test_funded_slippage_close_reconciles_exactly(archive: Path) -> None:
@@ -529,7 +513,7 @@ def test_funded_slippage_close_reconciles_exactly(archive: Path) -> None:
     95 out, avg volume 1000, volatility 0.01): the post-hoc sum is funding + (entry + exit) =
     0.39250000000000007; the sizing ledger must hold the SAME float, and reconcile stays exact."""
     pos = closed(entry_ns=at(60), exit_ns=at(9 * 60), exit_px=95.0)
-    slip = _module().SlippageLegModel(
+    slip = modeled_costs.SlippageLegModel(
         SlippageEstimator(impact_coefficient=0.1), {BTC: FixedStats(1000.0, 0.01)}
     )
     ledger = ledger_for(archive, slippage=slip)
@@ -541,8 +525,7 @@ def test_funded_slippage_close_reconciles_exactly(archive: Path) -> None:
 
     assert ledger.finalized[position_key(pos)] == 0.39250000000000007
     item = _position_costs(pos, total=0.1, slippage=entry + exit_)
-    _module().reconcile(ledger, [item])
-    assert 0.1 + entry + exit_ == 0.3925  # the order that was wrong
+    modeled_costs.reconcile(ledger, [item])
 
 
 def test_reconcile_on_stop_closes(archive: Path) -> None:
@@ -556,15 +539,15 @@ def test_reconcile_on_stop_closes(archive: Path) -> None:
     ledger = ledger_for(archive)
     ledger.stopped(stop)
     assert ledger.stopped_ns == stop
-    _module().reconcile(ledger, [_position_costs(later, total=0.0)])
-    _module().reconcile(ledger, [_position_costs(exactly, total=0.0)])
+    modeled_costs.reconcile(ledger, [_position_costs(later, total=0.0)])
+    modeled_costs.reconcile(ledger, [_position_costs(exactly, total=0.0)])
 
-    with pytest.raises(_module().ModeledCostIntegrityError):
-        _module().reconcile(ledger, [_position_costs(earlier, total=0.0)])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError):
+        modeled_costs.reconcile(ledger, [_position_costs(earlier, total=0.0)])
 
     never_stopped = ledger_for(archive)
-    with pytest.raises(_module().ModeledCostIntegrityError):
-        _module().reconcile(never_stopped, [_position_costs(later, total=0.0)])
+    with pytest.raises(modeled_costs.ModeledCostIntegrityError):
+        modeled_costs.reconcile(never_stopped, [_position_costs(later, total=0.0)])
 
 
 def test_reconcile_ignores_open_positions(archive: Path) -> None:
@@ -586,7 +569,7 @@ def test_reconcile_ignores_open_positions(archive: Path) -> None:
         turnover=0.0,
     )
 
-    _module().reconcile(ledger, [item])  # no raise: not a closed position
+    modeled_costs.reconcile(ledger, [item])  # no raise: not a closed position
 
 
 # -------------------------------------------------------------- Fallback
@@ -605,7 +588,7 @@ def test_funding_hole_charges_the_flagged_fallback(tmp_path: Path) -> None:
     assert accrual.fallback_settlements == 1
     assert accrual.total == 0.1  # the 08:00 settlement at the documented fallback rate
     assert ledger.finalized[position_key(pos)] == accrual.total
-    _module().reconcile(ledger, _costed_from_ledger(ledger, pos))
+    modeled_costs.reconcile(ledger, _costed_from_ledger(ledger, pos))
 
 
 def _costed_from_ledger(ledger: Any, pos: FakePosition) -> list[PositionCosts]:
@@ -630,7 +613,7 @@ def test_slippage_stats_use_bars_before_fill(archive: Path) -> None:
     """The leg is ``estimate_cost(price, peak_qty, avg, vol, 0.0001)``: avg 1000, vol 0.01,
     10 @ 100 -> 0.15000000000000002. An instrument with no series uses the documented defaults
     (1000, 0.02); an estimator of ``None`` (engine slippage on) charges nothing."""
-    slip = _module().SlippageLegModel(
+    slip = modeled_costs.SlippageLegModel(
         SlippageEstimator(impact_coefficient=0.1),
         {BTC: FixedStats(1000.0, 0.01)},
     )
@@ -639,14 +622,14 @@ def test_slippage_stats_use_bars_before_fill(archive: Path) -> None:
 
     assert slip.leg(btc, 100.0, at(60)) == 0.15000000000000002
     assert slip.leg(eth, 100.0, at(60)) == 0.25  # defaults (1000, 0.02)
-    assert _module().SlippageLegModel(None, {}).leg(btc, 100.0, at(60)) == 0.0
+    assert modeled_costs.SlippageLegModel(None, {}).leg(btc, 100.0, at(60)) == 0.0
 
 
 def test_market_stats_series_before_is_causal() -> None:
     """``before(ts)`` is strictly before: the bar AT the fill is excluded (the equality
     edge), so a fat future bar cannot move the slippage the fill is charged."""
     ts = [at(0), at(1), at(2)]
-    series = _module().MarketStatsSeries.from_bars(
+    series = modeled_costs.MarketStatsSeries.from_bars(
         ts, [100.0, 100.0, 100.0], [1000.0, 1000.0, 5000.0]
     )
 
@@ -678,13 +661,12 @@ def test_market_stats_series_is_the_two_pass_prefix_formula() -> None:
     volumes = [0.0 if i % 7 == 0 else 500.0 + i for i in range(60)]
     ts = [at(i * 60) for i in range(60)]
 
-    series = _module().MarketStatsSeries.from_bars(ts, closes, volumes)
+    series = modeled_costs.MarketStatsSeries.from_bars(ts, closes, volumes)
     avg_volume, volatility = series.before(ts[-1] + 1)
 
     expected_volume, expected_volatility = _reference_stats(closes, volumes)
     assert avg_volume == pytest.approx(expected_volume, rel=1e-12)
     assert volatility == pytest.approx(expected_volatility, rel=1e-12)
-    assert avg_volume == (sum(v for v in volumes if v > 0) / len([v for v in volumes if v > 0]))
 
 
 def test_market_stats_series_survives_cancelling_variance() -> None:
@@ -695,18 +677,19 @@ def test_market_stats_series_survives_cancelling_variance() -> None:
     tiny = [100.0, 100.1, 100.2001, 100.3003001, 100.4006004, 100.501001, 100.601502]
     expected = _reference_stats(tiny, [1000.0] * len(tiny))[1]
     assert expected == 3.963769082608259e-12
-    assert _module().MarketStatsSeries.from_bars(range(7), tiny, [1000.0] * 7).before(7)[
+    assert modeled_costs.MarketStatsSeries.from_bars(range(7), tiny, [1000.0] * 7).before(7)[
         1
     ] == pytest.approx(expected, rel=1e-12)
 
     doubling = [100.0 * 2**i for i in range(7)]
     assert _reference_stats(doubling, [1000.0] * len(doubling))[1] == 0.02
     assert (
-        _module().MarketStatsSeries.from_bars(range(7), doubling, [1000.0] * 7).before(7)[1] == 0.02
+        modeled_costs.MarketStatsSeries.from_bars(range(7), doubling, [1000.0] * 7).before(7)[1]
+        == 0.02
     )
 
     # the recompute is per prefix: a prefix of the tiny series also matches its own reference
-    series = _module().MarketStatsSeries.from_bars(range(7), tiny, [1000.0] * 7)
+    series = modeled_costs.MarketStatsSeries.from_bars(range(7), tiny, [1000.0] * 7)
     assert series.before(4)[1] == pytest.approx(
         _reference_stats(tiny[:4], [1000.0] * 4)[1], rel=1e-12
     )
@@ -731,11 +714,11 @@ def test_closing_the_same_key_twice_changes_nothing(archive: Path) -> None:
 
 def test_integrity_error_pickles_across_the_process_pool() -> None:
     """The screening process pool pickles results: the error keeps its type and message."""
-    err = _module().ModeledCostIntegrityError("modeled costs: nope")
+    err = modeled_costs.ModeledCostIntegrityError("modeled costs: nope")
 
     back = pickle.loads(pickle.dumps(err))
 
-    assert type(back) is _module().ModeledCostIntegrityError
+    assert type(back) is modeled_costs.ModeledCostIntegrityError
     assert str(back) == "modeled costs: nope"
     assert isinstance(back, DataUnavailableError)
 

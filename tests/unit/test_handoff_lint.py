@@ -97,8 +97,6 @@ improve: none
 """
 
 
-_REPO = Path()
-_SHA = ""
 _MAKER_OK = ""
 
 
@@ -134,11 +132,7 @@ def _lint(text: str, root: Path | None = None) -> list[str]:
 
 
 def test_a_failed_gate_log_is_refused(tmp_path: Path) -> None:
-    repo = tmp_path / "r"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    sha = _commit(repo, "y = 1\n")
-    log = _gate_log(repo, sha, verdict="GATE FAIL (1 failed)")
+    _, sha, log = _failed_repo(tmp_path)
     assert _lint(_maker(sha, log)) == ["BAD gate: no cited LOG ends with 'GATE PASS'"]
 
 

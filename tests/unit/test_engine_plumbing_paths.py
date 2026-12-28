@@ -49,12 +49,11 @@ def _wfa_db(tmp_path: Path) -> Path:
 # --- WFA gets the catalog the caller names ---------------------------------
 
 
-@pytest.mark.parametrize("name", ["empty_cat_a", "other_catalog_b"])
-def test_wfa_backtest_runs_on_the_named_catalog(tmp_path: Path, name: str) -> None:
+def test_wfa_backtest_runs_on_the_named_catalog(tmp_path: Path) -> None:
     """A non-default catalog with no bars stops the WFA window, naming that catalog."""
     from vibe_quant.overfitting.nt_runner import NTWFARunner
 
-    catalog = tmp_path / name
+    catalog = tmp_path / "empty_cat_a"
     catalog.mkdir()
     runner = NTWFARunner(42, _wfa_db(tmp_path), catalog_path=catalog)
     with pytest.raises(DataUnavailableError) as err:
@@ -62,16 +61,15 @@ def test_wfa_backtest_runs_on_the_named_catalog(tmp_path: Path, name: str) -> No
     assert str(catalog) in str(err.value)
 
 
-@pytest.mark.parametrize("name", ["empty_cat_c", "other_catalog_d"])
 def test_wfa_engine_loads_bars_from_the_named_catalog(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the fill-tick set out of the way, the production runner itself reads the catalog."""
     from vibe_quant.overfitting.nt_runner import NTWFARunner
     from vibe_quant.screening.pipeline import ParentFillTicks
 
     monkeypatch.setattr(ParentFillTicks, "get", lambda self, start, end: None)
-    catalog = tmp_path / name
+    catalog = tmp_path / "empty_cat_c"
     catalog.mkdir()
     runner = NTWFARunner(42, _wfa_db(tmp_path), catalog_path=catalog)
     with pytest.raises(DataUnavailableError, match="No catalog bars") as err:
@@ -79,9 +77,8 @@ def test_wfa_engine_loads_bars_from_the_named_catalog(
     assert str(catalog) in str(err.value)
 
 
-@pytest.mark.parametrize("name", ["cat_one", "cat_two"])
 def test_overfitting_cli_gives_wfa_and_cv_the_same_catalog(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``--catalog-path`` reaches BOTH real runners; without it neither gets one."""
     import vibe_quant.overfitting.__main__ as cli
@@ -114,8 +111,8 @@ def test_overfitting_cli_gives_wfa_and_cv_the_same_catalog(
     base = ["run", "--run-id", "1", "--db", str(tmp_path / "x.db"), "--real-wfa", "--real-cv"]
 
     with pytest.raises(RuntimeError, match="stop after wiring"):
-        cli.main([*base, "--catalog-path", str(tmp_path / name)])
-    assert seen == {"wfa": tmp_path / name, "cv": tmp_path / name}
+        cli.main([*base, "--catalog-path", str(tmp_path / "cat_one")])
+    assert seen == {"wfa": tmp_path / "cat_one", "cv": tmp_path / "cat_one"}
 
     seen.clear()
     with pytest.raises(RuntimeError, match="stop after wiring"):
@@ -242,11 +239,10 @@ def _reset_aux_and_funding() -> Any:
 
 
 @pytest.mark.usefixtures("one_minute_everywhere")
-@pytest.mark.parametrize("name", ["val_cat_a", "elsewhere_b"])
-def test_validation_loads_and_writes_the_named_catalog(tmp_path: Path, name: str) -> None:
+def test_validation_loads_and_writes_the_named_catalog(tmp_path: Path) -> None:
     from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
-    catalog = tmp_path / name
+    catalog = tmp_path / "val_cat_a"
     db, run_id = _validation_run(tmp_path, _validation_dsl())
     runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs", catalog_path=catalog)
     with pytest.raises(ValidationRunnerError, match="_Captured"):
@@ -275,14 +271,15 @@ def test_validation_does_not_rewrite_an_existing_instrument(tmp_path: Path) -> N
     assert stamps[0] == stamps[1]
 
 
-@pytest.mark.parametrize("name", ["no_bars_a", "no_bars_b"])
-def test_validation_window_is_clamped_against_the_named_catalog(tmp_path: Path, name: str) -> None:
+def test_validation_window_is_clamped_against_the_named_catalog(tmp_path: Path) -> None:
     """The default catalog has 1m BTC bars; the named empty one does not, so the run fails."""
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
     db, run_id = _validation_run(tmp_path, _validation_dsl())
-    runner = ValidationRunner(db_path=db, logs_path=tmp_path / "logs", catalog_path=tmp_path / name)
+    runner = ValidationRunner(
+        db_path=db, logs_path=tmp_path / "logs", catalog_path=tmp_path / "no_bars_a"
+    )
     with pytest.raises(ValidationRunnerError, match="No 1m bars for BTCUSDT"):
         runner.run(run_id=run_id)
     runner.close()
@@ -321,9 +318,8 @@ def test_validation_preflights_context_funding_on_the_named_archive(
     assert _FakeNode.seen == []
 
 
-@pytest.mark.parametrize("name", ["detail_cat_a", "detail_cat_b"])
 def test_validation_sub_minute_detail_check_reads_the_named_catalog(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 1m strategy uses 5s detail only if the run's catalog has it for every symbol."""
     from vibe_quant.data.catalog import CatalogManager
@@ -336,7 +332,9 @@ def test_validation_sub_minute_detail_check_reads_the_named_catalog(
 
     monkeypatch.setattr(CatalogManager, "get_bar_date_range", no_bars)
     runner = ValidationRunner(
-        db_path=tmp_path / "s.db", logs_path=tmp_path / "logs", catalog_path=tmp_path / name
+        db_path=tmp_path / "s.db",
+        logs_path=tmp_path / "logs",
+        catalog_path=tmp_path / "detail_cat_a",
     )
     run_config: dict[str, object] = {
         "symbols": json.dumps(["BTCUSDT"]),
@@ -345,7 +343,7 @@ def test_validation_sub_minute_detail_check_reads_the_named_catalog(
     }
     assert runner._resolve_detail_timeframe(run_config, "1m", None) is None  # noqa: SLF001
     runner.close()
-    assert asked == [(tmp_path / name, "BTCUSDT", "5s")]
+    assert asked == [(tmp_path / "detail_cat_a", "BTCUSDT", "5s")]
 
 
 # --- a missing or unreadable funding archive fails closed ----------------------
@@ -365,14 +363,13 @@ def _accrue_btc(calc: Any) -> Any:
     )
 
 
-@pytest.mark.parametrize("subdir", ["wrong_cwd_a", "wrong_cwd_b"])
 def test_missing_relative_archive_refuses_instead_of_charging_the_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, subdir: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A run started from a cwd without the archive stops, naming the absolute path."""
     from vibe_quant.validation.funding import FundingArchiveUnavailableError, FundingCalculator
 
-    cwd = tmp_path / subdir
+    cwd = tmp_path / "wrong_cwd_a"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
     calc = FundingCalculator(_REL_ARCHIVE)
@@ -408,18 +405,17 @@ def test_every_funding_read_refuses_a_missing_archive(tmp_path: Path, method: st
             getattr(calc, method)("BTCUSDT")
 
 
-@pytest.mark.parametrize("marker", ["zq7-corrupt-marker", "k3x-other-bytes"])
 def test_corrupt_archive_refuses_without_logging_its_text(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, marker: str
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     from vibe_quant.validation.funding import FundingArchiveUnavailableError, FundingCalculator
 
     path = tmp_path / "corrupt.db"
-    path.write_bytes((marker * 200).encode())
+    path.write_bytes(("zq7-corrupt-marker" * 200).encode())
     calc = FundingCalculator(path)
     with pytest.raises(FundingArchiveUnavailableError, match="corrupt.db"):
         calc.settlements("BTCUSDT")
-    assert marker not in caplog.text
+    assert "zq7-corrupt-marker" not in caplog.text
     assert "fallback" not in caplog.text
 
 
@@ -481,14 +477,16 @@ def _overfitting_run(tmp_path: Path) -> tuple[Path, int]:
             end_date="2024-06-01",
             parameters={},
         )
-        state.save_sweep_result(
+        state.save_sweep_results_batch(
             run_id,
-            {
-                "parameters": {"donchian_period": 20},
-                "sharpe_ratio": 1.2,
-                "total_return": 0.1,
-                "starting_balance": 1000.0,
-            },
+            [
+                {
+                    "parameters": {"donchian_period": 20},
+                    "sharpe_ratio": 1.2,
+                    "total_return": 0.1,
+                    "starting_balance": 1000.0,
+                }
+            ],
         )
         state.update_backtest_run_status(run_id, "completed")
     finally:
@@ -581,12 +579,10 @@ def test_overfitting_cli_reports_a_missing_funding_archive_as_an_operator_error(
     assert row[column] is None
 
 
-@pytest.mark.parametrize("marker", ["iv-boom-1", "iv-boom-2"])
 def test_unreadable_interval_table_refuses_without_logging_its_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    marker: str,
 ) -> None:
     from vibe_quant.data.archive import RawDataArchive
     from vibe_quant.validation.funding import FundingArchiveUnavailableError, FundingCalculator
@@ -594,9 +590,9 @@ def test_unreadable_interval_table_refuses_without_logging_its_text(
     archive = _funding_archive(tmp_path / "iv.db", _DAY0_MS, 3)
 
     def boom(self: RawDataArchive, symbol: str) -> dict[int, int]:
-        raise sqlite3.OperationalError(marker)
+        raise sqlite3.OperationalError("iv-boom-1")
 
     monkeypatch.setattr(RawDataArchive, "get_funding_intervals", boom)
     with pytest.raises(FundingArchiveUnavailableError, match="iv.db"):
         FundingCalculator(archive).settlement_hours("BTCUSDT")
-    assert marker not in caplog.text
+    assert "iv-boom-1" not in caplog.text

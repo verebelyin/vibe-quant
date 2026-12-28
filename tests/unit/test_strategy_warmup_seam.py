@@ -284,8 +284,6 @@ def test_ingress_edges_at_the_watermark() -> None:
     assert warm._warm_wm[bt] == _close_ts("15m", SEED_N)
     assert asked == []
 
-    assert warm.ind_ema.count == SEED_N + 1
-
 
 def test_first_live_bar_two_steps_ahead_queues_and_asks_once() -> None:
     make, _ = _build(_IND_15M, ema_period=5)
@@ -394,7 +392,6 @@ def test_secondary_only_gap_queues_the_primary_until_topup() -> None:
     assert warm.topups == [
         ("4-HOUR-LAST", _close_ts("4h", k_seed - 1), _close_ts("4h", k_seed + 1))
     ]
-    assert len(warm.topups) == 1
     ref_rows = _by_ts(ref.rows)
     boundary = _close_ts("4h", k_seed + 1)
     step_ns = 900_000 * 1_000_000

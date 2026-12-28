@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from vibe_quant.data.catalog import INSTRUMENT_CONFIGS, create_instrument
+from vibe_quant.data.instrument_read import read_instruments
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "binance_exchange_info_usdtm.json"
 _INFO = {
@@ -83,10 +84,10 @@ def test_write_instrument_replaces_changed_and_skips_identical(tmp_path: Path) -
     )
     mgr = CatalogManager(tmp_path)
     mgr.write_instrument(old)
-    assert mgr.get_instruments()[0].size_increment == Quantity.from_str("1")
+    assert read_instruments(tmp_path)[0].size_increment == Quantity.from_str("1")
 
     mgr.write_instrument(new)
-    got = CatalogManager(tmp_path).get_instruments()
+    got = read_instruments(tmp_path)
     assert len(got) == 1
     assert got[0].size_increment == Quantity.from_str("0.01")
     assert got[0].min_quantity == Quantity.from_str("0.01")

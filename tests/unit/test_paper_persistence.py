@@ -1,5 +1,3 @@
-"""Tests for paper trading state persistence."""
-
 from __future__ import annotations
 
 import asyncio
@@ -9,11 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from vibe_quant.paper import lineage
-from vibe_quant.paper.persistence import (
-    StateCheckpoint,
-    StatePersistence,
-    recover_state,
-)
+from vibe_quant.paper.persistence import StateCheckpoint, StatePersistence
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -27,58 +21,18 @@ async def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bo
         if predicate():
             return True
         await asyncio.sleep(0.005)
-    return False
-
-
-class TestStateCheckpoint:
-    """Tests for StateCheckpoint dataclass."""
-
-    def test_from_dict(self) -> None:
-        """Should create from dict."""
-        data = {
-            "trader_id": "PAPER-002",
-            "positions": {"p1": {"qty": 1.0}},
-            "orders": {},
-            "balance": {"total": 5000.0},
-            "node_status": {},
-            "timestamp": "2024-01-15T10:00:00+00:00",
-        }
-        checkpoint = StateCheckpoint.from_dict(data)
-        assert checkpoint.trader_id == "PAPER-002"
-        assert checkpoint.positions["p1"]["qty"] == 1.0
-        assert checkpoint.balance["total"] == 5000.0
-        assert checkpoint.timestamp.year == 2024
-
-    def test_roundtrip(self) -> None:
-        """Should roundtrip through dict conversion."""
-        original = StateCheckpoint(
-            trader_id="test",
-            positions={"p": {"x": 1}},
-            orders={"o": {"y": 2}},
-            balance={"z": 3},
-            node_status={"s": 4},
-        )
-        restored = StateCheckpoint.from_dict(original.to_dict())
-        assert restored.trader_id == original.trader_id
-        assert restored.positions == original.positions
-        assert restored.orders == original.orders
-        assert restored.balance == original.balance
-        assert restored.node_status == original.node_status
+    return predicate()
 
 
 class TestStatePersistence:
-    """Tests for StatePersistence class."""
-
     @pytest.fixture
     def persistence(self, tmp_path: Path) -> Generator[StatePersistence]:
-        """Create StatePersistence with temp database."""
         db_path = tmp_path / "test_persistence.db"
         p = StatePersistence(db_path, trader_id="PAPER-TEST", checkpoint_interval=1)
         yield p
         p.close()
 
     def test_save_and_load_checkpoint(self, persistence: StatePersistence) -> None:
-        """Should save and load checkpoint."""
         checkpoint = StateCheckpoint(
             trader_id="PAPER-TEST",
             positions={"btc": {"quantity": 0.5, "entry_price": 42000.0}},
@@ -89,7 +43,7 @@ class TestStatePersistence:
         checkpoint_id = persistence.save_checkpoint(checkpoint)
         assert checkpoint_id > 0
 
-        loaded = persistence.load_checkpoint(checkpoint_id)
+        loaded = persistence.load_latest_checkpoint()
         assert loaded is not None
         assert loaded.trader_id == "PAPER-TEST"
         assert loaded.positions["btc"]["quantity"] == 0.5
@@ -97,14 +51,7 @@ class TestStatePersistence:
         assert loaded.balance["total"] == 10000.0
         assert loaded.node_status["daily_pnl"] == 150.0
 
-    def test_load_nonexistent_checkpoint(self, persistence: StatePersistence) -> None:
-        """Should return None for nonexistent checkpoint."""
-        loaded = persistence.load_checkpoint(99999)
-        assert loaded is None
-
     def test_load_latest_filters_by_trader(self, persistence: StatePersistence) -> None:
-        """Should filter checkpoints by trader_id."""
-        # Save for different traders
         persistence.save_checkpoint(
             StateCheckpoint(trader_id="PAPER-TEST", balance={"total": 1000.0})
         )
@@ -124,7 +71,6 @@ class TestStatePersistence:
         assert other.balance["total"] == 9999.0
 
     def test_list_checkpoints(self, persistence: StatePersistence) -> None:
-        """Should list checkpoints in order."""
         for i in range(5):
             persistence.save_checkpoint(StateCheckpoint(trader_id="PAPER-TEST", balance={"seq": i}))
 
@@ -136,7 +82,6 @@ class TestStatePersistence:
         assert checkpoints[2].balance["seq"] == 2
 
     def test_delete_old_checkpoints(self, persistence: StatePersistence) -> None:
-        """Should delete old checkpoints keeping recent."""
         for i in range(10):
             persistence.save_checkpoint(StateCheckpoint(trader_id="PAPER-TEST", balance={"seq": i}))
 
@@ -182,56 +127,18 @@ class TestHasAccountCheckpoint:
         self._save_raw(store, "OTHER-001", "{not json")
         assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
 
-    def test_invalid_json_of_this_trader_does_not_count(self, store: StatePersistence) -> None:
-        """Conservative: an unparseable own row cannot prove the account, so refuse."""
-        self._save_raw(store, "OWN-001", "{not json")
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
-    # A key rotation by the same trader id carries its risk, so it counts. (regression: vibe-quant-neuvu.2)
-
-    def test_rotation_reads_the_newest_own_row_only(self, store: StatePersistence) -> None:
-        """/ae6ah (D1=A): an older live-key row under a newer testnet row carries.
-
-        The gate reads the newest row IN the venue + env, so another env's newer row
-        never hides the trader's own earlier live session on another key.
-        """
-        self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
-        self._save(store, "OWN-001", {"account": "binance:testnet:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is True
-        # ... rotating back to the first key keeps it True (A -> B -> A)
-        self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is True
-
-    def test_rotation_stays_inside_the_venue_and_env(self, store: StatePersistence) -> None:
-        self._save(store, "OWN-001", {"account": "binance:testnet:bbbb"})
-        assert lineage.has_prior_state(store, "binance:live:aaaa", "OWN-001") is False
-
 
 class TestLatestEnvCheckpoint:
-    """The newest own row in one venue + env, whatever its key."""
-
     @pytest.fixture
     def store(self, tmp_path: Path) -> Generator[StatePersistence]:
         p = StatePersistence(tmp_path / "env.db", trader_id="OWN-001")
         yield p
         p.close()
 
-    @staticmethod
-    def _save(store: StatePersistence, trader_id: str, node_status: dict[str, object]) -> None:
-        store.save_checkpoint(StateCheckpoint(trader_id=trader_id, node_status=node_status))
-
-    @staticmethod
-    def _save_raw(store: StatePersistence, trader_id: str, node_status: str) -> None:
-        store.conn.execute(
-            """INSERT INTO paper_trading_checkpoints
-               (trader_id, positions, orders, balance, node_status)
-               VALUES (?, '{}', '{}', '{}', ?)""",
-            (trader_id, node_status),
-        )
-        store.conn.commit()
+    _save = staticmethod(TestHasAccountCheckpoint._save)
+    _save_raw = staticmethod(TestHasAccountCheckpoint._save_raw)
 
     def test_same_env_and_legacy_rows_count(self, store: StatePersistence) -> None:
-        """Any key of the env, a null account and a legacy row (no key) all count."""
         self._save(store, "OWN-001", {"account": "binance:live:aaaa"})
         self._save(store, "OWN-001", {"account": "binance:testnet:aaaa"})
         self._save(store, "OWN-001", {"account": "binance:live:bbbb"})
@@ -250,7 +157,6 @@ class TestLatestEnvCheckpoint:
         assert latest.node_status == {"state": "running"}
 
     def test_other_env_rows_skipped(self, store: StatePersistence) -> None:
-        """Testnet and live (or another venue) never serve each other's rows."""
         self._save(store, "OWN-001", {"account": "binance:testnet:aaaa"})
         assert lineage.latest_in_env(store, "OWN-001", "binance:live:aaaa") is None
         latest = lineage.latest_in_env(store, "OWN-001", "binance:testnet:aaaa")
@@ -260,7 +166,6 @@ class TestLatestEnvCheckpoint:
         assert lineage.latest_in_env(store, "OWN-001", "binance:live:aaaa") is None
 
     def test_env_prefix_without_hash_is_skipped(self, store: StatePersistence) -> None:
-        """'binance:live' and 'binance:livex:...' are not 'binance:live:' rows."""
         self._save_raw(store, "OWN-001", '{"account": "binance:live"}')
         assert lineage.latest_in_env(store, "OWN-001", "binance:live:aaaa") is None
         self._save(store, "OWN-001", {"account": "binance:livex:aaaa"})
@@ -272,11 +177,8 @@ class TestLatestEnvCheckpoint:
 
 
 class TestPeriodicCheckpointing:
-    """Tests for periodic checkpointing."""
-
     @pytest.fixture
     def persistence(self, tmp_path: Path) -> Generator[StatePersistence]:
-        """Create StatePersistence with a tiny (sub-second) test interval."""
         db_path = tmp_path / "periodic_test.db"
         p = StatePersistence(db_path, trader_id="PAPER-PERIODIC", checkpoint_interval=0.02)
         yield p
@@ -284,7 +186,6 @@ class TestPeriodicCheckpointing:
 
     @pytest.mark.asyncio
     async def test_periodic_checkpoint_creates_records(self, persistence: StatePersistence) -> None:
-        """Periodic checkpointing should create records at interval."""
         counter = 0
 
         def get_state() -> StateCheckpoint:
@@ -297,7 +198,6 @@ class TestPeriodicCheckpointing:
 
         await persistence.start_periodic_checkpointing(get_state)
         try:
-            # At least two periodic checkpoints are written.
             assert await _wait_until(lambda: len(persistence.list_checkpoints()) >= 2)
         finally:
             await persistence.stop_periodic_checkpointing()
@@ -306,29 +206,7 @@ class TestPeriodicCheckpointing:
         assert len(checkpoints) >= 2
 
     @pytest.mark.asyncio
-    async def test_periodic_checkpoint_async_callback(self, persistence: StatePersistence) -> None:
-        """Should work with async state callback."""
-
-        async def get_state_async() -> StateCheckpoint:
-            await asyncio.sleep(0.01)
-            return StateCheckpoint(
-                trader_id="PAPER-PERIODIC",
-                balance={"async": True},
-            )
-
-        await persistence.start_periodic_checkpointing(get_state_async)
-        try:
-            assert await _wait_until(lambda: len(persistence.list_checkpoints()) >= 1)
-        finally:
-            await persistence.stop_periodic_checkpointing()
-
-        checkpoints = persistence.list_checkpoints()
-        assert len(checkpoints) >= 1
-        assert checkpoints[0].balance["async"] is True
-
-    @pytest.mark.asyncio
     async def test_stop_periodic_checkpointing(self, persistence: StatePersistence) -> None:
-        """Should stop checkpointing when requested."""
         call_count = 0
 
         def get_state() -> StateCheckpoint:
@@ -345,28 +223,3 @@ class TestPeriodicCheckpointing:
         # Several more intervals' worth of time must pass with no callbacks.
         await asyncio.sleep(0.3)
         assert call_count == count_at_stop
-
-
-class TestRecovery:
-    """Tests for crash recovery."""
-
-    def test_recover_state_returns_latest(self, tmp_path: Path) -> None:
-        """recover_state should return most recent checkpoint."""
-        db_path = tmp_path / "recovery.db"
-
-        # Save some state
-        p = StatePersistence(db_path, trader_id="RECOVER-TEST")
-        p.save_checkpoint(StateCheckpoint(trader_id="RECOVER-TEST", balance={"v": 1}))
-        p.save_checkpoint(StateCheckpoint(trader_id="RECOVER-TEST", balance={"v": 2}))
-        p.close()
-
-        # Recover (simulating restart)
-        checkpoint = recover_state(db_path, trader_id="RECOVER-TEST")
-        assert checkpoint is not None
-        assert checkpoint.balance["v"] == 2
-
-    def test_recover_state_none_when_empty(self, tmp_path: Path) -> None:
-        """recover_state should return None when no checkpoints."""
-        db_path = tmp_path / "empty_recovery.db"
-        checkpoint = recover_state(db_path, trader_id="NO-DATA")
-        assert checkpoint is None

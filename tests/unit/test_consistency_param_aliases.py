@@ -2,7 +2,7 @@
 
 ``_normalize_params`` folded dots to underscores only, so a validation param spelled the
 way screening's ONE resolver accepts it (``take_profit.risk_reward_ratio``) never matched
-the ``take_profit_risk_reward`` field a sweep row stores, and ``find_screening_reference``
+the ``take_profit_risk_reward`` field a sweep row stores, and ``lookup_screening_reference``
 fell back to the best-Sharpe row -- comparing the validation against a different parameter
 set. Both sides now resolve to compiled config fields, and two keys of
 one side naming the same field fail the exact-row comparison instead of silently keeping
@@ -21,7 +21,7 @@ import pytest
 
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.translator import translate_dsl_config
-from vibe_quant.validation.consistency import assess_consistency, find_screening_reference
+from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,16 +53,24 @@ def state(tmp_path: Path) -> Iterator[StateManager]:
     s.close()
 
 
-def _screening(state: StateManager, rows: list[Row]) -> tuple[int, int]:
-    sid = state.create_strategy(DSL_NAME, _dsl())
+def _screening(
+    state: StateManager,
+    rows: list[Row],
+    *,
+    name: str = DSL_NAME,
+    dsl: dict[str, object] | None = None,
+    timeframe: str = "1m",
+    parameters: dict[str, object] | None = None,
+) -> tuple[int, int]:
+    sid = state.create_strategy(name, _dsl() if dsl is None else dsl)
     run_id = state.create_backtest_run(
         strategy_id=sid,
         run_mode="screening",
         symbols=["BTCUSDT"],
-        timeframe="1m",
+        timeframe=timeframe,
         start_date="2024-01-01",
         end_date="2025-01-01",
-        parameters={},
+        parameters=parameters or {},
     )
     state.update_backtest_run_status(run_id, "completed")
     for params, sharpe, trades in rows:
@@ -85,12 +93,12 @@ REPRO_ROWS: list[Row] = [
 def test_alias_validation_key_selects_the_exact_row(state: StateManager) -> None:
     """Repro: ``take_profit.risk_reward_ratio`` matches the stored ``take_profit_risk_reward``."""
     sid, run_id = _screening(state, REPRO_ROWS)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         DSL_NAME,
         validated_params={"rsi.period": 12, "take_profit.risk_reward_ratio": 2.5},
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.0, 10), "fell back to the best-Sharpe row"
     assert ref.source == f"screening_run:{run_id}"
@@ -105,12 +113,12 @@ def test_alias_spelling_stored_on_the_row_matches_the_canonical_validation_key(
         ({"rsi.period": 14, "take_profit.risk_reward_ratio": 2.5}, 3.0, 20),
     ]
     sid, run_id = _screening(state, rows)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         DSL_NAME,
         validated_params={"rsi.period": 12, "take_profit_risk_reward": 2.5},
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.0, 10)
     assert ref.source == f"screening_run:{run_id}"
@@ -126,9 +134,9 @@ def test_key_outside_the_compiled_config_keeps_its_dot_folded_spelling(
     ]
     sid, run_id = _screening(state, rows)
     with caplog.at_level(logging.DEBUG, logger="vibe_quant.validation.consistency"):
-        ref = find_screening_reference(
+        ref = lookup_screening_reference(
             state, sid, DSL_NAME, validated_params={"rsi.period": 12, "mystery_knob": 7}
-        )
+        )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.0, 10)
     assert ref.source == f"screening_run:{run_id}"
@@ -157,12 +165,12 @@ def test_two_row_keys_naming_one_field_are_explained_in_the_consistency_result(
         ({"rsi_period": 14, "take_profit_risk_reward": 2.5}, 1.0, 10),
     ]
     sid, _ = _screening(state, rows)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         DSL_NAME,
         validated_params={"rsi.period": 12, "take_profit.risk_reward_ratio": 2.5},
-    )
+    )[0]
     assert ref is not None
     assert ref.source.endswith(":best"), "the ambiguous row must not claim the exact match"
     report = assess_consistency(ref, 1.0, 10).to_dict()
@@ -178,7 +186,7 @@ def test_two_validation_keys_naming_one_field_are_explained_in_the_consistency_r
 ) -> None:
     """Same on the validation side: no exact row is claimed, and the report says why."""
     sid, _ = _screening(state, REPRO_ROWS)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         DSL_NAME,
@@ -187,7 +195,7 @@ def test_two_validation_keys_naming_one_field_are_explained_in_the_consistency_r
             "take_profit_risk_reward": 2.5,
             "take_profit.risk_reward_ratio": 2.5,
         },
-    )
+    )[0]
     assert ref is not None
     assert ref.source.endswith(":best")
     assert (ref.sharpe, ref.trades) == (3.0, 20)
@@ -200,9 +208,9 @@ def test_two_validation_keys_naming_one_field_are_explained_in_the_consistency_r
 
 def test_unambiguous_lookup_carries_no_ambiguity_note(state: StateManager) -> None:
     sid, _ = _screening(state, REPRO_ROWS)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state, sid, DSL_NAME, validated_params={"rsi.period": 12, "take_profit.risk_reward": 2.5}
-    )
+    )[0]
     assert ref is not None
     assert ref.notes == []
 
@@ -232,25 +240,14 @@ def _editor_dsl() -> dict[str, object]:
 def _editor_screening(
     state: StateManager, rows: list[Row], parameters: dict[str, object]
 ) -> tuple[int, int]:
-    sid = state.create_strategy(EDITOR_NAME, _editor_dsl())
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
+    return _screening(
+        state,
+        rows,
+        name=EDITOR_NAME,
+        dsl=_editor_dsl(),
         timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
         parameters=parameters,
     )
-    state.update_backtest_run_status(run_id, "completed")
-    for params, sharpe, trades in rows:
-        state.conn.execute(
-            "INSERT INTO sweep_results (run_id, parameters, sharpe_ratio, total_trades)"
-            " VALUES (?, ?, ?, ?)",
-            (run_id, json.dumps(params), sharpe, trades),
-        )
-    state.conn.commit()
-    return sid, run_id
 
 
 @pytest.mark.parametrize("with_translated_override", [False, True])
@@ -269,12 +266,12 @@ def test_editor_format_strategy_resolves_aliases_like_screening(
         ({"rsi_14_period": 14, "take_profit_risk_reward": 2.5}, 3.0, 20),
     ]
     sid, run_id = _editor_screening(state, rows, parameters)
-    ref = find_screening_reference(
+    ref = lookup_screening_reference(
         state,
         sid,
         EDITOR_NAME,
         validated_params={"rsi_14_period": 12, "take_profit.risk_reward_ratio": 2.5},
-    )
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.0, 10), "fell back to the best-Sharpe row"
     assert ref.source == f"screening_run:{run_id}"
@@ -286,25 +283,11 @@ def test_editor_format_strategy_that_does_not_translate_keeps_the_dot_folded_com
     """Genuinely invalid editor DSL: no fields, the old spelling comparison still works."""
     broken = _editor_dsl()
     broken["conditions"] = {"entry": [{"left": "RSI(14)", "operator": "??", "right": "x"}]}
-    sid = state.create_strategy("editor_broken", broken)
-    run_id = state.create_backtest_run(
-        strategy_id=sid,
-        run_mode="screening",
-        symbols=["BTCUSDT"],
-        timeframe="1h",
-        start_date="2024-01-01",
-        end_date="2025-01-01",
-        parameters={},
-    )
-    state.update_backtest_run_status(run_id, "completed")
-    for params, sharpe, trades in [({"rsi.period": 12}, 1.0, 10), ({"rsi.period": 14}, 3.0, 20)]:
-        state.conn.execute(
-            "INSERT INTO sweep_results (run_id, parameters, sharpe_ratio, total_trades)"
-            " VALUES (?, ?, ?, ?)",
-            (run_id, json.dumps(params), sharpe, trades),
-        )
-    state.conn.commit()
-    ref = find_screening_reference(state, sid, "editor_broken", validated_params={"rsi_period": 12})
+    rows: list[Row] = [({"rsi.period": 12}, 1.0, 10), ({"rsi.period": 14}, 3.0, 20)]
+    sid, run_id = _screening(state, rows, name="editor_broken", dsl=broken, timeframe="1h")
+    ref = lookup_screening_reference(
+        state, sid, "editor_broken", validated_params={"rsi_period": 12}
+    )[0]
     assert ref is not None
     assert (ref.sharpe, ref.trades) == (1.0, 10)
     assert ref.source == f"screening_run:{run_id}"

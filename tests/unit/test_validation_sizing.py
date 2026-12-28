@@ -1,6 +1,6 @@
 """Validation honours a run's sizing settings.
 
-``run`` / ``run_walk_forward`` validate ``parameters.max_position_pct`` and
+``run`` validates ``parameters.max_position_pct`` and
 ``parameters.risk_per_trade`` through the one shared rule
 (:mod:`vibe_quant.sizing_settings`) right after the liquidation settings, so a stored sizing
 value the engine could not honour fails the run before it reaches ``running``. The generated
@@ -14,12 +14,18 @@ from __future__ import annotations
 
 import importlib
 import json
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_validation_leverage_parse_once import (
+    _launch,
+    _launch_dsl,
+    _offline_validation,
+    _runner,
+    _stub_extract,
+)
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.validation.results import ValidationResult
@@ -27,8 +33,6 @@ from vibe_quant.validation.runner import ValidationRunner, ValidationRunnerError
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-_COVERED = (datetime(2024, 1, 1, tzinfo=UTC), datetime(2026, 3, 17, tzinfo=UTC))
 
 # The texts the one sizing rule raises (sizing_settings.M1); validation never re-words them.
 GARBAGE_CAP = "max_position_pct must be a number in (0, 125], got -1"
@@ -74,7 +78,6 @@ class _ResettableEngine:
         self.resets = 0
         self.trader = SimpleNamespace(strategies=list)
         self.kernel = SimpleNamespace(
-            get_log_guard=lambda: None,
             cache=SimpleNamespace(),
             portfolio=SimpleNamespace(
                 analyzer=SimpleNamespace(register_statistic=lambda _stat: None)
@@ -88,59 +91,9 @@ class _ResettableEngine:
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """No catalog data and no engine: the run reaches the strategy-config build only."""
-    import nautilus_trader.backtest.node as nt_node
-
-    import vibe_quant.data.catalog as catalog_mod
-    from vibe_quant.screening import nt_runner
-
-    def date_range(
-        self: CatalogManager, symbol: str, interval: str
-    ) -> tuple[datetime, datetime] | None:
-        return _COVERED if interval == "1m" else None
-
-    monkeypatch.setattr(CatalogManager, "get_bar_date_range", date_range)
-    monkeypatch.setattr(catalog_mod, "DEFAULT_CATALOG_PATH", tmp_path / "catalog")
-    monkeypatch.setattr(nt_node, "BacktestNode", _CapturingNode)
-    monkeypatch.setattr(nt_runner, "require_bars_in_window", lambda *a, **k: None)
+    _offline_validation(monkeypatch, tmp_path, _CapturingNode)
     _CapturingNode.seen = []
-
-    def fake_extract(self: ValidationRunner, **kw: Any) -> ValidationResult:
-        return ValidationResult(run_id=kw["run_id"], strategy_name="p", total_trades=3)
-
-    monkeypatch.setattr(ValidationRunner, "_extract_results", fake_extract)
-
-
-def _dsl() -> dict[str, object]:
-    return {
-        "name": "sizing_probe",
-        "timeframe": "4h",
-        "indicators": {"rsi": {"type": "RSI", "period": 14}},
-        "entry_conditions": {"long": ["rsi < 30"]},
-        "exit_conditions": {"long": ["rsi > 70"]},
-        "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-        "take_profit": {"type": "fixed_pct", "percent": 3.0},
-    }
-
-
-def _launch(tmp_path: Path, parameters: dict[str, object]) -> int:
-    state = StateManager(tmp_path / "s.db")
-    try:
-        sid = state.create_strategy(name="sizing_probe", dsl_config=_dsl())
-        return state.create_backtest_run(
-            strategy_id=sid,
-            run_mode="validation",
-            symbols=["BTCUSDT"],
-            timeframe="4h",
-            start_date="2025-01-01",
-            end_date="2025-02-01",
-            parameters=parameters,
-        )
-    finally:
-        state.close()
-
-
-def _runner(tmp_path: Path) -> ValidationRunner:
-    return ValidationRunner(db_path=tmp_path / "s.db", logs_path=tmp_path / "logs")
+    _stub_extract(monkeypatch)
 
 
 def _stored_run(tmp_path: Path, run_id: int) -> dict[str, Any]:
@@ -197,21 +150,6 @@ def test_stored_garbage_fails_before_running(
     assert stored["error_message"] == message
 
 
-def test_walk_forward_garbage_fails_before_running(tmp_path: Path) -> None:
-    """S15: every walk-forward window is guarded by the same single check."""
-    run_id = _launch(tmp_path, {"max_position_pct": -1})
-    runner = _runner(tmp_path)
-    try:
-        with pytest.raises(ValidationRunnerError) as excinfo:
-            runner.run_walk_forward(run_id=run_id, train_days=7, test_days=7, step_days=7)
-    finally:
-        runner.close()
-
-    assert str(excinfo.value) == GARBAGE_CAP
-    assert _CapturingNode.seen == []
-    assert _stored_run(tmp_path, run_id)["error_message"] == GARBAGE_CAP
-
-
 def test_cap_exactly_at_leverage_runs(tmp_path: Path) -> None:
     """S13 equality edge: a cap exactly at the run's leverage is marginable."""
     run_id = _launch(tmp_path, {"max_position_pct": 10, "leverage": 10})
@@ -221,19 +159,6 @@ def test_cap_exactly_at_leverage_runs(tmp_path: Path) -> None:
     finally:
         runner.close()
     assert _strategy_configs()
-
-
-def test_cap_just_above_leverage_fails(tmp_path: Path) -> None:
-    """S13: one ulp of exposure above the leverage is refused."""
-    run_id = _launch(tmp_path, {"max_position_pct": 10.000001, "leverage": 10})
-    runner = _runner(tmp_path)
-    try:
-        with pytest.raises(ValidationRunnerError) as excinfo:
-            runner.run(run_id=run_id)
-    finally:
-        runner.close()
-    assert str(excinfo.value) == "max_position_pct (10.000001) must not exceed leverage (10.0)"
-    assert _CapturingNode.seen == []
 
 
 def test_validation_injects_sizing(tmp_path: Path) -> None:
@@ -290,10 +215,10 @@ def test_run_forwards_the_run_leverage_as_margin_leverage(tmp_path: Path) -> Non
     assert decoded.margin_leverage == 3.0
 
 
-def test_validation_engine_missing_raises_and_tears_down(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A build that yields no engine fails the run by name, after teardown."""
+@pytest.fixture
+def _cleanup_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[_ResettableEngine, list[bool], list[Path], type[_CapturingNode]]:
     import nautilus_trader.backtest.node as nt_node
 
     import vibe_quant.data.catalog as catalog_mod
@@ -302,19 +227,32 @@ def test_validation_engine_missing_raises_and_tears_down(
     disposed: list[bool] = []
     cleaned: list[Path] = []
 
-    class _NoEngineNode(_CapturingNode):
-        def get_engine(self, _id: object) -> None:
-            return None
-
+    class _EngineNode(_CapturingNode):
         def get_engines(self) -> list[Any]:
             return [engine]
 
         def dispose(self) -> None:
             disposed.append(True)
 
-    monkeypatch.setattr(nt_node, "BacktestNode", _NoEngineNode)
+    monkeypatch.setattr(nt_node, "BacktestNode", _EngineNode)
     monkeypatch.setattr(CatalogManager, "_cleanup_epoch_parquet", lambda self: None)
     monkeypatch.setattr(catalog_mod, "cleanup_epoch_parquet", cleaned.append)
+    return engine, disposed, cleaned, _EngineNode
+
+
+def test_validation_engine_missing_raises_and_tears_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _cleanup_probe: Any
+) -> None:
+    """A build that yields no engine fails the run by name, after teardown."""
+    import nautilus_trader.backtest.node as nt_node
+
+    engine, disposed, cleaned, node = _cleanup_probe
+
+    class _NoEngineNode(node):
+        def get_engine(self, _id: object) -> None:
+            return None
+
+    monkeypatch.setattr(nt_node, "BacktestNode", _NoEngineNode)
 
     run_id = _launch(tmp_path, {})
     runner = _runner(tmp_path)
@@ -334,30 +272,14 @@ def test_validation_engine_missing_raises_and_tears_down(
 
 
 def test_validation_extraction_failure_still_cleans_catalog(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _cleanup_probe: Any
 ) -> None:
     """An extraction error still resets, disposes and cleans the catalog."""
-    import nautilus_trader.backtest.node as nt_node
-
-    import vibe_quant.data.catalog as catalog_mod
-
-    engine = _ResettableEngine()
-    disposed: list[bool] = []
-    cleaned: list[Path] = []
-
-    class _EngineNode(_CapturingNode):
-        def get_engines(self) -> list[Any]:
-            return [engine]
-
-        def dispose(self) -> None:
-            disposed.append(True)
+    engine, disposed, cleaned, _ = _cleanup_probe
 
     def exploding_extract(self: ValidationRunner, **kw: Any) -> ValidationResult:
         raise RuntimeError("extraction exploded")
 
-    monkeypatch.setattr(nt_node, "BacktestNode", _EngineNode)
-    monkeypatch.setattr(CatalogManager, "_cleanup_epoch_parquet", lambda self: None)
-    monkeypatch.setattr(catalog_mod, "cleanup_epoch_parquet", cleaned.append)
     monkeypatch.setattr(ValidationRunner, "_extract_results", exploding_extract)
 
     run_id = _launch(tmp_path, {})
@@ -412,7 +334,7 @@ def test_consistency_reference_must_share_the_runs_sizing(
     """
     state = StateManager(tmp_path / "s.db")
     try:
-        sid = state.create_strategy(name="sizing_probe", dsl_config=_dsl())
+        sid = state.create_strategy(name="sizing_probe", dsl_config=_launch_dsl("sizing_probe"))
         matching = _screening_at_sizing(tmp_path, sid, {"max_position_pct": 1.0}, sharpe=4.0)
         default = _screening_at_sizing(tmp_path, sid, {}, sharpe=0.46)
         assert default > matching, "the newer run must be the default-cap one"

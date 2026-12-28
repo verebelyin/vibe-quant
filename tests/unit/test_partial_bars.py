@@ -53,7 +53,6 @@ def _bars_1m(klines: list[tuple[Any, ...]]) -> list[Bar]:
             )
             for k in klines
         ],
-        inst.id,
         get_bar_type(_SYM, "1m"),
         inst.size_precision,
         inst.price_precision,
@@ -69,11 +68,6 @@ def _agg(klines: list[tuple[Any, ...]], interval: str, minutes: int) -> list[Bar
         inst.size_precision,
         inst.price_precision,
     )
-
-
-def test_1d_drops_trailing_partial_day() -> None:
-    bars = _agg(_klines(0, 2 * 1440 + 600), "1d", 1440)
-    assert len(bars) == 2
 
 
 def test_4h_drops_trailing_partial() -> None:

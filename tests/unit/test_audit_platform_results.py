@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 ZERO_TRADE_ERR = "Validation produced 0 trades — likely missing/empty data"
 
 
-def _trade(i: int, pnl: float = 1.0) -> dict[str, object]:
+def _trade(i: int) -> dict[str, object]:
     return {
         "symbol": "BTCUSDT-PERP",
         "direction": "LONG",
@@ -33,7 +33,7 @@ def _trade(i: int, pnl: float = 1.0) -> dict[str, object]:
         "entry_price": 100.0,
         "exit_price": 101.0,
         "quantity": 1.0,
-        "net_pnl": pnl,
+        "net_pnl": 1.0,
     }
 
 
@@ -146,15 +146,14 @@ def _legacy_db(path: Path) -> sqlite3.Connection:
 def _legacy_run(
     conn: sqlite3.Connection,
     run_id: int,
-    status: str = "completed",
     error: str | None = None,
     mode: str = "validation",
 ) -> None:
     conn.execute(
         """INSERT INTO backtest_runs (id, strategy_id, run_mode, symbols, timeframe,
                start_date, end_date, parameters, status, error_message)
-           VALUES (?, 1, ?, '["BTCUSDT"]', '4h', '2025-01-01', '2025-06-01', '{}', ?, ?)""",
-        (run_id, mode, status, error),
+           VALUES (?, 1, ?, '["BTCUSDT"]', '4h', '2025-01-01', '2025-06-01', '{}', 'completed', ?)""",
+        (run_id, mode, error),
     )
 
 

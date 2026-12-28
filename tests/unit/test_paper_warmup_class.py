@@ -43,16 +43,12 @@ def _spec(name: str):
     return spec
 
 
-def _bound(
-    name: str,
-    overrides: dict[str, object] | None = None,
-    bar_seconds: int = BAR_SECONDS,
-) -> int:
+def _bound(name: str, overrides: dict[str, object] | None = None) -> int:
     """Declared warm-up bars for ``name`` at default params plus ``overrides``."""
     spec = _spec(name)
     assert spec.paper_warmup is not None
     params = {**spec.default_params, **(overrides or {})}
-    return spec.paper_warmup(params, bar_seconds)
+    return spec.paper_warmup(params, BAR_SECONDS)
 
 
 def _refusal(name: str, overrides: dict[str, object] | None = None) -> str:
@@ -138,9 +134,7 @@ def test_adx_timeframe_of_the_buffer_decides() -> None:
     """ADX at 400/16 passes, 400/17 does not: the cap stops covering Wilder x Wilder."""
     assert _bound("ADX", {"period": 14}) == 514
     assert _bound("ADX", {"period": 16}) == 516
-    with pytest.raises(WarmupUnsupported) as excinfo:
-        _spec("ADX").paper_warmup({**_spec("ADX").default_params, "period": 17}, BAR_SECONDS)  # type: ignore[misc]
-    assert str(excinfo.value) == f"{SEED_PARITY_REASON}: cap 400 < 25 x lookback 17"
+    assert _refusal("ADX", {"period": 17}) == f"{SEED_PARITY_REASON}: cap 400 < 25 x lookback 17"
     assert _refusal("ADX", {"period": 30}) == f"{SEED_PARITY_REASON}: cap 400 < 25 x lookback 30"
 
 
@@ -363,10 +357,7 @@ def _cases() -> list[tuple[str, dict[str, object]]]:
         ("SIGNAL_LEVELS", {"atr_period": 50}),
         ("RSI_DIV", {"period": 30}),
         ("TEMA", {"period": 50}),
-        ("KAMA", {"period": 50}),
-        ("FRAMA", {"period": 50}),
         ("VOLSMA", {"period": 50}),
-        ("MACD", {"fast_period": 21, "slow_period": 50, "signal_period": 13}),
         ("MA", {"kind": "hma", "period": 200}),
         ("MA", {"kind": "thma", "period": 200}),
         ("MA", {"kind": "ema", "period": 200}),

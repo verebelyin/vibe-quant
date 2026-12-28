@@ -7,14 +7,13 @@ the signed quantity actually held just before it, at that settlement's mark.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_carry_ledger import _archive
 from vibe_quant.validation.funding import (
     DEFAULT_FUNDING_RATE_PER_PERIOD,
-    FundingCalculator,
     clear_rate_cache,
 )
 
@@ -29,25 +28,6 @@ _INST = "BTCUSDT-PERP.BINANCE"
 
 def _settle_ns(i: int) -> int:
     return _BASE_NS + i * 8 * _HOUR_NS
-
-
-def _archive(path: Path, rates: dict[int, float], symbol: str = "BTCUSDT") -> FundingCalculator:
-    """Archive with ``rates[i]`` at 8h settlement ``i`` from _BASE (ms jitter like Binance)."""
-    conn = sqlite3.connect(str(path))
-    conn.execute(
-        """CREATE TABLE raw_funding_rates (
-            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, funding_time INTEGER NOT NULL,
-            funding_rate REAL NOT NULL, mark_price REAL, source TEXT,
-            UNIQUE(symbol, funding_time))"""
-    )
-    for i, rate in rates.items():
-        conn.execute(
-            "INSERT INTO raw_funding_rates (symbol, funding_time, funding_rate) VALUES (?,?,?)",
-            (symbol, _BASE_MS + i * 8 * 3_600_000 + 3, rate),
-        )
-    conn.commit()
-    conn.close()
-    return FundingCalculator(path)
 
 
 @pytest.fixture(autouse=True)

@@ -41,6 +41,7 @@ regression: vibe-quant-tdjop
 regression: vibe-quant-qh6g7
 """
 
+# ruff: noqa: F811
 from __future__ import annotations
 
 import logging
@@ -48,10 +49,9 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
+from tests.unit.conftest import open_api
+from tests.unit.test_audit_paper_api import tmp_db  # noqa: F401  # fixture
 from vibe_quant.db.schema import SYSTEM_STATE_RESEEDED_REASON, SYSTEM_STATE_UNLOCK_ACK_BY
 from vibe_quant.db.state_manager import StateManager, SystemStateMissingError
 from vibe_quant.jobs.manager import BacktestJobManager
@@ -334,37 +334,15 @@ def test_cached_unreseedable_cause_is_original_error(tmp_path: Path) -> None:
 
 
 @pytest.fixture()
-def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    db = tmp_path / "ks.db"
-    monkeypatch.setattr("vibe_quant.db.connection.DEFAULT_DB_PATH", db)
-    monkeypatch.setattr(
-        "vibe_quant.api.routers.paper_trading.PAPER_CONFIG_DIR", tmp_path / "paper_configs"
-    )
-    monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "tk")
-    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "ts")
-    monkeypatch.delenv("BINANCE_API_KEY", raising=False)
-    monkeypatch.delenv("BINANCE_API_SECRET", raising=False)
-    return db
-
-
-@pytest.fixture()
-async def api(tmp_db: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
-    app = create_app()
-    state = StateManager(db_path=tmp_db)
-    _ = state.conn  # init schema
-    jobs = BacktestJobManager(db_path=tmp_db)
-    ws = ConnectionManager()
-    await ws.start()
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-    monkeypatch.setattr(jobs, "start_job", lambda *args, **kwargs: 4242)
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield {"ac": ac, "app": app, "state": state, "jobs": jobs, "db": tmp_db}
-    await ws.stop()
-    jobs.close()
-    state.close()
+async def api(tmp_db: Path) -> AsyncIterator[dict[str, Any]]:
+    async with open_api(tmp_db, start_job=lambda *args, **kwargs: 4242) as client:
+        yield {
+            "ac": client.ac,
+            "app": client.app,
+            "state": client.state,
+            "jobs": client.jobs,
+            "db": tmp_db,
+        }
 
 
 def _seed_active_paper_job(state: StateManager, jobs: BacktestJobManager) -> int:
@@ -495,7 +473,6 @@ async def test_unlock_fresh_manager_409_then_200(api: dict[str, Any], tmp_db: Pa
 
 
 async def test_fresh_unreseedable_status_503(api: dict[str, Any], tmp_db: Path) -> None:
-    """/status is a 503 with the exact text."""
     api["state"].close()
     _delete_row_and_block_reseed(tmp_db)
     fresh = StateManager(db_path=tmp_db)

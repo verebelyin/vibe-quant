@@ -16,56 +16,22 @@ Contract rows:
 * P3 a valid strategy still launches (201) and starts exactly one job.
 * P4 the indicator check runs before the screening post-only 422.
 
-regression: vibe-quant-9pj1w
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator  # noqa: TCH003
-from pathlib import Path  # noqa: TCH003
 from typing import Any  # noqa: TCH003
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_backtest_initial_balance import _run_count
+from tests.unit.test_indicator_used_params import EMA_STD_DEV_MSG
 from vibe_quant.api import mark_precheck
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
-from vibe_quant.jobs.manager import BacktestJobManager
-
-# The exact text the save guard returns (tests/unit/test_indicator_used_params.py).
-EMA_STD_DEV_MSG = "Indicator 'EMA' does not use param 'std_dev'. Valid params: ['period']"
+from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 
 _UNUSED_DSL: dict[str, Any] = {"indicators": {"ema": {"type": "EMA", "period": 20, "std_dev": 2}}}
 _VALID_DSL: dict[str, Any] = {"indicators": {"ema": {"type": "EMA", "period": 20}}}
-
-
-@pytest.fixture()
-async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ...]]:
-    """A temp-DB app whose job manager's ``start_job`` is a counting fake."""
-    app = create_app()
-    state = StateManager(db_path=tmp_path / "test.db")
-    _ = state.conn  # init schema
-    jobs = BacktestJobManager(db_path=tmp_path / "test.db")
-    ws = ConnectionManager()
-    await ws.start()
-    start_job = MagicMock(return_value=4242)
-    monkeypatch.setattr(jobs, "start_job", start_job)
-
-    app.state.state_manager = state
-    app.state.job_manager = jobs
-    app.state.ws_manager = ws
-
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state, start_job
-
-    await ws.stop()
-    jobs.close()
-    state.close()
 
 
 def _body(
@@ -87,16 +53,12 @@ def _body(
     return body
 
 
-def _run_count(state: StateManager) -> int:
-    return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
-
-
 @pytest.mark.parametrize("endpoint", ["screening", "validation"])
 async def test_unused_indicator_param_is_422_before_any_run(
-    client: tuple[Any, ...], endpoint: str
+    counting_client: tuple[Any, ...], endpoint: str
 ) -> None:
     """P1/P2: an unused indicator param 422s with the save guard's text, no row, no job."""
-    ac, state, start_job = client
+    ac, state, start_job = counting_client
     before = _run_count(state)
 
     r = await ac.post(
@@ -110,9 +72,11 @@ async def test_unused_indicator_param_is_422_before_any_run(
 
 
 @pytest.mark.parametrize("endpoint", ["screening", "validation"])
-async def test_valid_strategy_still_launches(client: tuple[Any, ...], endpoint: str) -> None:
+async def test_valid_strategy_still_launches(
+    counting_client: tuple[Any, ...], endpoint: str
+) -> None:
     """P3: a strategy whose indicator params are all declared still launches."""
-    ac, state, start_job = client
+    ac, state, start_job = counting_client
 
     r = await ac.post(
         f"/api/backtest/{endpoint}", json=_body(state, _VALID_DSL, name=f"valid_{endpoint}")
@@ -123,9 +87,9 @@ async def test_valid_strategy_still_launches(client: tuple[Any, ...], endpoint: 
     assert state.get_backtest_run(r.json()["id"]) is not None
 
 
-async def test_indicator_check_precedes_post_only_422(client: tuple[Any, ...]) -> None:
+async def test_indicator_check_precedes_post_only_422(counting_client: tuple[Any, ...]) -> None:
     """P4: the indicator 422 wins over the screening post-only 422 (check order)."""
-    ac, state, start_job = client
+    ac, state, start_job = counting_client
     before = _run_count(state)
     body = _body(state, _UNUSED_DSL, name="unused_precedence", entry_order="post_only")
 
@@ -140,7 +104,7 @@ async def test_indicator_check_precedes_post_only_422(client: tuple[Any, ...]) -
 
 @pytest.mark.parametrize("endpoint", ["screening", "validation"])
 async def test_unused_indicator_param_422s_before_mark_precheck(
-    client: tuple[Any, ...], endpoint: str, monkeypatch: pytest.MonkeyPatch
+    counting_client: tuple[Any, ...], endpoint: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """N1: a mode-on launch of a bad-param strategy is the indicator 422, no MARK scan.
 
@@ -149,7 +113,7 @@ async def test_unused_indicator_param_422s_before_mark_precheck(
     (backtest.py ``launch_screening`` / ``launch_validation``), where the precheck
     is the expensive branch (a cold MARK decode).
     """
-    ac, state, start_job = client
+    ac, state, start_job = counting_client
     before = _run_count(state)
     precheck_calls: list[tuple[object, ...]] = []
 

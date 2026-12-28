@@ -47,7 +47,7 @@ class _NodeBuilt(Exception):  # noqa: N818 - control-flow sentinel
 def _source(
     timeframe: str, indicators: dict[str, dict[str, object]], sl: dict[str, object] | None = None
 ) -> dict[str, object]:
-    first = next(iter(indicators))
+    first = next(iter(indicators), "close")
     return {
         "name": "warmup_probe",
         "timeframe": timeframe,
@@ -343,8 +343,7 @@ def test_interval_of_bar_type_and_closed_boundary() -> None:
         "1d",
     ]
     boundary = warmup.last_closed_boundary_ms(1_700_000_123_456, "15m")
-    assert boundary == 1_699_999_200_000 + 900_000 * 1 or boundary % 900_000 == 0
-    assert 0 <= 1_700_000_123_456 - boundary < 900_000
+    assert boundary == 1_700_000_100_000
     assert warmup.last_closed_boundary_ms(900_000, "15m") == 900_000  # on the boundary: unchanged
     assert warmup.last_closed_boundary_ms(899_999, "15m") == 0
 
@@ -495,15 +494,7 @@ async def test_price_only_strategy_fetch_failure_refuses_with_a_configuration_er
 ) -> None:
     """A strategy with no indicators still seeds its primary bar type; a failed fetch is a
     refusal naming symbol and timeframe (no indicator to name), never an IndexError."""
-    source: dict[str, object] = {
-        "name": "warmup_probe",
-        "timeframe": "15m",
-        "indicators": {},
-        "entry_conditions": {"long": ["close > 0"]},
-        "stop_loss": {"type": "fixed_pct", "percent": 5.0},
-        "take_profit": {"type": "fixed_pct", "percent": 10.0},
-    }
-    node = _make(tmp_path, source, ["BTCUSDT"])
+    node = _make(tmp_path, _source("15m", {}), ["BTCUSDT"])
     journal, builds = _wire(node, monkeypatch)
 
     def fetch(symbol: str, interval: str, start_ms: int, end_ms: int) -> list[Any]:

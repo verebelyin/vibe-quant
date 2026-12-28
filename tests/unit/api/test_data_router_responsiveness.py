@@ -52,7 +52,7 @@ class _GatedArchive:
         self.entered = threading.Event()
         self.released_by_gate: bool | None = None
 
-    def get_coverage_rows(self, interval: str = "1m") -> list[tuple[object, ...]]:
+    def get_coverage_rows(self) -> list[tuple[object, ...]]:
         self.entered.set()
         self.released_by_gate = self._gate.wait(timeout=10)
         return []

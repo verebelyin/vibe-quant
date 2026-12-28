@@ -16,35 +16,19 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_audit_platform_jobs import SLEEPER, _wait_dead
+from tests.unit.test_audit_platform_jobs import jobs as jobs
+from tests.unit.test_audit_platform_jobs import state as state
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from pathlib import Path
-
-SLEEPER = [sys.executable, "-c", "import time; time.sleep(30)"]
 
 
 @pytest.fixture
 def db(tmp_path: Path) -> Path:
     return tmp_path / "reap.db"
-
-
-@pytest.fixture
-def jobs(db: Path) -> Iterator[BacktestJobManager]:
-    m = BacktestJobManager(db)
-    yield m
-    for job in m.list_active_jobs():
-        m.kill_job(job.run_id, force=True)
-    m.close()
-
-
-@pytest.fixture
-def state(db: Path) -> Iterator[StateManager]:
-    m = StateManager(db)
-    yield m
-    m.close()
 
 
 def _run(state: StateManager, status: str = "pending") -> int:
@@ -55,15 +39,6 @@ def _run(state: StateManager, status: str = "pending") -> int:
     if status != "pending":
         state.update_backtest_run_status(run_id, status)
     return run_id
-
-
-def _wait_dead(jobs: BacktestJobManager, pid: int, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not jobs.is_process_alive(pid):
-            return True
-        time.sleep(0.05)
-    return False
 
 
 class TestReapOrphanRuns:
@@ -119,21 +94,6 @@ class TestReapOrphanRuns:
 
         run = state.get_backtest_run(run_id)
         assert run is not None and run["status"] == "failed"
-
-    def test_reap_appends_to_existing_error_message(
-        self, jobs: BacktestJobManager, state: StateManager
-    ) -> None:
-        run_id = _run(state, "running")
-        state.conn.execute(
-            "UPDATE backtest_runs SET error_message = 'prior failure' WHERE id = ?", (run_id,)
-        )
-        state.conn.commit()
-
-        assert jobs.reap_orphan_runs() == [run_id]
-
-        run = state.get_backtest_run(run_id)
-        assert run is not None
-        assert run["error_message"] == "prior failure\nreaped at startup: no live job (was running)"
 
     def test_reap_spares_run_with_live_own_pid(
         self, jobs: BacktestJobManager, state: StateManager

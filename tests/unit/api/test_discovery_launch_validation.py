@@ -6,48 +6,16 @@ A bad window/gate config must be rejected with 422 BEFORE any run row exists.
 from __future__ import annotations
 
 import json
-from pathlib import Path  # noqa: TCH003
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient  # noqa: TCH002
 
-from vibe_quant.api.app import create_app
-from vibe_quant.api.ws.manager import ConnectionManager
-from vibe_quant.db.state_manager import StateManager
+from tests.unit.api.test_backtest_initial_balance import _run_count
+from tests.unit.api.test_discovery_sizing_api import _OK_BODY
 from vibe_quant.discovery.run_spec import DiscoveryRunSpec
-from vibe_quant.jobs.manager import BacktestJobManager
+from vibe_quant.jobs.manager import BacktestJobManager  # noqa: TCH001
 from vibe_quant.metrics import sharpe_from_display
-
-_OK_BODY = {
-    "symbols": ["BTCUSDT"],
-    "timeframes": ["4h"],
-    "start_date": "2024-01-01",
-    "end_date": "2025-01-01",
-}
-
-
-@pytest.fixture()
-async def client(tmp_path: Path):
-    app = create_app()
-    state_mgr = StateManager(db_path=tmp_path / "test.db")
-    _ = state_mgr.conn
-    job_mgr = BacktestJobManager(db_path=tmp_path / "test.db")
-    ws_mgr = ConnectionManager()
-    await ws_mgr.start()
-    app.state.state_manager = state_mgr
-    app.state.job_manager = job_mgr
-    app.state.ws_manager = ws_mgr
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac, state_mgr, job_mgr
-    await ws_mgr.stop()
-    job_mgr.close()
-    state_mgr.close()
-
-
-def _run_count(state: StateManager) -> int:
-    return int(state.conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
 
 
 async def _post(ac: AsyncClient, job_mgr: BacktestJobManager, body: dict[str, object]):
@@ -156,9 +124,6 @@ async def test_real_command_carries_created_run_id(client) -> None:
     assert run_id != 0
 
 
-# --- --fitness v2 refusals (vibe-quant-clmmc.3 T4) ------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("extra", "detail"),
     [
@@ -242,9 +207,6 @@ async def test_stop_cap_refusal_is_422_no_run_row(client) -> None:
     assert edge.status_code == 201, edge.text
     on = await _post(ac, job_mgr, {**_OK_BODY, "leverage": 107, "liquidation_mode": "isolated"})
     assert on.status_code == 201, on.text  # liquidation on books the liquidation itself
-
-
-# --- float launch fields (vibe-quant-jtusx) ---------------------------------------------------
 
 
 async def test_small_negative_float_launches_and_reaches_the_cli(client) -> None:

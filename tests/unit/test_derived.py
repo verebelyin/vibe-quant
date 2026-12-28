@@ -36,7 +36,6 @@ class TestComputePercentB:
         assert compute_percent_b(band, 100.0) == 0.5
 
     def test_asymmetric_band(self) -> None:
-        """Non-centered bands still compute correctly."""
         band = _band(upper=120.0, middle=100.0, lower=95.0)
         # close=100 → (100-95)/(120-95) = 5/25 = 0.2
         assert compute_percent_b(band, 100.0) == pytest.approx(0.2)
@@ -51,7 +50,6 @@ class TestComputeBandwidth:
         assert compute_bandwidth(band, 100.0) == pytest.approx(0.2)
 
     def test_close_is_ignored(self) -> None:
-        """Bandwidth does not depend on close price."""
         band = _band(upper=110.0, middle=100.0, lower=90.0)
         assert compute_bandwidth(band, 0.0) == compute_bandwidth(band, 1000.0)
 

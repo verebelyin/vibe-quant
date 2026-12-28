@@ -25,7 +25,6 @@ from tests.unit.test_audit_metrics_fills import IID
 from vibe_quant.data.catalog import create_instrument, get_bar_type
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.modeled_costs import DEFAULT_AVG_BAR_VOLUME, DEFAULT_BAR_VOLATILITY
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.validation.extraction import extract_results, extract_trades
 from vibe_quant.validation.fill_model import SlippageEstimator
 from vibe_quant.validation.results import ValidationResult
@@ -81,7 +80,6 @@ def _bar(p: float, minute: int) -> Bar:
 @pytest.fixture
 def latency_engine() -> BacktestEngine:
     engine = BacktestEngine(config=BacktestEngineConfig(logging=LoggingConfig(log_level="ERROR")))
-    retain_log_guard(engine)
     engine.add_venue(
         venue=Venue("BINANCE"),
         oms_type=OmsType.NETTING,

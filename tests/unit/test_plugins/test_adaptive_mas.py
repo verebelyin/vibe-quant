@@ -18,12 +18,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pta_stream_harness import (  # noqa: E402
+    bits,
     compile_indicators,
     memo_env,
     random_walk_bars,
     run_stream,
+    schedule,
 )
 
+from tests.integration.test_plugin_end_to_end import _make_fixture_df  # noqa: E402
 from vibe_quant.dsl.indicators import indicator_registry  # noqa: E402
 from vibe_quant.dsl.plugins.frama import compute_frama  # noqa: E402
 from vibe_quant.dsl.plugins.vidya import compute_vidya  # noqa: E402
@@ -34,22 +37,7 @@ from vibe_quant.dsl.prefix_memo import MEMO  # noqa: E402
 def fixture_df() -> pd.DataFrame:
     """Deterministic OHLCV — same seed as test_plugin_end_to_end.py so
     values can be cross-referenced."""
-    rng = np.random.RandomState(42)
-    close = 100.0 + np.cumsum(rng.randn(100) * 0.5)
-    return pd.DataFrame(
-        {
-            "open": close - rng.rand(100) * 0.2,
-            "high": close + rng.rand(100) * 0.5,
-            "low": close - rng.rand(100) * 0.5,
-            "close": close,
-            "volume": rng.randint(100, 1000, 100).astype(float),
-        }
-    )
-
-
-# ---------------------------------------------------------------------------
-# Registration / spec metadata
-# ---------------------------------------------------------------------------
+    return _make_fixture_df(100, 42)
 
 
 @pytest.mark.parametrize("name", ["KAMA", "VIDYA", "FRAMA"])
@@ -62,11 +50,6 @@ def test_plugin_registered(name: str) -> None:
     assert spec.threshold_range is None
 
 
-# ---------------------------------------------------------------------------
-# VIDYA
-# ---------------------------------------------------------------------------
-
-
 def test_vidya_golden_values(fixture_df: pd.DataFrame) -> None:
     """VIDYA wraps pandas_ta_classic.vidya (CMO-adaptive EMA)."""
     result = compute_vidya(fixture_df, {"period": 14})
@@ -76,9 +59,6 @@ def test_vidya_golden_values(fixture_df: pd.DataFrame) -> None:
     valid = result.dropna()
     assert len(valid) > 50
 
-    # Pin values.
-    # pandas-ta-classic 0.6 seeds VIDYA from price instead of ramping from 0,
-    # so warm-up bars now track close (old 0.3.x pins were ramp artifacts).
     assert abs(result.iloc[20] - 100.816) < 1.0, f"bar 20: {result.iloc[20]:.4f}"
     assert abs(result.iloc[50] - 96.786) < 1.0, f"bar 50: {result.iloc[50]:.4f}"
     assert abs(result.iloc[80] - 96.101) < 1.0, f"bar 80: {result.iloc[80]:.4f}"
@@ -126,11 +106,6 @@ def test_vidya_incremental_buffer_stability(fixture_df: pd.DataFrame) -> None:
             )
 
 
-# ---------------------------------------------------------------------------
-# FRAMA memo: bitwise vs the original unmemoized loop
-# ---------------------------------------------------------------------------
-
-
 def _frama_reference(df: pd.DataFrame, period: int) -> np.ndarray:
     """Verbatim copy of the pre-memo compute_frama loop (independent reference)."""
     if period % 2 == 1:
@@ -169,10 +144,6 @@ def _frama_reference(df: pd.DataFrame, period: int) -> np.ndarray:
     return frama
 
 
-def _bits(a: np.ndarray) -> np.ndarray:
-    return np.ascontiguousarray(a, dtype=np.float64).view(np.uint64)
-
-
 def _ohlc(n: int, seed: int = 5) -> pd.DataFrame:
     rng = np.random.RandomState(seed)
     close = 100.0 + np.cumsum(rng.randn(n) * 0.5)
@@ -185,14 +156,9 @@ def _ohlc(n: int, seed: int = 5) -> pd.DataFrame:
 
 def _stream_frames(df: pd.DataFrame, cap: int, lookback: int) -> list[pd.DataFrame]:
     """Rolling frames on the generated buffer schedule (grow to cap+cap//4, cut to cap)."""
-    frames = []
-    start = 0
-    for end in range(1, len(df) + 1):
-        if end - start > cap + cap // 4:
-            start = end - cap
-        if end - start >= lookback:
-            frames.append(df.iloc[start:end].reset_index(drop=True))
-    return frames
+    return [
+        df.iloc[start:end].reset_index(drop=True) for start, end in schedule(len(df), cap, lookback)
+    ]
 
 
 @pytest.mark.parametrize(("period", "cap"), [(16, 120), (17, 120), (6, 40), (50, 300)])
@@ -203,7 +169,7 @@ def test_frama_memo_full_array_bitwise_over_buffer_schedule(period: int, cap: in
     with memo_env(True):
         for frame in _stream_frames(df, cap, 2 * period):
             got = compute_frama(frame, {"period": period}).to_numpy()
-            assert np.array_equal(_bits(got), _bits(_frama_reference(frame, period)))
+            assert np.array_equal(bits(got), bits(_frama_reference(frame, period)))
         assert MEMO.hits > len(df) // 2  # memo really engaged (also across buffer trims)
 
 
@@ -251,6 +217,6 @@ def test_frama_memo_changed_prefix_misses() -> None:
         compute_frama(df.iloc[:100], {"period": 16})
         got = compute_frama(changed.iloc[:101], {"period": 16}).to_numpy()
         assert MEMO.hits == 0
-        assert np.array_equal(_bits(got), _bits(_frama_reference(changed.iloc[:101], 16)))
+        assert np.array_equal(bits(got), bits(_frama_reference(changed.iloc[:101], 16)))
         compute_frama(df.iloc[:101], {"period": 16})  # true extension of a stored prefix
         assert MEMO.hits == 1

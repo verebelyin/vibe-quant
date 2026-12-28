@@ -56,17 +56,7 @@ def _run(condition: str) -> dict[str, list[float]]:
     Keys: ``upper``/``lower``/``middle`` (as read at on_bar entry, None-free once
     initialized), ``high``/``close``, and ``fired`` (entry-signal bool per bar as 0/1).
     """
-    dsl = validate_strategy_dict(
-        {
-            "name": "donchian_probe",
-            "timeframe": "1m",
-            "indicators": {"donchian": {"type": "DONCHIAN", "period": PERIOD}},
-            "entry_conditions": {"long": [condition]},
-            "exit_conditions": {},
-            "stop_loss": {"type": "fixed_pct", "percent": 50.0},
-            "take_profit": {"type": "fixed_pct", "percent": 50.0},
-        }
-    )
+    dsl = _donchian_dsl(condition, name="donchian_probe")
     module = StrategyCompiler().compile_to_module(dsl)
     camel = _to_class_name(dsl.name)
     base_cls = getattr(module, f"{camel}Strategy")
@@ -181,13 +171,15 @@ def _donchian_dsl(condition: str | list[str], name: str = "donchian_prev_probe")
     )
 
 
-def _run_prev(condition: str, bars: list[Bar]) -> dict[str, list[float | None]]:
+def _run_prev(condition: str | list[str], bars: list[Bar]) -> dict[str, list[float | None]]:
     """Compile a DONCHIAN strategy and observe the compute_fn-path prev outputs.
 
     Unlike :func:`_run`, values are read AFTER ``super().on_bar``: the
     ``*_prev`` outputs live on the compute_fn path, whose bar buffer is fed
     inside ``on_bar`` (the NT-path probe reads before, since NT updates
-    registered indicators first).
+    registered indicators first). ``read`` is the generated
+    ``_get_indicator_value("donchian_position")`` after ``super().on_bar``;
+    ``upper_prev``/``lower_prev`` are None on the NT path (no ``_pta_values``).
     """
     dsl = _donchian_dsl(condition)
     module = StrategyCompiler().compile_to_module(dsl)
@@ -196,18 +188,20 @@ def _run_prev(condition: str, bars: list[Bar]) -> dict[str, list[float | None]]:
     config_cls = getattr(module, f"{camel}Config")
 
     obs: dict[str, list[float | None]] = {
-        k: [] for k in ("upper_prev", "lower_prev", "high", "low", "close", "fired")
+        k: [] for k in ("upper_prev", "lower_prev", "high", "low", "close", "read", "fired")
     }
 
     class Probe(base_cls):  # type: ignore[valid-type, misc]
         def on_bar(self, bar: Bar) -> None:
             super().on_bar(bar)
             if bar.bar_type == self.bar_type_1m:
-                obs["upper_prev"].append(self._pta_values.get("donchian_upper_prev"))
-                obs["lower_prev"].append(self._pta_values.get("donchian_lower_prev"))
+                pta = getattr(self, "_pta_values", None)
+                obs["upper_prev"].append(None if pta is None else pta.get("donchian_upper_prev"))
+                obs["lower_prev"].append(None if pta is None else pta.get("donchian_lower_prev"))
                 obs["high"].append(float(bar.high))
                 obs["low"].append(float(bar.low))
                 obs["close"].append(float(bar.close))
+                obs["read"].append(self._get_indicator_value("donchian_position"))
 
         def _check_long_entry(self, bar: Bar) -> bool:
             fired: bool = super()._check_long_entry(bar)
@@ -324,51 +318,6 @@ def test_donchian_spec_lookback_is_period_plus_one() -> None:
     assert pta_lookback("DONCHIAN", {}) == 21
 
 
-def _run_position_mix(condition: str | list[str], bars: list[Bar]) -> dict[str, list[float | None]]:
-    """Observe ``donchian.position`` on whichever path the strategy's conditions select.
-
-    ``nt`` = ``compute_position`` on the live NT ``DonchianChannel`` (read before
-    ``super().on_bar``, like the generated condition code on the NT path);
-    ``read`` = what the generated ``_get_indicator_value("donchian_position")``
-    returns after ``super().on_bar`` (the NT-path strategy computes it from NT
-    state, the compute_fn-path strategy from ``_pta_values``).
-    """
-    dsl = _donchian_dsl(condition, name="donchian_pos_mix")
-    module = StrategyCompiler().compile_to_module(dsl)
-    camel = _to_class_name(dsl.name)
-    base_cls = getattr(module, f"{camel}Strategy")
-    config_cls = getattr(module, f"{camel}Config")
-    obs: dict[str, list[float | None]] = {"read": [], "fired": []}
-
-    class Probe(base_cls):  # type: ignore[valid-type, misc]
-        def on_bar(self, bar: Bar) -> None:
-            super().on_bar(bar)
-            if bar.bar_type == self.bar_type_1m:
-                obs["read"].append(self._get_indicator_value("donchian_position"))
-
-        def _check_long_entry(self, bar: Bar) -> bool:
-            fired: bool = super()._check_long_entry(bar)
-            obs["fired"].append(1.0 if fired else 0.0)
-            return fired
-
-    strategy = Probe(
-        config=config_cls(
-            instrument_id=_INSTRUMENT_ID,
-            donchian_period=PERIOD,
-            execution_delay_probability=0.0,
-        )
-    )
-    engine = _new_engine()
-    engine.add_data(bars)
-    engine.add_strategy(strategy)
-    try:
-        engine.run()
-    finally:
-        engine.reset()
-        engine.dispose()
-    return obs
-
-
 def test_position_on_compute_fn_path_equals_nt_path_position() -> None:
     """Mixing ``upper_prev`` with ``position`` must not zero ``position``.
 
@@ -378,10 +327,8 @@ def test_position_on_compute_fn_path_equals_nt_path_position() -> None:
     (``derived.compute_position``) on the same bars, bar for bar.
     """
     bars = _prev_value_bars()
-    nt = _run_position_mix("donchian.position > 0.0", bars)["read"]
-    mixed = _run_position_mix(
-        ["close crosses_above donchian.upper_prev", "donchian.position > 0.5"], bars
-    )
+    nt = _run_prev("donchian.position > 0.0", bars)["read"]
+    mixed = _run_prev(["close crosses_above donchian.upper_prev", "donchian.position > 0.5"], bars)
     assert len(nt) == len(mixed["read"]) == len(bars)
     # Expected value from first principles (same-bar bands, close of that bar).
     # compute_fn path buffers period+1 bars (shift(1) outputs), so it is ready from bar N.
@@ -401,5 +348,5 @@ def test_position_neutral_half_when_channel_collapses_on_compute_fn_path() -> No
     """Zero-width channel -> 0.5 (derived.compute_position), not a divide-by-zero."""
     bar_type = get_bar_type("BTCUSDT", "1m")
     flat = [_make_bar(bar_type, 50.0, 50.0, 50.0, 50.0, minute=i) for i in range(6)]
-    mixed = _run_position_mix("close crosses_above donchian.upper_prev", flat)["read"]
+    mixed = _run_prev("close crosses_above donchian.upper_prev", flat)["read"]
     assert all(v == pytest.approx(0.5) for v in mixed[PERIOD:])

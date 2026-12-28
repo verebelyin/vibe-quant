@@ -25,7 +25,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-import pytest
 from nautilus_trader.model.data import Bar
 from nautilus_trader.model.enums import OrderStatus, OrderType, PositionSide, TimeInForce
 from nautilus_trader.model.objects import Quantity
@@ -33,20 +32,10 @@ from nautilus_trader.model.objects import Quantity
 from tests.unit import test_maker_entries as h
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from nautilus_trader.backtest.engine import BacktestEngine
 
 _M = h._M
 _SIGNAL_CLOSES = [100.0, 100.0, 101.0] + [100.5] * 8
-
-
-@pytest.fixture
-def engines() -> Iterator[list[BacktestEngine]]:
-    created: list[BacktestEngine] = []
-    yield created
-    for engine in created:
-        engine.dispose()
 
 
 def _thin(bar: Bar, vol: str) -> Bar:
@@ -112,11 +101,6 @@ def _fills(order: Any) -> list[tuple[str, str]]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# A GTC-forced split entry re-arms ONE protective pair (the widened drop)
-# ---------------------------------------------------------------------------
-
-
 def test_gtc_split_entry_keeps_one_protective_pair(engines: list[BacktestEngine]) -> None:
     engine, strat = h._run(
         engines,
@@ -143,11 +127,6 @@ def test_gtc_split_entry_keeps_one_protective_pair(engines: list[BacktestEngine]
     assert strat._outbox == []
 
 
-# ---------------------------------------------------------------------------
-# A generated IOC entry under-fills, no PositionChanged -> 0 syncs
-# ---------------------------------------------------------------------------
-
-
 def test_ioc_entry_underfills_without_position_changed(engines: list[BacktestEngine]) -> None:
     engine, strat = h._run(
         engines,
@@ -168,11 +147,6 @@ def test_ioc_entry_underfills_without_position_changed(engines: list[BacktestEng
         ("STOP_MARKET", "0.002"),
     ], [(o.order_type.name, str(o.quantity), o.status.name) for o in protective]
     assert getattr(strat, "_syncs", 0) == 0  # the entry path never reaches the sync
-
-
-# ---------------------------------------------------------------------------
-# A split stop exit closes the position cleanly
-# ---------------------------------------------------------------------------
 
 
 def test_split_stop_exit_closes_cleanly(engines: list[BacktestEngine]) -> None:
@@ -202,11 +176,6 @@ def test_split_stop_exit_closes_cleanly(engines: list[BacktestEngine]) -> None:
     assert _fills(stop) == [("0.001", "79.0"), ("0.005", "78.9")]
 
 
-# ---------------------------------------------------------------------------
-# Market mode keeps an order whose cancel is queued (filter stays post_only)
-# ---------------------------------------------------------------------------
-
-
 def test_market_mode_keeps_queued_cancel_orders_in_sync(engines: list[BacktestEngine]) -> None:
     engine, strat = h._run(
         engines,
@@ -234,11 +203,6 @@ def test_market_mode_keeps_queued_cancel_orders_in_sync(engines: list[BacktestEn
     assert replacement[2][0].order_type == OrderType.STOP_MARKET
     assert replacement[2][0].quantity == Quantity.from_str("0.006")
     assert replacement[2][0].trigger_price == stop.trigger_price
-
-
-# ---------------------------------------------------------------------------
-# The paper-shaped immediate path never queues, the drop is a no-op
-# ---------------------------------------------------------------------------
 
 
 def test_immediate_mode_drop_is_noop(engines: list[BacktestEngine]) -> None:

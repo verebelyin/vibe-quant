@@ -13,6 +13,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_fill_tick_preflight import (
+    _HOLDOUT,
+    _TRAIN,
+    _metrics,
+)
+from tests.unit.test_fill_tick_preflight import (
+    _cfg as _preflight_cfg,
+)
 from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.config_check import DiscoveryConfigError
@@ -27,25 +35,7 @@ from vibe_quant.utils import split_into_windows
 if TYPE_CHECKING:
     from vibe_quant.discovery.operators import StrategyChromosome
 
-_TRAIN = ("2024-01-01", "2024-03-16")
-_HOLDOUT = ("2024-03-16", "2024-06-01")
 _BAR_TYPE = "BTCUSDT-PERP.BINANCE-1-HOUR-LAST-EXTERNAL"
-
-
-def _metrics() -> dict[str, float | int]:
-    """Fixed passing metrics (mirrors tests/unit/test_discovery_pipeline.py)."""
-    import random as _rng
-
-    r = _rng.Random(7)
-    trade_returns = tuple(r.gauss(0.0033, 0.001) for _ in range(150))
-    return {
-        "sharpe_ratio": 2.0,
-        "max_drawdown": 0.08,
-        "profit_factor": 2.0,
-        "total_trades": 150,
-        "total_return": 0.5,
-        "trade_returns": trade_returns,  # type: ignore[dict-item]
-    }
 
 
 class _RecordingBacktestFn(NTBacktestFn):
@@ -73,26 +63,7 @@ def _holdout_fn(**kwargs: Any) -> _RecordingBacktestFn:
 
 
 def _cfg(**overrides: Any) -> DiscoveryConfig:
-    d: dict[str, Any] = {
-        "population_size": 4,
-        "max_generations": 2,
-        "elite_count": 1,
-        "tournament_size": 2,
-        "convergence_generations": 1,
-        "top_k": 1,
-        "min_trades": 1,
-        "max_workers": 1,  # sequential so the call counter stays in-process
-        "symbols": ["BTCUSDT"],
-        "timeframe": "1h",
-        "start_date": _TRAIN[0],
-        "end_date": _TRAIN[1],
-        "train_test_split": 0.5,
-        "holdout_start_date": _HOLDOUT[0],
-        "holdout_end_date": _HOLDOUT[1],
-        "require_dsr": False,
-    }
-    d.update(overrides)
-    return DiscoveryConfig(**d)
+    return _preflight_cfg(**{"timeframe": "1h", **overrides})
 
 
 @pytest.fixture(autouse=True)

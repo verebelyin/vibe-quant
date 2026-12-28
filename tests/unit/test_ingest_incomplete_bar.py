@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.ingest_harness import FakeCatalog, stub_catalog_ingest
 from vibe_quant.data import ingest
 from vibe_quant.data.archive import RawDataArchive
 from vibe_quant.data.ingest import (
@@ -55,28 +56,11 @@ class TestDropUnclosedKlines:
         assert _drop_unclosed_klines([], _NOW) == []
 
 
-class _FakeInstrument:
-    """Stand-in so behavioral tests don't need the NT runtime/catalog."""
-
-    id = "BTCUSDT-PERP.BINANCE"
-    size_precision = 8
-    price_precision = 2
-
-
-class _FakeCatalog:
-    def write_instrument(self, *args: object, **kwargs: object) -> None: ...
-    def clear_bar_data(self, *args: object, **kwargs: object) -> None: ...
-    def write_bars(self, *args: object, **kwargs: object) -> None: ...
-
-
 @pytest.fixture
 def stub_catalog_layer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralize the post-insert catalog rebuild (NT + parquet) so the test
     isolates the archive-insert behavior."""
-    monkeypatch.setattr(ingest, "create_instrument", lambda _symbol: _FakeInstrument())
-    monkeypatch.setattr(ingest, "klines_to_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "aggregate_bars", lambda *a, **k: [])
-    monkeypatch.setattr(ingest, "get_bar_type", lambda *a, **k: None)
+    stub_catalog_ingest(monkeypatch)
     monkeypatch.setattr(ingest, "download_funding_rates", lambda *a, **k: [])
 
 
@@ -102,7 +86,7 @@ def test_incremental_update_excludes_in_progress_candle(
             ],
         )
 
-        update_symbol("BTCUSDT", archive=archive, catalog=_FakeCatalog(), verbose=False)
+        update_symbol("BTCUSDT", archive=archive, catalog=FakeCatalog(), verbose=False)
 
         open_times = {row["open_time"] for row in archive.get_klines("BTCUSDT", "1m")}
         assert closed_open in open_times  # closed bar archived
@@ -135,7 +119,7 @@ def test_detail_ingest_excludes_in_progress_candle(
             interval="5s",
             start_date=datetime(2024, 1, 1, tzinfo=UTC),
             archive=archive,
-            catalog=_FakeCatalog(),
+            catalog=FakeCatalog(),
             verbose=False,
         )
 

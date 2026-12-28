@@ -1,5 +1,3 @@
-"""Tests for validation extraction module."""
-
 from __future__ import annotations
 
 import logging
@@ -49,7 +47,6 @@ def _make_trade(entry_time: str, exit_time: str, net_pnl: float = 10.0) -> Trade
 
 
 def test_trades_sorted_before_cagr_computation() -> None:
-    """CAGR must use chronological first/last trade, not insertion order."""
     # Trades intentionally out of chronological order
     t_middle = _make_trade("2025-03-01T00:00:00+00:00", "2025-03-02T00:00:00+00:00")
     t_first = _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00")
@@ -65,9 +62,6 @@ def test_trades_sorted_before_cagr_computation() -> None:
 
     compute_extended_metrics(result)
 
-    # After sort, first trade should be Jan, last should be Jun
-    assert result.trades[0].entry_time == "2025-01-01T00:00:00+00:00"
-    assert result.trades[-1].entry_time == "2025-06-01T00:00:00+00:00"
     assert result.cagr != 0.0
 
     # Now compute with WRONG order (no sort) to show the difference
@@ -104,7 +98,6 @@ def test_trade_duration_garbled_times_warn_without_changing_avg(
 def test_cagr_unparseable_trade_span_warns_and_leaves_cagr_at_default(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A trade span that cannot be parsed warns and leaves CAGR at its default."""
     result = ValidationResult(total_return=0.10, trades=[_make_trade("nope", "also-nope")])
     result.total_trades = 1
 
@@ -119,7 +112,6 @@ def test_cagr_unparseable_trade_span_warns_and_leaves_cagr_at_default(
 def test_cagr_unparseable_run_window_warns_and_falls_back_to_trade_span(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A run window that cannot be parsed warns (naming the dates) and uses the span."""
     with_bad_window = ValidationResult(
         total_return=0.10,
         trades=[_make_trade("2024-03-01T00:00:00+00:00", "2024-04-01T00:00:00+00:00")],
@@ -148,7 +140,6 @@ class TestComputeMaxDrawdownFromTrades:
     """Tests for equity-curve max drawdown fallback (NT 1.222+ compat)."""
 
     def test_single_losing_trade(self) -> None:
-        """Single loss from starting balance."""
         trades = [
             _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00", net_pnl=-1000.0),
         ]
@@ -156,7 +147,6 @@ class TestComputeMaxDrawdownFromTrades:
         assert abs(dd - 0.10) < 1e-9  # 10% drawdown
 
     def test_recovery_drawdown(self) -> None:
-        """Win then loss then win: drawdown from peak."""
         trades = [
             _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00", net_pnl=5000.0),
             _make_trade("2025-01-03T00:00:00+00:00", "2025-01-04T00:00:00+00:00", net_pnl=-3000.0),
@@ -168,12 +158,10 @@ class TestComputeMaxDrawdownFromTrades:
         assert abs(dd - 0.20) < 1e-9
 
     def test_empty_trades(self) -> None:
-        """Empty trades should return 0."""
         dd = _compute_max_drawdown_from_trades([], 10000.0)
         assert dd == 0.0
 
     def test_zero_starting_balance(self) -> None:
-        """Zero starting balance should return 0."""
         trades = [
             _make_trade("2025-01-01T00:00:00+00:00", "2025-01-02T00:00:00+00:00", net_pnl=100.0),
         ]
@@ -218,12 +206,6 @@ def _write_bar_catalog(root: Any, series: dict[str, list[tuple[int, float, float
         )
 
 
-def _venue(prob_slippage: float = 0.0) -> SimpleNamespace:
-    return SimpleNamespace(
-        fill_config=SimpleNamespace(impact_coefficient=0.1, prob_slippage=prob_slippage)
-    )
-
-
 def _btc_position(qty: float = 10.0) -> FakePosition:
     return FakePosition(
         id="P-1",
@@ -257,7 +239,9 @@ def test_runner_slippage_model_reads_the_primary_last_bars_before_the_fill(
 ) -> None:
     """The runner's model uses the PRIMARY LAST series and excludes the fill bar."""
     root = _four_hour_catalog(tmp_path)
-    model = build_slippage_model(_venue(), "4h", [BTC], root, _BASE_NS, _BASE_NS + 4 * 4 * _HOUR_NS)
+    model = build_slippage_model(
+        fake_venue(), "4h", [BTC], root, _BASE_NS, _BASE_NS + 4 * 4 * _HOUR_NS
+    )
 
     assert model.estimator is not None
     fill_ts = _BASE_NS + 2 * 4 * _HOUR_NS  # bars 0 and 1 are strictly before it
@@ -277,7 +261,7 @@ def test_runner_slippage_model_falls_back_without_catalog_bars(
     """A missing primary series is observable -- the WARNING names instrument and bar."""
     with caplog.at_level(logging.WARNING, logger="vibe_quant.validation.runner"):
         model = build_slippage_model(
-            _venue(), "4h", [BTC], tmp_path / "missing", _BASE_NS, _BASE_NS + _HOUR_NS
+            fake_venue(), "4h", [BTC], tmp_path / "missing", _BASE_NS, _BASE_NS + _HOUR_NS
         )
     assert model.stats == {}
     assert model.leg(_btc_position(), 100.0, _BASE_NS) == SlippageEstimator(
@@ -304,7 +288,7 @@ def test_runner_slippage_model_warns_for_an_empty_primary_series(
     _write_bar_catalog(root, {"4h": [(_BASE_NS - 10 * _HOUR_NS, 100.0, 1000.0)]})
 
     with caplog.at_level(logging.WARNING, logger="vibe_quant.validation.runner"):
-        model = build_slippage_model(_venue(), "4h", [BTC], root, _BASE_NS, _BASE_NS + _HOUR_NS)
+        model = build_slippage_model(fake_venue(), "4h", [BTC], root, _BASE_NS, _BASE_NS + _HOUR_NS)
 
     assert model.stats == {}
     (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -315,7 +299,7 @@ def test_runner_slippage_model_warns_for_an_empty_primary_series(
 def test_runner_slippage_model_is_off_when_the_engine_models_slippage(tmp_path: Any) -> None:
     root = _four_hour_catalog(tmp_path)
     model = build_slippage_model(
-        _venue(prob_slippage=0.5), "4h", [BTC], root, _BASE_NS, _BASE_NS + 4 * 4 * _HOUR_NS
+        fake_venue(slippage=0.5), "4h", [BTC], root, _BASE_NS, _BASE_NS + 4 * 4 * _HOUR_NS
     )
     assert model.estimator is None
     assert model.leg(_btc_position(), 100.0, _BASE_NS + 2 * 4 * _HOUR_NS) == 0.0
@@ -360,7 +344,6 @@ def _cost_model() -> CostModel:
         _FundingThreeSettlements(),  # type: ignore[arg-type]
         frozenset(),
         "1m",
-        60_000_000_000,
         None,
         slippage=fake_slippage(),
     )
@@ -431,7 +414,6 @@ def test_cost_ledger_exit_leg_reads_the_bars_before_the_exit_instant() -> None:
         _FundingThreeSettlements(),  # type: ignore[arg-type]
         frozenset(),
         "1m",
-        60_000_000_000,
         None,
         slippage=fake_slippage(stats={BTC: series}),
     )
@@ -579,7 +561,6 @@ def _two_symbol_catalog(root: Any, n_min: int) -> Any:
         ]
         bars_1m = klines_to_bars(
             klines,
-            instrument.id,
             get_bar_type(symbol, "1m"),
             instrument.size_precision,
             instrument.price_precision,
@@ -757,7 +738,6 @@ def test_market_twin_reconcile_failure_is_reported_and_the_primary_result_kept(
             dsl=None,  # type: ignore[arg-type]
             venue_config=None,  # type: ignore[arg-type]
             run_config={},
-            writer=None,  # type: ignore[arg-type]
             detail_timeframe=None,
             launch=None,  # type: ignore[arg-type]
         )

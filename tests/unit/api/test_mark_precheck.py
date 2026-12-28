@@ -22,15 +22,14 @@ import threading
 import time
 from collections.abc import AsyncIterator  # noqa: TCH003
 from pathlib import Path  # noqa: TCH003
-from typing import Any  # noqa: TCH003
 from unittest.mock import patch
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.api.test_liquidation_launch import _PopenPatch
+from tests.unit.test_bar_windows import _write_bars as _write_rows
 from vibe_quant.api import mark_precheck
 from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
@@ -43,7 +42,6 @@ from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.validation.runner import ValidationRunner
 
 _MINUTE_NS = 60 * 1_000_000_000
-_PRICE_SCALE = 10**16
 _FRONTEND_FIXTURE = (
     Path(__file__).resolve().parents[3]
     / "frontend"
@@ -72,30 +70,9 @@ def _ns(value: str) -> int:
     return ns
 
 
-def _encode_price(price: float) -> bytes:
-    """NT fixed-point price: 128-bit little-endian int, low 8 bytes first."""
-    raw = int(round(price * _PRICE_SCALE))
-    return (raw & (2**64 - 1)).to_bytes(8, "little") + ((raw >> 64) & (2**64 - 1)).to_bytes(
-        8, "little"
-    )
-
-
 def _write_bars(catalog: Path, bar_type: str, ts_ns: list[int], base: float = 100.0) -> None:
     """Write a catalog parquet holding one bar per ``ts`` (open time)."""
-    table = pa.table(
-        {
-            "open": pa.array([_encode_price(base) for _ in ts_ns], type=pa.binary(16)),
-            "high": pa.array([_encode_price(base + 2.0) for _ in ts_ns], type=pa.binary(16)),
-            "low": pa.array([_encode_price(base - 2.0) for _ in ts_ns], type=pa.binary(16)),
-            "close": pa.array([_encode_price(base + 0.5) for _ in ts_ns], type=pa.binary(16)),
-            "volume": pa.array([_encode_price(1.0) for _ in ts_ns], type=pa.binary(16)),
-            "ts_event": pa.array(ts_ns, type=pa.uint64()),
-            "ts_init": pa.array(ts_ns, type=pa.uint64()),
-        }
-    )
-    bar_dir = catalog / "data" / "bar" / bar_type
-    bar_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, bar_dir / "part.parquet")
+    _write_rows(catalog, [(ts, base) for ts in ts_ns], bar_type=bar_type)
 
 
 def _bars_every_minute(start_ns: int, end_ns: int) -> list[int]:
@@ -139,25 +116,6 @@ async def client(
     await ws_mgr.stop()
     job_mgr.close()
     state_mgr.close()
-
-
-class _PopenPatch:
-    """Patch subprocess.Popen + liveness so a launch creates a real run row."""
-
-    def __init__(self, job_mgr: BacktestJobManager, pid: int = 12345) -> None:
-        self._alive = patch.object(job_mgr, "is_process_alive", return_value=True)
-        self._popen = patch("subprocess.Popen")
-        self._pid = pid
-
-    def __enter__(self) -> Any:
-        self._alive.start()
-        mock_popen = self._popen.start()
-        mock_popen.return_value.pid = self._pid
-        return mock_popen
-
-    def __exit__(self, *exc: object) -> None:
-        self._popen.stop()
-        self._alive.stop()
 
 
 def _launch_body(
@@ -272,13 +230,13 @@ def test_discovery_checks_full_span(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     covered = tmp_path / "covered"
     _write_bars(covered, mark_bar_type("BTCUSDT"), bars)
     monkeypatch.setattr(mark_precheck, "DEFAULT_CATALOG_PATH", covered)
-    mark_precheck.precheck_discovery("isolated", ["BTCUSDT"], start, end)
+    mark_precheck.precheck_screening("isolated", ["BTCUSDT"], start, end)
 
     short = tmp_path / "short"
     _write_bars(short, mark_bar_type("BTCUSDT"), bars[:-60])  # last hour missing
     monkeypatch.setattr(mark_precheck, "DEFAULT_CATALOG_PATH", short)
     with pytest.raises(HTTPException) as exc:
-        mark_precheck.precheck_discovery("isolated", ["BTCUSDT"], start, end)
+        mark_precheck.precheck_screening("isolated", ["BTCUSDT"], start, end)
     assert exc.value.status_code == 422
     assert "missing 2025-01) before requested end" in exc.value.detail
 
@@ -321,7 +279,6 @@ def test_frontend_format_fixture_requires_mark(
 def test_unparseable_dates_skip_the_check() -> None:
     """A date the converters cannot parse is not a MARK problem (and never a TypeError)."""
     mark_precheck.precheck_screening("isolated", ["BTCUSDT"], "not-a-date", "also-not")
-    mark_precheck.precheck_discovery("isolated", ["BTCUSDT"], "not-a-date", "also-not")
 
 
 # --- M5/M6/M7/M9/M11: launch endpoints ---
@@ -331,7 +288,6 @@ def test_mode_off_is_a_noop_at_module_level() -> None:
     """M5: each checker no-ops on mode off (the routers also skip the call)."""
     with patch.object(mark_bars, "load_mark_series", side_effect=AssertionError("loaded MARK")):
         mark_precheck.precheck_screening("off", ["BTCUSDT"], "2025-01-01", "2025-01-02")
-        mark_precheck.precheck_discovery("off", ["BTCUSDT"], "2025-01-01", "2025-01-02")
         mark_precheck.precheck_validation(
             "off", ["BTCUSDT"], "2025-01-01", "2025-01-02", _DSL_1M, "s", {}
         )
@@ -554,16 +510,6 @@ async def test_concurrent_prechecks_serialize_decode(
         assert max_active == 1, f"{max_active} coverage checks ran concurrently"
         assert all(r.status_code == 201 for r in rs), [r.text for r in rs]
 
-    # mode-off never loads
-    calls: list[object] = []
-    with (
-        patch.object(mark_precheck, "check_mark_coverage", lambda *a, **k: calls.append(a)),
-        _PopenPatch(_job_mgr),
-    ):
-        r = await ac.post("/api/backtest/screening", json=_launch_body(state, "off"))
-    assert r.status_code == 201, r.text
-    assert calls == []
-
 
 async def test_discovery_admission_rechecked_after_mark_await(
     client: tuple[AsyncClient, StateManager, BacktestJobManager],
@@ -596,7 +542,7 @@ async def test_discovery_admission_rechecked_after_mark_await(
         barrier.wait()
 
     body = {**_DISCOVERY_WIDE, "liquidation_mode": "isolated"}
-    with _PopenPatch(job_mgr) as popen, patch.object(mark_precheck, "precheck_discovery", _meet):
+    with _PopenPatch(job_mgr) as popen, patch.object(mark_precheck, "precheck_screening", _meet):
         rs = await asyncio.gather(
             ac.post("/api/discovery/launch", json=body),
             ac.post("/api/discovery/launch", json=body),

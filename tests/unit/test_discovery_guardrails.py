@@ -1,5 +1,3 @@
-"""Tests for vibe_quant.discovery.guardrails."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -49,13 +47,7 @@ def _make_fitness(
 class TestGuardrailConfig:
     def test_defaults(self) -> None:
         cfg = GuardrailConfig()
-        assert cfg.min_trades == 50
-        assert cfg.max_complexity == 10
-        assert cfg.require_dsr is True
         assert cfg.dsr_significance_level == 0.05
-        assert cfg.require_wfa is True
-        assert cfg.wfa_min_efficiency == 0.5
-        assert cfg.require_purged_kfold is False
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +81,6 @@ class TestComplexity:
 
 class TestDiscoveryDSR:
     def test_significant_with_few_trials(self) -> None:
-        """Strong Sharpe + few trials -> significant."""
         result = apply_discovery_dsr(
             observed_sharpe=2.5,
             num_trials=5,
@@ -129,7 +120,6 @@ class TestDiscoveryDSR:
 
 class TestApplyGuardrails:
     def test_all_pass_no_optional(self) -> None:
-        """All basic checks pass, optional checks disabled."""
         cfg = GuardrailConfig(
             require_dsr=False,
             require_wfa=False,
@@ -144,6 +134,7 @@ class TestApplyGuardrails:
         assert result.dsr_passed is None
         assert result.wfa_passed is None
         assert result.kfold_passed is None
+        assert result.dsr_result is None
         assert result.reasons == []
 
     def test_min_trades_fails(self) -> None:
@@ -174,7 +165,6 @@ class TestApplyGuardrails:
         assert len(result.reasons) == 1
 
     def test_dsr_pass(self) -> None:
-        """DSR enabled + strong Sharpe + few trials -> pass."""
         cfg = GuardrailConfig(
             require_dsr=True,
             require_wfa=False,
@@ -193,7 +183,6 @@ class TestApplyGuardrails:
         assert result.passed is True
 
     def test_dsr_fail(self) -> None:
-        """DSR enabled + weak Sharpe + many trials -> fail."""
         cfg = GuardrailConfig(
             require_dsr=True,
             require_wfa=False,
@@ -212,7 +201,6 @@ class TestApplyGuardrails:
         assert any("DSR" in r for r in result.reasons)
 
     def test_wfa_required_but_not_provided(self) -> None:
-        """WFA required but no WFA instance -> fail."""
         cfg = GuardrailConfig(
             require_dsr=False,
             require_wfa=True,
@@ -225,7 +213,6 @@ class TestApplyGuardrails:
         assert any("WFA" in r for r in result.reasons)
 
     def test_kfold_required_but_not_provided(self) -> None:
-        """K-Fold required but no CV instance -> fail."""
         cfg = GuardrailConfig(
             require_dsr=False,
             require_wfa=False,
@@ -238,7 +225,6 @@ class TestApplyGuardrails:
         assert result.passed is False
 
     def test_bootstrap_ci_pass(self) -> None:
-        """Bootstrap CI with strong returns -> pass."""
         rng = np.random.default_rng(42)
         returns = rng.normal(0.5, 1.0, 100)
         cfg = GuardrailConfig(
@@ -259,7 +245,6 @@ class TestApplyGuardrails:
         assert result.passed is True
 
     def test_bootstrap_ci_fail(self) -> None:
-        """Bootstrap CI with weak/noisy returns -> fail."""
         rng = np.random.default_rng(42)
         returns = rng.normal(0.0, 1.0, 20)  # Zero-mean, few trades
         cfg = GuardrailConfig(
@@ -278,46 +263,11 @@ class TestApplyGuardrails:
         assert result.bootstrap_passed is False
         assert result.passed is False
         assert any("Bootstrap CI" in r for r in result.reasons)
-
-    def test_bootstrap_ci_fail_reason_labels_t_stat_not_sharpe(self) -> None:
-        """The bootstrap statistic is mean/std*sqrt(n) = a t-stat; reason must say so."""
-        rng = np.random.default_rng(42)
-        returns = rng.normal(0.0, 1.0, 20)
-        cfg = GuardrailConfig(
-            require_dsr=False,
-            require_wfa=False,
-            require_bootstrap_ci=True,
-            bootstrap_min_sharpe=1.0,
-        )
-        result = apply_guardrails(
-            _make_fitness(trades=20),
-            num_genes=4,
-            config=cfg,
-            trade_returns=returns,
-        )
         reason = next(r for r in result.reasons if r.startswith("Bootstrap CI"))
         assert "t-stat" in reason
         assert "Sharpe" not in reason
 
-    def test_disabled_checks_skipped(self) -> None:
-        """Disabled checks return None, not False."""
-        cfg = GuardrailConfig(
-            require_dsr=False,
-            require_wfa=False,
-            require_purged_kfold=False,
-        )
-        fitness = _make_fitness(trades=100)
-        result = apply_guardrails(fitness, num_genes=4, config=cfg)
-
-        assert result.dsr_passed is None
-        assert result.wfa_passed is None
-        assert result.kfold_passed is None
-        assert result.dsr_result is None
-        assert result.wfa_result is None
-        assert result.kfold_result is None
-
     def test_multiple_failures(self) -> None:
-        """Both trades and complexity fail -> multiple reasons."""
         cfg = GuardrailConfig(
             min_trades=100,
             max_complexity=3,

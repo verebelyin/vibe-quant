@@ -146,17 +146,7 @@ def test_spec_hash_is_sha256_of_sorted_json() -> None:
         pytest.param({"end_ns": _END + 1}, id="end-not-midnight"),
         pytest.param({"end_ns": _START}, id="start-equals-end"),
         pytest.param({"start_ns": _END}, id="start-after-end"),
-    ],
-)
-def test_spec_rejects_bad_params(over: dict[str, Any]) -> None:
-    """Every out-of-range boundary value is refused at construction."""
-    with pytest.raises(ValueError):
-        CarrySpec(**_kwargs(**over))
-
-
-@pytest.mark.parametrize(
-    "over",
-    [
+        # Bool/str numbers and non-int ns timestamps are refused, not coerced.
         pytest.param({"gross": True}, id="gross-bool"),
         pytest.param({"band": True}, id="band-bool"),
         pytest.param({"initial_balance": True}, id="equity-bool"),
@@ -169,8 +159,8 @@ def test_spec_rejects_bad_params(over: dict[str, Any]) -> None:
         pytest.param({"end_ns": True}, id="end-bool"),
     ],
 )
-def test_spec_rejects_non_numeric_param_types(over: dict[str, Any]) -> None:
-    """Bool/str numbers and non-int ns timestamps are refused, not coerced."""
+def test_spec_rejects_bad_params(over: dict[str, Any]) -> None:
+    """Every out-of-range boundary value is refused at construction."""
     with pytest.raises(ValueError):
         CarrySpec(**_kwargs(**over))
 

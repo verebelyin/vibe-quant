@@ -21,6 +21,15 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.test_operators_both_sides import (
+    _both as _both_chrom,
+)
+from tests.unit.test_operators_both_sides import (
+    _long as _long_chrom,
+)
+from tests.unit.test_operators_both_sides import (
+    _rsi,
+)
 from vibe_quant.discovery.distance import chromosome_distance
 from vibe_quant.discovery.genome import (
     chromosome_to_dsl,
@@ -33,7 +42,6 @@ from vibe_quant.discovery.operators import (
     Direction,
     PriceVsMAConditionGene,
     StrategyChromosome,
-    StrategyGene,
     _random_chromosome,
     _repair_chromosome,
     crossover,
@@ -134,37 +142,6 @@ def test_single_direction_digests_match_fixture() -> None:
 
 
 # ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
-
-
-def _rsi(condition: ConditionType, threshold: float, period: float = 14.0) -> StrategyGene:
-    return StrategyGene("RSI", {"period": period}, condition, threshold)
-
-
-def _long_chrom() -> StrategyChromosome:
-    return StrategyChromosome(
-        entry_genes=[_rsi(ConditionType.LT, 30.0)],
-        exit_genes=[_rsi(ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.LONG,
-    )
-
-
-def _both_chrom() -> StrategyChromosome:
-    return StrategyChromosome(
-        entry_genes=[_rsi(ConditionType.LT, 30.0)],
-        exit_genes=[_rsi(ConditionType.GT, 70.0)],
-        stop_loss_pct=2.0,
-        take_profit_pct=4.0,
-        direction=Direction.BOTH,
-        short_entry_genes=[_rsi(ConditionType.GT, 70.0)],
-        short_exit_genes=[_rsi(ConditionType.LT, 30.0)],
-    )
-
-
-# ---------------------------------------------------------------------------
 # Both DSL uses the short genes
 # ---------------------------------------------------------------------------
 
@@ -191,8 +168,6 @@ def test_both_dsl_uses_short_genes() -> None:
 
 
 def test_both_short_ma_genes_get_their_own_indicator_names() -> None:
-    from vibe_quant.discovery.operators import PriceVsMAConditionGene
-
     chrom = _both_chrom()
     chrom.short_ma_entry_genes = [
         PriceVsMAConditionGene(
@@ -211,7 +186,6 @@ def test_both_short_ma_genes_get_their_own_indicator_names() -> None:
         in dsl["entry_conditions"]["short"]  # type: ignore[index]
     )
     # long side untouched and no name collides
-    assert len(indicators) == len(set(indicators))
     assert "kama_ma_entry_0_fast" not in indicators
 
 
@@ -316,8 +290,6 @@ def test_both_round_trip_preserves_short_genes_and_dsl() -> None:
 
 
 def test_both_serialization_writes_non_empty_short_ma_lists() -> None:
-    from vibe_quant.discovery.operators import PriceVsMAConditionGene
-
     chrom = _both_chrom()
     chrom.short_ma_exit_genes = [
         PriceVsMAConditionGene(
@@ -415,9 +387,7 @@ def test_legacy_both_without_short_keys_stays_both() -> None:
     assert chrom.short_entry_genes == [] and chrom.short_exit_genes == []
 
 
-# ---------------------------------------------------------------------------
-# Mock-backtest seeding stays base-identical for a long chromosome
-# ---------------------------------------------------------------------------
+# 1.8881666857843626 is a base-identical mock-seeding pin, not a value to re-pin.
 
 
 def test_mock_backtest_long_sharpe_unchanged() -> None:
@@ -426,11 +396,6 @@ def test_mock_backtest_long_sharpe_unchanged() -> None:
     random.seed(1)
     chrom = _random_chromosome(Direction.LONG)
     assert mock_backtest(chrom)["sharpe_ratio"] == 1.8881666857843626
-
-
-# ---------------------------------------------------------------------------
-# scalar_gene_count helper (T1; consumed by fitness/pipeline in T3)
-# ---------------------------------------------------------------------------
 
 
 def test_clone_copies_short_lists_independently() -> None:

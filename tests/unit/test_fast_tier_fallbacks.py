@@ -9,21 +9,13 @@ from __future__ import annotations
 
 import multiprocessing
 import os
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
 from vibe_quant.fast_tier import fallbacks
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-@pytest.fixture(autouse=True)
-def _clean() -> Iterator[None]:
-    fallbacks.clear()
-    yield
-    fallbacks.clear()
+pytestmark = pytest.mark.usefixtures("clear_fallbacks")
 
 
 def _snap(proc_id: str, counts: dict[str, int]) -> dict[str, Any]:

@@ -10,9 +10,6 @@ statistics the runner captures into ``mtm_sharpe_daily``/``mtm_skewness``/
 and ``test_overfitting_mtm_dsr.py::
 test_runner_stores_mtm_stats_for_every_run_equal_to_series_inputs`` (calls
 ``_make_runner`` directly) both miss.
-
-Was the realized-series wiring; re-pointed at the MTM
-series when the realized one was removed.
 """
 
 from __future__ import annotations
@@ -21,6 +18,9 @@ from typing import Any
 
 import pytest
 
+from tests.unit.test_overfitting_mtm_dsr import (
+    _btc_catalog_available as _btcusdt_catalog_available,
+)
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.overfitting.dsr import daily_sharpe_inputs
 from vibe_quant.utils import compute_day_count
@@ -46,15 +46,6 @@ def _chrom(**kw: Any) -> Any:
     }  # fmt: skip
     base.update(kw)
     return StrategyChromosome(**base)
-
-
-def _btcusdt_catalog_available() -> bool:
-    from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
-
-    bar_dir = DEFAULT_CATALOG_PATH / "data" / "bar"
-    if not bar_dir.is_dir():
-        return False
-    return any("BTCUSDT-PERP.BINANCE" in d.name for d in bar_dir.iterdir())
 
 
 def test_returned_mtm_series_matches_captured_runner_statistics(

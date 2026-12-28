@@ -30,12 +30,19 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pta_stream_harness as harness  # noqa: E402
-from pta_stream_harness import BarEvent, compile_indicators, compile_source, run_stream  # noqa: E402
+from pta_stream_harness import (  # noqa: E402
+    BarEvent,
+    compile_indicators,
+    compile_source,
+    run_stream,
+)
+from pta_stream_harness import (
+    ohlcv_from_bars as _frame,
+)
 
 from vibe_quant.dsl import invoke_compute_fn  # noqa: E402
 from vibe_quant.dsl.indicators import indicator_registry, pta_buffer_cap, pta_lookback  # noqa: E402
 from vibe_quant.dsl.plugins import _tv_ma  # noqa: E402
-from vibe_quant.dsl.prefix_memo import MEMO  # noqa: E402
 from vibe_quant.dsl.pta_replay import pta_window_starts, replay_pta_series  # noqa: E402
 
 if TYPE_CHECKING:
@@ -60,13 +67,6 @@ def each_with_a_tf(cases: Iterable[Any]) -> list[tuple[Any, ...]]:
 FINITE_KINDS = ("sma", "wma", "hma", "hma_tv", "thma", "tma", "tsf")
 RECURSIVE_KINDS = ("ema", "rma", "ehma", "dema", "tema", "t3", "wwma", "zlema", "var")
 ALL_KINDS = FINITE_KINDS + RECURSIVE_KINDS
-
-
-@pytest.fixture(autouse=True)
-def _clean_memo() -> object:
-    MEMO.clear()
-    yield
-    MEMO.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -605,18 +605,6 @@ def test_recursive_specs_compile_with_an_unbounded_buffer() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _frame(bars: list[BarEvent]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "open": [b[1] for b in bars],
-            "high": [b[2] for b in bars],
-            "low": [b[3] for b in bars],
-            "close": [b[4] for b in bars],
-            "volume": [b[5] for b in bars],
-        }
-    )
-
-
 @pytest.mark.parametrize("kind", ALL_KINDS)
 @pytest.mark.parametrize("length", [2, 7, 9])
 def test_tv_ma_ready_is_the_first_finite_bar(kind: str, length: int) -> None:
@@ -660,8 +648,7 @@ def test_not_ready_is_nan_and_the_gate_opens_on_the_first_finite_bar(
         assert below_d[out].isna().all(), f"{type_}.{out} finite below the lookback"
     primary = spec.output_names[0]  # the earliest-ready output (MA_MACD: macd; signal follows)
     assert np.isfinite(at_d[primary].iloc[-1]), f"{type_}.{primary} not finite at the lookback"
-    if lookback > 1:
-        assert np.isnan(at_d[primary].iloc[-2])
+    assert np.isnan(at_d[primary].iloc[-2])
     snap = stream(type_, params, bars, "1h", monkeypatch, trimmed=False)
     want = reference(type_, params, bars)
     for out in spec.output_names:
@@ -841,10 +828,9 @@ def test_kind_and_src_are_case_insensitive_and_compile_through_the_dsl() -> None
     upper = _run("MA", _df([1.0, 2.0, 4.0, 7.0]), {"kind": "WMA", "period": 3, "src": "CLOSE"})
     lower = _run("MA", _df([1.0, 2.0, 4.0, 7.0]), {"kind": "wma", "period": 3, "src": "close"})
     assert upper.tolist()[2:] == lower.tolist()[2:] == [51 / 18, 93 / 18]
-    module, cls = compile_indicators(
+    compile_indicators(
         {"x": {"type": "MA", "kind": "hma", "period": 21, "src": "hl2", "offset": 3}}
     )
-    assert cls is not None and module is not None
     with pytest.raises(ValueError, match="unknown MA kind"):
         compile_indicators({"x": {"type": "MA", "kind": "bogus"}})
 

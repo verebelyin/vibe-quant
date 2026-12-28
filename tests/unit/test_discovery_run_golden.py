@@ -14,30 +14,12 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
+from tests.unit.test_discovery_notes_golden import MOCK_ARGV
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     import pytest
-
-_BASE = [
-    "--mock",
-    "--seed",
-    "7",
-    "--population-size",
-    "6",
-    "--max-generations",
-    "2",
-    "--max-workers",
-    "-1",
-    "--start-date",
-    "2024-01-01",
-    "--end-date",
-    "2025-01-01",
-    "--timeframe",
-    "4h",
-    "--symbols",
-    "BTCUSDT",
-]
 
 
 def test_main_on_a_brand_new_db_never_hits_database_locked(
@@ -53,7 +35,7 @@ def test_main_on_a_brand_new_db_never_hits_database_locked(
     codes = []
     for i in range(10):
         db = tmp_path / f"fresh{i}.db"
-        monkeypatch.setattr(sys, "argv", ["prog", *_BASE, "--run-id", "1", "--db", str(db)])
+        monkeypatch.setattr(sys, "argv", ["prog", *MOCK_ARGV, "--run-id", "1", "--db", str(db)])
         codes.append(dm.main())
 
     out, err = capsys.readouterr()

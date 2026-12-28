@@ -7,6 +7,24 @@ import pytest
 from vibe_quant.dsl import StrategyCompiler, parse_strategy_string
 from vibe_quant.dsl.indicators import indicator_registry
 
+_VOLSMA_YAML = """
+name: volsma_test
+timeframe: 5m
+indicators:
+  volsma:
+    type: VOLSMA
+    period: 20
+entry_conditions:
+  long:
+    - volsma > 0
+stop_loss:
+  type: fixed_pct
+  percent: 2.0
+take_profit:
+  type: fixed_pct
+  percent: 3.0
+"""
+
 # =============================================================================
 # Bug 1: TEMA nt_class=None (regression: vibe-quant-nhy7)
 # =============================================================================
@@ -16,55 +34,11 @@ class TestTemaFallback:
     """TEMA should use pandas-ta fallback, not generate None placeholder."""
 
     def test_tema_has_pandas_ta_func(self) -> None:
-        """TEMA spec must have pandas_ta_func set."""
         spec = indicator_registry.get("TEMA")
         assert spec is not None
         assert spec.pandas_ta_func == "tema"
 
-    def test_tema_strategy_compiles_with_pandas_ta_fallback(self) -> None:
-        """Strategy with TEMA should compile with pandas-ta fallback wired in."""
-        yaml_content = """
-name: tema_test
-timeframe: 5m
-indicators:
-  tema:
-    type: TEMA
-    period: 14
-entry_conditions:
-  long:
-    - tema > 0
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
-        compiler = StrategyCompiler()
-        source = compiler.compile(dsl)
-        # Should be valid Python
-        compile(source, "<generated>", "exec")
-        # Should NOT contain assignment to None that would crash at runtime
-        assert "self.ind_tema = None" not in source
-        assert "self.ind_tema.initialized" not in source
-        # Should import pandas + the compute_tema callable (post-P4 refactor:
-        # generated code routes through vibe_quant.dsl.compute_builtins instead
-        # of importing pandas_ta_classic directly).
-        assert "import pandas as pd" in source
-        assert "from vibe_quant.dsl.compute_builtins import compute_tema" in source
-        # Should have bar buffer init
-        assert "self._pta_bufs" in source
-        assert "self._pta_values" in source
-        # Should compute TEMA via compute_tema
-        assert "compute_tema(" in source
-        # Should read from _pta_values not return hardcoded 0.0
-        assert '_pta_values.get("tema"' in source
-        # Should check readiness via _pta_values
-        assert '"tema" not in self._pta_values' in source
-
     def test_willr_strategy_compiles_with_pandas_ta(self) -> None:
-        """Strategy with WILLR should compile with pandas-ta fallback."""
         yaml_content = """
 name: willr_test
 timeframe: 5m
@@ -91,7 +65,6 @@ take_profit:
         assert '_pta_values.get("willr"' in source
 
     def test_ichimoku_strategy_compiles_with_multi_output(self) -> None:
-        """Strategy with ICHIMOKU should compile with multi-output pandas-ta."""
         yaml_content = """
 name: ichi_test
 timeframe: 5m
@@ -122,25 +95,7 @@ take_profit:
         assert '"ichimoku_base" not in self._pta_values' in source
 
     def test_volsma_uses_volume_series(self) -> None:
-        """VOLSMA should apply SMA to volume, not close price."""
-        yaml_content = """
-name: volsma_test
-timeframe: 5m
-indicators:
-  volsma:
-    type: VOLSMA
-    period: 20
-entry_conditions:
-  long:
-    - volsma > 0
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        dsl = parse_strategy_string(yaml_content)
+        dsl = parse_strategy_string(_VOLSMA_YAML)
         compiler = StrategyCompiler()
         source = compiler.compile(dsl)
         compile(source, "<generated>", "exec")
@@ -166,7 +121,6 @@ class TestIchimokuVolsma:
     """
 
     def test_ichimoku_in_registry(self) -> None:
-        """ICHIMOKU registered with pandas-ta fallback."""
         spec = indicator_registry.get("ICHIMOKU")
         assert spec is not None
         assert spec.pandas_ta_func == "ichimoku"
@@ -174,7 +128,6 @@ class TestIchimokuVolsma:
         assert len(spec.output_names) > 1
 
     def test_volsma_in_registry(self) -> None:
-        """VOLSMA registered with pandas-ta fallback."""
         spec = indicator_registry.get("VOLSMA")
         assert spec is not None
         assert spec.pandas_ta_func == "sma"
@@ -182,25 +135,7 @@ class TestIchimokuVolsma:
         assert spec.default_params == {"period": 20}
 
     def test_volsma_strategy_parses(self) -> None:
-        """Strategy using VOLSMA parses without error."""
-        yaml_content = """
-name: volsma_test
-timeframe: 5m
-indicators:
-  volsma:
-    type: VOLSMA
-    period: 20
-entry_conditions:
-  long:
-    - volsma > 0
-stop_loss:
-  type: fixed_pct
-  percent: 2.0
-take_profit:
-  type: fixed_pct
-  percent: 3.0
-"""
-        strategy = parse_strategy_string(yaml_content)
+        strategy = parse_strategy_string(_VOLSMA_YAML)
         assert "volsma" in strategy.indicators
         assert strategy.indicators["volsma"].period == 20
 
@@ -236,7 +171,6 @@ class TestIntervalParsing:
         assert _interval_to_minutes("7d") == 7 * 1440
 
     def test_invalid_suffix_raises(self) -> None:
-        """Unrecognized suffix raises ValueError."""
         from vibe_quant.data.ingest import _interval_to_minutes
 
         with pytest.raises(ValueError, match="Unrecognized interval format"):

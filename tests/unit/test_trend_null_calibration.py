@@ -8,7 +8,6 @@ forwards (spec, lags, draws, seed, family) and what it writes.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.test_fast_tier_parity_script import _load_script
 from vibe_quant.portfolio import research
 from vibe_quant.portfolio.spec import CarrySpec
 from vibe_quant.portfolio.ticks import CarryInputs
@@ -43,14 +43,6 @@ _NC1_SPEC = CarrySpec(
 )
 
 
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("trend_null_calibration", _SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _inputs(spec: CarrySpec, closes: dict[str, dict[int, float]]) -> CarryInputs:
     return CarryInputs(
         spec=spec,
@@ -69,7 +61,7 @@ def _inputs(spec: CarrySpec, closes: dict[str, dict[int, float]]) -> CarryInputs
 def _driver(
     monkeypatch: pytest.MonkeyPatch, percentiles: dict[int, float | None]
 ) -> tuple[ModuleType, list[dict[str, Any]]]:
-    module = _load_script()
+    module = _load_script(_SCRIPT, "trend_null_calibration")
     calls: list[dict[str, Any]] = []
     inputs = SimpleNamespace(spec=_NC1_SPEC)
 
@@ -138,7 +130,7 @@ def test_driver_reuses_finished_lags(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 def test_loader_reads_closes_back_to_the_longest_lag(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run is the NC1 spec; the closes come from the same spec loaded 708 days earlier."""
-    module = _load_script()
+    module = _load_script(_SCRIPT, "trend_null_calibration")
     loads: list[CarrySpec] = []
     base = {"BTCUSDT": {10: 1.0}}
     longer = {"BTCUSDT": {5: 0.5, 10: 1.0}}
@@ -159,7 +151,7 @@ def test_loader_reads_closes_back_to_the_longest_lag(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("workers", ["0", "5"])
 def test_workers_capped_at_four(workers: str) -> None:
     """The CPU is shared with another research job: 1..4 workers, else exit 2."""
-    module = _load_script()
+    module = _load_script(_SCRIPT, "trend_null_calibration")
     with pytest.raises(SystemExit) as raised:
         module.main(["--workers", workers])
     assert raised.value.code == 2

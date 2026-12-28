@@ -181,55 +181,6 @@ def test_unbounded_close_ns_survives_growth() -> None:
     assert ns[1100] == ref.cols["close_ns"][1100]
 
 
-def test_fingerprint_changes_on_append_and_trim() -> None:
-    """A new digest after every append; trim leaves the same digest as a fresh equal buffer.
-
-    The digest is cached per buffer state, so the repeat call without an append
-    must return the SAME object (no re-hash) and an append must reset it even
-    when that append also crosses the trim point.
-    """
-    buf = PtaBuffer(4)
-    bars = _bars(6, seed=5)
-    seen: list[bytes] = []
-    for bar in bars:
-        buf.append(*bar)
-        fp = buf.fingerprint()
-        assert isinstance(fp, bytes)
-        assert len(fp) == 16
-        assert fp not in seen, "fingerprint did not change after append"
-        seen.append(fp)
-
-    assert len(buf) == 4  # 6 appends on cap 4 crossed 4 + 4//4 and trimmed
-    fresh = PtaBuffer(4)
-    for bar in bars[-4:]:
-        fresh.append(*bar)
-    assert buf.fingerprint() == fresh.fingerprint()
-
-    cached = buf.fingerprint()
-    assert buf.fingerprint() is cached  # repeat call without append: no re-hash
-    buf.append(*bars[0])
-    assert buf.fingerprint() is not cached
-
-
-def test_fingerprint_covers_every_column() -> None:
-    """Changing one value of any OHLCV column at one bar changes the digest."""
-    base = [list(bar) for bar in _bars(10, seed=9)]
-
-    def digest(rows: list[list[float]]) -> bytes:
-        buf = PtaBuffer(0)
-        for row in rows:
-            buf.append(*row)
-        return buf.fingerprint()
-
-    digests = [digest(base)]
-    for idx in range(len(_COLUMNS)):
-        changed = [list(row) for row in base]
-        changed[5][idx] += 1.0
-        digests.append(digest(changed))
-
-    assert len(set(digests)) == len(_COLUMNS) + 1, "a column is missing from the fingerprint"
-
-
 def test_frame_build_is_fast_at_1500_rows() -> None:
     """Per-bar frame() rebuild on a ~1500-row buffer stays well under the list path.
 
@@ -266,7 +217,7 @@ def _ohlcv(n: int, seed: int) -> list[np.ndarray]:
 
 @pytest.mark.parametrize(("n", "seed"), [(3, 1), (2500, 2)])  # 2500 grows past 1024 twice
 def test_extend_equals_one_append_per_row(n: int, seed: int) -> None:
-    """The catalog-origin prefill: same rows, length, frame and digest as appending each bar."""
+    """The catalog-origin prefill: same rows, length and frame as appending each bar."""
     cols = _ohlcv(n, seed)
     ns = np.arange(n, dtype=np.int64) * 60_000_000_000 + 17
     bulk = PtaBuffer(0, with_close_ns=True)
@@ -280,21 +231,19 @@ def test_extend_equals_one_append_per_row(n: int, seed: int) -> None:
     pd.testing.assert_frame_equal(bulk.frame(), one.frame())
     assert np.array_equal(bulk.frame().attrs["bar_close_ns"], one.frame().attrs["bar_close_ns"])
     assert bulk.last_close_ns() == int(ns[-1])
-    assert bulk.fingerprint() == one.fingerprint()
     bulk.append(7.0, 8.0, 6.0, 7.5, 1.0, 99)  # appends continue after a bulk extend
     assert len(bulk) == n + 2
     assert bulk.frame()["close"].iloc[-1] == 7.5
     assert bulk.last_close_ns() == 99
 
 
-def test_extend_invalidates_the_cached_frame_and_digest() -> None:
+def test_extend_invalidates_the_cached_frame() -> None:
     buf = PtaBuffer(0)
     buf.append(1.0, 1.0, 1.0, 1.0, 1.0)
-    frame, digest = buf.frame(), buf.fingerprint()
+    frame = buf.frame()
     buf.extend(*(np.array([2.0]) for _ in _COLUMNS))
     assert len(frame) == 1  # the earlier frame never sees the new row
     assert buf.frame()["close"].tolist() == [1.0, 2.0]
-    assert buf.fingerprint() != digest
 
 
 def test_extend_refuses_a_capped_buffer_and_mismatched_close_ns() -> None:

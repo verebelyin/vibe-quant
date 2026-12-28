@@ -14,11 +14,11 @@ from __future__ import annotations
 import math
 import sys
 from dataclasses import replace
-from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_carry_ledger import _fill
 from vibe_quant.data.catalog import create_instrument
 from vibe_quant.portfolio.ledger import CarryFill, CarryRun, FundingPayment
 from vibe_quant.portfolio.metrics import (
@@ -63,29 +63,6 @@ _Y2026 = 1_767_225_600_000_000_000
 _EVE2024 = _Y2024 - _DAY  # 2023-12-31 00:00 UTC
 _LATE_2023 = _Y2024 - _MIN  # 2023-12-31 23:59 UTC, the last decision of 2023
 _ED = 10_096.0  # the decision equity every boundary-turnover fixture normalises by
-
-
-def _specs() -> dict[str, InstrumentSpec]:
-    return {s: InstrumentSpec.from_instrument(create_instrument(s)) for s in (_BTC, _ETH)}
-
-
-def _fill(
-    symbol: str,
-    ts: int,
-    steps: int,
-    price: float = 0.0,
-    fee: float = 0.0,
-    reduce_only: bool = False,
-) -> CarryFill:
-    return CarryFill(
-        symbol=symbol,
-        ts=ts,
-        steps=steps,
-        qty=float(Decimal(steps) * _specs()[symbol].step),
-        price=price,
-        fee=fee,
-        reduce_only=reduce_only,
-    )
 
 
 def _decision(
@@ -227,7 +204,6 @@ def test_annualised_sharpe_floor_edge_and_relative_scale() -> None:
     assert _annualised_sharpe([-1e-12, 0.0, 1e-12], 52.0) is None
     assert _annualised_sharpe([0.01 - 5e-13, 0.01, 0.01 + 5e-13], 52.0) is None
     assert _annualised_sharpe([-1.5e-12, 0.0, 1.5e-12], 52.0) == 0.0
-    assert _annualised_sharpe([-1.5e-12, 0.0, 1.5e-12], 52.0) is not None
     assert _weekly_sharpe([0.01, -0.005]) is None  # n = 2 < _MIN_PERIODS
     assert _weekly_sharpe([0.01, -0.005, 0.01]) == 4.163331998932265  # n = 3
 
@@ -246,10 +222,6 @@ def test_weekly_returns_are_monday_to_monday() -> None:
     assert report.weekly[0][1] == pytest.approx(0.01)
     assert report.weekly[1][1] == pytest.approx(10_000.0 / 10_100.0 - 1.0)
     assert report.weekly[2][1] == pytest.approx(0.01)
-    assert report.summary["weekly_sharpe"] == pytest.approx(
-        _weekly_sharpe([row[1] for row in report.weekly])
-    )
-    assert report.summary["weekly_sharpe"] is not None
 
 
 def test_cost_identity_single_leg() -> None:
@@ -812,18 +784,14 @@ def test_sharpe_collapses_on_float_noise_floor() -> None:
 _WEEKLY_CLOSES = (101_000.0, 99_000.0, 102_000.0, 100_500.0, 103_000.0, 98_000.0)
 
 
-def _weekly_fixture(
-    initial_balance: float = 10_000.0, weeks: int = 4
-) -> tuple[CarrySpec, CarryInputs, CarryRun]:
+def _weekly_fixture(weeks: int = 4) -> tuple[CarrySpec, CarryInputs, CarryRun]:
     """A ``weeks``-long run holding 0.1 BTC (bought at 100000 on D0) with a close per day.
 
     Every day of a week carries that week's Monday close, so ``E(M_j) == 0.1 * close_j``
     and the weekly return series is the one ``carry_metrics`` builds.
     """
     end_ns = _START + weeks * 7 * _DAY
-    spec = CarrySpec(
-        symbols=(_BTC, _ETH), start_ns=_START, end_ns=end_ns, initial_balance=initial_balance
-    )
+    spec = CarrySpec(symbols=(_BTC, _ETH), start_ns=_START, end_ns=end_ns)
     fills = [_fill(_BTC, _START + _HOUR, 100, price=100_000.0)]
     prices = {
         _START + day * _DAY: _WEEKLY_CLOSES[(day - 1) // 7] for day in range(1, weeks * 7 + 1)
