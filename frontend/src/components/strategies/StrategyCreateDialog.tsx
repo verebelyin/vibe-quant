@@ -25,7 +25,7 @@ interface StrategyCreateDialogProps {
   onCreated: (strategyId: number) => void;
 }
 
-interface TemplateItem {
+export interface TemplateItem {
   name?: string;
   description?: string;
   strategy_type?: string;
@@ -41,6 +41,17 @@ export function StrategyCreateDialog({ open, onClose, onCreated }: StrategyCreat
 
   const uniqueName = (base: string) => `${base}_${Date.now().toString(36)}`;
 
+  const createCallbacks = {
+    onSuccess: (res: { data: unknown }) => {
+      queryClient.invalidateQueries({
+        queryKey: getListStrategiesApiStrategiesGetQueryKey(),
+      });
+      toast.success("Strategy created");
+      onCreated((res.data as { id: number }).id);
+    },
+    onError: () => toast.error("Failed to create strategy"),
+  };
+
   const handleCreate = () => {
     if (selected === "blank") {
       createMutation.mutate(
@@ -50,16 +61,7 @@ export function StrategyCreateDialog({ open, onClose, onCreated }: StrategyCreat
             dsl_config: {},
           },
         },
-        {
-          onSuccess: (res) => {
-            queryClient.invalidateQueries({
-              queryKey: getListStrategiesApiStrategiesGetQueryKey(),
-            });
-            toast.success("Strategy created");
-            onCreated((res.data as { id: number }).id);
-          },
-          onError: () => toast.error("Failed to create strategy"),
-        },
+        createCallbacks,
       );
     } else {
       const tmpl = templates[selected]!;
@@ -72,16 +74,7 @@ export function StrategyCreateDialog({ open, onClose, onCreated }: StrategyCreat
             dsl_config: tmpl.dsl_config ?? {},
           },
         },
-        {
-          onSuccess: (res) => {
-            queryClient.invalidateQueries({
-              queryKey: getListStrategiesApiStrategiesGetQueryKey(),
-            });
-            toast.success("Strategy created");
-            onCreated((res.data as { id: number }).id);
-          },
-          onError: () => toast.error("Failed to create strategy"),
-        },
+        createCallbacks,
       );
     }
   };

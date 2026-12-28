@@ -11,6 +11,7 @@ import {
   useUpdateStrategyApiStrategiesStrategyIdPut,
   useValidateStrategyApiStrategiesStrategyIdValidatePost,
 } from "@/api/generated/strategies/strategies";
+import type { TemplateItem } from "@/components/strategies/StrategyCreateDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,13 +51,6 @@ type EditorMode = "visual" | "yaml" | "split";
 
 interface StrategyEditorProps {
   strategy: StrategyResponse;
-}
-
-interface TemplateItem {
-  name?: string;
-  description?: string;
-  strategy_type?: string;
-  dsl_config?: Record<string, unknown>;
 }
 
 function VisualEditorContent({
@@ -180,7 +174,7 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
     setBaseline(config);
   };
 
-  const handleSave = () => {
+  const saveStrategy = (onSuccess: () => void, onError: (err: unknown) => void) => {
     const dslConfig = buildDslConfig();
     if (!dslConfig) return;
     updateMutation.mutate(
@@ -194,54 +188,51 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
           queryClient.invalidateQueries({
             queryKey: getGetStrategyApiStrategiesStrategyIdGetQueryKey(strategy.id),
           });
-          queryClient.invalidateQueries({
-            queryKey: getListStrategiesApiStrategiesGetQueryKey(),
-          });
-          toast.success("Strategy saved");
+          onSuccess();
         },
-        onError: (err: unknown) =>
-          toast.error("Failed to save strategy", { description: apiErrorDetail(err) }),
+        onError,
       },
     );
   };
 
+  const handleSave = () => {
+    saveStrategy(
+      () => {
+        queryClient.invalidateQueries({
+          queryKey: getListStrategiesApiStrategiesGetQueryKey(),
+        });
+        toast.success("Strategy saved");
+      },
+      (err: unknown) =>
+        toast.error("Failed to save strategy", { description: apiErrorDetail(err) }),
+    );
+  };
+
   const handleValidate = () => {
-    const dslConfig = buildDslConfig();
-    if (!dslConfig) return;
-    updateMutation.mutate(
-      {
-        strategyId: strategy.id,
-        data: { name, description: description || null, dsl_config: dslConfig },
-      },
-      {
-        onSuccess: () => {
-          markSaved(dslConfig);
-          queryClient.invalidateQueries({
-            queryKey: getGetStrategyApiStrategiesStrategyIdGetQueryKey(strategy.id),
-          });
-          validateMutation.mutate(
-            { strategyId: strategy.id },
-            {
-              onSuccess: (res) => {
-                const result = res.data as {
-                  valid: boolean;
-                  errors: string[];
-                  warnings?: string[];
-                };
-                setValidation(result);
-                setShowValidationPanel(true);
-                if (result.valid) {
-                  toast.success("Strategy is valid");
-                } else {
-                  toast.error(`Validation failed: ${result.errors.length} error(s)`);
-                }
-              },
-              onError: () => toast.error("Validation request failed"),
+    saveStrategy(
+      () => {
+        validateMutation.mutate(
+          { strategyId: strategy.id },
+          {
+            onSuccess: (res) => {
+              const result = res.data as {
+                valid: boolean;
+                errors: string[];
+                warnings?: string[];
+              };
+              setValidation(result);
+              setShowValidationPanel(true);
+              if (result.valid) {
+                toast.success("Strategy is valid");
+              } else {
+                toast.error(`Validation failed: ${result.errors.length} error(s)`);
+              }
             },
-          );
-        },
-        onError: () => toast.error("Failed to save before validation"),
+            onError: () => toast.error("Validation request failed"),
+          },
+        );
       },
+      () => toast.error("Failed to save before validation"),
     );
   };
 
@@ -283,7 +274,6 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
 
   return (
     <div className="p-6">
-      {/* Header */}
       <div className="mb-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="sm" onClick={() => navigate({ to: "/strategies" })}>
@@ -293,7 +283,6 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
           <Badge variant="secondary">v{strategy.version}</Badge>
         </div>
         <div className="flex items-center gap-2">
-          {/* Template dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm">
@@ -346,7 +335,6 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
         </div>
       )}
 
-      {/* Validation results */}
       {validation && !validation.valid && (
         <div className="mb-4 rounded-lg border border-destructive bg-destructive/10 p-3">
           <p className="text-sm font-medium text-destructive">Validation Errors</p>
@@ -366,7 +354,6 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
         </div>
       )}
 
-      {/* Editor mode toggle */}
       <div className="mb-4 inline-flex rounded-md border border-border">
         {editorModes.map((m) => (
           <Button
@@ -385,7 +372,6 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
         ))}
       </div>
 
-      {/* Editor content */}
       {editorMode === "yaml" && (
         <YamlEditor config={config} onConfigChange={setConfig} onErrorChange={setYamlError} />
       )}
@@ -426,14 +412,12 @@ export function StrategyEditor({ strategy }: StrategyEditorProps) {
         </ResizablePanelGroup>
       )}
 
-      {/* Validation summary panel */}
       {showValidationPanel && (
         <div className="mt-6">
           <ValidationPanel config={config} canonical={canonicalBase !== null} />
         </div>
       )}
 
-      {/* Confirm template replace dialog */}
       <Dialog
         open={!!confirmTemplateReplace}
         onOpenChange={(isOpen) => !isOpen && setConfirmTemplateReplace(null)}

@@ -53,7 +53,6 @@ const THEME_COLORS = {
 
 const CANDLE_COLORS = { up: "#26a69a", down: "#ef5350" } as const;
 
-// Color palette per indicator type
 const INDICATOR_COLORS: Record<string, string> = {
   SMA: "#ff9800",
   EMA: "#2196f3",
@@ -70,7 +69,6 @@ const INDICATOR_COLORS: Record<string, string> = {
   OBV: "#2196f3",
 };
 
-// Multi-output color mapping
 const OUTPUT_COLORS: Record<string, Record<string, string>> = {
   BBANDS: { upper: "#7c4dff", middle: "#7c4dff80", lower: "#7c4dff" },
   KC: { upper: "#ff9800", middle: "#ff980080", lower: "#ff9800" },
@@ -125,7 +123,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
   // depend on it so data is re-applied to a newly created chart instance.
   const [chartGeneration, setChartGeneration] = useState(0);
 
-  // Get run metadata
   const runsQuery = useListRunsApiResultsRunsGet();
   const run = useMemo(() => {
     const resp = runsQuery.data;
@@ -137,7 +134,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
   const [selectedSymbol, setSelectedSymbol] = useState<string>("");
   const [interval, setIntervalState] = useState<string>("");
 
-  // Auto-select first symbol + default interval from run timeframe
   useEffect(() => {
     if (symbols.length > 0 && !symbols.includes(selectedSymbol)) {
       setSelectedSymbol(symbols[0]!);
@@ -162,7 +158,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     return indicatorConfigsFromDsl(resp.data.dsl_config);
   }, [strategyQuery.data]);
 
-  // Fetch candle data
   const effectiveInterval = interval || run?.timeframe || "";
   const browseParams = {
     interval: effectiveInterval,
@@ -173,12 +168,10 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     query: { enabled: !!selectedSymbol && !!run && !!interval },
   });
 
-  // Fetch trades
   const tradesQuery = useGetTradesApiResultsRunsRunIdTradesGet(runId, undefined, {
     query: { enabled: !!run },
   });
 
-  // Fetch indicators
   const indicatorsJson = useMemo(() => {
     if (indicatorConfigs.length === 0) return "[]";
     return JSON.stringify(indicatorConfigs);
@@ -224,7 +217,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     return notes;
   }, [indicatorQuery.data]);
 
-  // Count oscillator panes for dynamic height
   const oscillatorPaneCount = useMemo(() => {
     const types = new Set<string>();
     for (const s of indicatorSeries) {
@@ -246,21 +238,18 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     return candlesFromBrowseRows(resp.data.data);
   }, [candleQuery.data]);
 
-  // Build a set of candle timestamps for snapping markers
   const candleTimeSet = useMemo(() => {
     const set = new Set<number>();
     for (const c of candles) set.add(c.time as number);
     return set;
   }, [candles]);
 
-  // Sorted candle times for binary search snapping
   const sortedCandleTimes = useMemo(() => {
     return Array.from(candleTimeSet).sort((a, b) => a - b);
   }, [candleTimeSet]);
 
   const volumeData = useMemo(() => volumeFromCandles(candles), [candles]);
 
-  // Snap a timestamp to the nearest candle time
   const snapToCandle = useMemo(() => {
     return (ts: number): UTCTimestamp => {
       const times = sortedCandleTimes;
@@ -279,7 +268,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     };
   }, [sortedCandleTimes]);
 
-  // Map trade id -> snapped entry/exit times
   const tradeTimeMap = useMemo(() => {
     const resp = tradesQuery.data;
     if (!resp || resp.status !== 200 || sortedCandleTimes.length === 0)
@@ -340,21 +328,10 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
 
   const hasCandles = candles.length > 0;
 
-  // Create/recreate chart when candles become available
   // biome-ignore lint/correctness/useExhaustiveDependencies: recreate on data availability + indicator pane count
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !hasCandles) return;
-
-    // Tear down previous chart if any
-    if (chartRef.current) {
-      chartRef.current.remove();
-      chartRef.current = null;
-      candleSeriesRef.current = null;
-      volumeSeriesRef.current = null;
-      markersRef.current = null;
-      indicatorSeriesRefs.current = [];
-    }
 
     const chart = createChart(
       container,
@@ -385,10 +362,8 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     });
     markersRef.current = seriesMarkers;
 
-    // Add indicator series
     const indRefs: { key: string; series: ISeriesApi<SeriesType> }[] = [];
 
-    // Group oscillators by indicator_type to assign panes
     const oscillatorTypes: string[] = [];
     for (const s of indicatorSeries) {
       if (s.pane === "oscillator" && !oscillatorTypes.includes(s.indicator_type)) {
@@ -396,7 +371,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
       }
     }
 
-    // Create panes for each oscillator type
     const oscillatorPaneIndexMap = new Map<string, number>();
     for (const oscType of oscillatorTypes) {
       const pane = chart.addPane();
@@ -486,7 +460,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     }
   }, [hiddenIndicators]);
 
-  // Set candle + volume data and initial range
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply to a recreated chart
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
@@ -509,7 +482,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     chart.timeScale().fitContent();
   }, [candles, volumeData, chartGeneration]);
 
-  // Update markers separately
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply to a recreated chart
   useEffect(() => {
     markersRef.current?.setMarkers(markers);
@@ -524,7 +496,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
     });
   };
 
-  // Build unique indicator chips for legend
   const indicatorChips = useMemo(() => {
     const seen = new Set<string>();
     const chips: { key: string; label: string; color: string }[] = [];
@@ -552,7 +523,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
           Trade Chart
         </h3>
         <div className="flex items-center gap-3">
-          {/* Interval selector */}
           <div className="flex rounded-md border border-border">
             {INTERVALS.map((i) => (
               <button
@@ -571,7 +541,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
               </button>
             ))}
           </div>
-          {/* Symbol selector */}
           {symbols.length > 1 && (
             <Select value={selectedSymbol} onValueChange={setSelectedSymbol}>
               <SelectTrigger className="w-40">
@@ -588,7 +557,6 @@ export function TradeChart({ runId, highlightedTradeId }: TradeChartProps) {
           )}
         </div>
       </div>
-      {/* Indicator legend/toggle chips */}
       {indicatorChips.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {indicatorChips.map((chip) => {

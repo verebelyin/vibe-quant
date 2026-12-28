@@ -10,7 +10,6 @@ export interface WsMessage {
 interface UseWebSocketReturn {
   status: WsStatus;
   lastMessage: WsMessage | null;
-  send: (data: unknown) => void;
 }
 
 const MAX_BACKOFF_MS = 30_000;
@@ -81,13 +80,6 @@ export function useWebSocket(channel: string): UseWebSocketReturn {
   // Keep ref in sync so reconnect timer calls the latest connect
   connectRef.current = connect;
 
-  const send = useCallback((data: unknown) => {
-    const ws = wsRef.current;
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(data));
-    }
-  }, []);
-
   useEffect(() => {
     unmountedRef.current = false;
     connect();
@@ -104,5 +96,17 @@ export function useWebSocket(channel: string): UseWebSocketReturn {
     };
   }, [connect]);
 
-  return { status, lastMessage, send };
+  return { status, lastMessage };
+}
+
+export function useWebSocketMessages(channel: string, onMessage: (msg: WsMessage) => void) {
+  const ws = useWebSocket(channel);
+
+  useEffect(() => {
+    if (ws.lastMessage) {
+      onMessage(ws.lastMessage);
+    }
+  }, [ws.lastMessage, onMessage]);
+
+  return ws;
 }

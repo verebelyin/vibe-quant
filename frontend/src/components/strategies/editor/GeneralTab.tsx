@@ -19,6 +19,91 @@ interface GeneralTabProps {
   onConfigChange: (config: DslConfig) => void;
 }
 
+export function NameDescriptionField({
+  id,
+  nameLabel,
+  name,
+  description,
+  onNameChange,
+  onDescriptionChange,
+}: {
+  id: string;
+  nameLabel: string;
+  name: string;
+  description: string;
+  onNameChange: (name: string) => void;
+  onDescriptionChange: (desc: string) => void;
+}) {
+  return (
+    <>
+      <div className="space-y-1.5">
+        <Label htmlFor={`${id}-name`}>{nameLabel}</Label>
+        <Input
+          id={`${id}-name`}
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+          placeholder="My Strategy"
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${id}-desc`}>Description</Label>
+        <textarea
+          id={`${id}-desc`}
+          value={description}
+          onChange={(e) => onDescriptionChange(e.target.value)}
+          placeholder="Describe what this strategy does..."
+          rows={3}
+          className="border-input bg-background placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-[3px] focus-visible:outline-1"
+        />
+      </div>
+    </>
+  );
+}
+
+export function SymbolInput({
+  symbols,
+  onChange,
+}: {
+  symbols: string[];
+  onChange: (symbols: string[]) => void;
+}) {
+  const handleSymbolsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      const input = e.currentTarget;
+      const val = input.value.trim().toUpperCase();
+      if (val && !symbols.includes(val)) {
+        onChange([...symbols, val]);
+      }
+      input.value = "";
+    }
+  };
+
+  return (
+    <>
+      <Input
+        placeholder="Type symbol and press Enter (e.g. BTCUSDT)"
+        onKeyDown={handleSymbolsKeyDown}
+      />
+      {symbols.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {symbols.map((sym) => (
+            <Badge
+              key={sym}
+              variant="secondary"
+              className="cursor-pointer hover:bg-destructive/20 hover:text-destructive"
+              onClick={() => onChange(symbols.filter((s) => s !== sym))}
+            >
+              {sym} x
+            </Badge>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function GeneralTab({
   name,
   description,
@@ -34,47 +119,16 @@ export function GeneralTab({
     });
   };
 
-  const handleSymbolsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === ",") {
-      e.preventDefault();
-      const input = e.currentTarget;
-      const val = input.value.trim().toUpperCase();
-      if (val && !config.general.symbols.includes(val)) {
-        updateGeneral({ symbols: [...config.general.symbols, val] });
-      }
-      input.value = "";
-    }
-  };
-
-  const removeSymbol = (sym: string) => {
-    updateGeneral({
-      symbols: config.general.symbols.filter((s) => s !== sym),
-    });
-  };
-
   return (
     <div className="space-y-5">
-      <div className="space-y-1.5">
-        <Label htmlFor="strategy-name">Name</Label>
-        <Input
-          id="strategy-name"
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          placeholder="My Strategy"
-        />
-      </div>
-
-      <div className="space-y-1.5">
-        <Label htmlFor="strategy-desc">Description</Label>
-        <textarea
-          id="strategy-desc"
-          value={description}
-          onChange={(e) => onDescriptionChange(e.target.value)}
-          placeholder="Describe what this strategy does..."
-          rows={3}
-          className="border-input bg-background placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-[3px] focus-visible:outline-1"
-        />
-      </div>
+      <NameDescriptionField
+        id="strategy"
+        nameLabel="Name"
+        name={name}
+        description={description}
+        onNameChange={onNameChange}
+        onDescriptionChange={onDescriptionChange}
+      />
 
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1.5">
@@ -118,27 +172,12 @@ export function GeneralTab({
 
       <div className="space-y-1.5">
         <Label>Symbols</Label>
-        <Input
-          placeholder="Type symbol and press Enter (e.g. BTCUSDT)"
-          onKeyDown={handleSymbolsKeyDown}
+        <SymbolInput
+          symbols={config.general.symbols}
+          onChange={(symbols) => updateGeneral({ symbols })}
         />
-        {config.general.symbols.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {config.general.symbols.map((sym) => (
-              <Badge
-                key={sym}
-                variant="secondary"
-                className="cursor-pointer hover:bg-destructive/20 hover:text-destructive"
-                onClick={() => removeSymbol(sym)}
-              >
-                {sym} x
-              </Badge>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* Additional timeframes for multi-TF strategies */}
       <div className="space-y-1.5">
         <Label>Additional Timeframes</Label>
         <p className="text-xs text-muted-foreground">

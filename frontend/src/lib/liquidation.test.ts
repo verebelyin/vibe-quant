@@ -8,7 +8,7 @@
  * a default discovery launch sends exactly today's body.
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LEVERAGE, leveragePayload, liquidationPayload } from "@/lib/liquidation";
+import { leveragePayload, liquidationPayload } from "@/lib/liquidation";
 
 describe("liquidationPayload", () => {
   it("off sends no liquidation fields", () => {
@@ -35,9 +35,5 @@ describe("leveragePayload", () => {
 
   it("mode on sends leverage", () => {
     expect(leveragePayload("isolated", 20)).toStrictEqual({ leverage: 20 });
-  });
-
-  it("defaults leverage to 10", () => {
-    expect(DEFAULT_LEVERAGE).toBe(10);
   });
 });

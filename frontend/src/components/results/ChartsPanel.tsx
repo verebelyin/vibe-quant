@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import type {
   BacktestResultResponse,
   DrawdownPoint,
@@ -31,6 +31,26 @@ interface ChartsPanelProps {
 
 function ChartSkeleton({ height = 300 }: { height?: number }) {
   return <Skeleton className="w-full rounded-xl" style={{ height }} />;
+}
+
+function ChartTab({
+  loading,
+  empty,
+  emptyMessage,
+  skeletonHeight,
+  children,
+}: {
+  loading: boolean;
+  empty: boolean;
+  emptyMessage: string;
+  skeletonHeight?: number | undefined;
+  children: ReactNode;
+}) {
+  if (loading) return <ChartSkeleton height={skeletonHeight ?? 300} />;
+  if (empty) {
+    return <p className="py-8 text-center text-sm text-muted-foreground">{emptyMessage}</p>;
+  }
+  return <>{children}</>;
 }
 
 export function ChartsPanel({ runId }: ChartsPanelProps) {
@@ -82,75 +102,64 @@ export function ChartsPanel({ runId }: ChartsPanelProps) {
       </TabsList>
 
       <TabsContent value="equity" className="pt-4">
-        {equityQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : equityData.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No equity curve data available.
-          </p>
-        ) : (
+        <ChartTab
+          loading={equityQuery.isLoading}
+          empty={equityData.length === 0}
+          emptyMessage="No equity curve data available."
+        >
           <EquityCurveChart data={equityData} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="drawdown" className="pt-4">
-        {drawdownQuery.isLoading ? (
-          <ChartSkeleton height={250} />
-        ) : drawdownData.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No drawdown data available.
-          </p>
-        ) : (
+        <ChartTab
+          loading={drawdownQuery.isLoading}
+          empty={drawdownData.length === 0}
+          emptyMessage="No drawdown data available."
+          skeletonHeight={250}
+        >
           <DrawdownChart data={drawdownData} height={300} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="distribution" className="pt-4">
-        {tradesQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : distributionTrades.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No trade distribution data available.
-          </p>
-        ) : (
+        <ChartTab
+          loading={tradesQuery.isLoading}
+          empty={distributionTrades.length === 0}
+          emptyMessage="No trade distribution data available."
+        >
           <TradeDistributionChart trades={distributionTrades} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="performance" className="pt-4">
-        {summaryQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : radarMetrics.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No performance data available.
-          </p>
-        ) : (
+        <ChartTab
+          loading={summaryQuery.isLoading}
+          empty={radarMetrics.length === 0}
+          emptyMessage="No performance data available."
+        >
           <PerformanceRadar metrics={radarMetrics} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="rolling-sharpe" className="pt-4">
-        {equityQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : equityData.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No equity data for rolling Sharpe.
-          </p>
-        ) : (
+        <ChartTab
+          loading={equityQuery.isLoading}
+          empty={equityData.length === 0}
+          emptyMessage="No equity data for rolling Sharpe."
+        >
           <RollingSharpeChart data={equityData} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="yearly" className="pt-4">
-        {equityQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : equityData.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No equity data for yearly returns.
-          </p>
-        ) : (
+        <ChartTab
+          loading={equityQuery.isLoading}
+          empty={equityData.length === 0}
+          emptyMessage="No equity data for yearly returns."
+        >
           <YearlyReturnsChart data={equityData} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="monthly" className="pt-4">
@@ -158,27 +167,23 @@ export function ChartsPanel({ runId }: ChartsPanelProps) {
       </TabsContent>
 
       <TabsContent value="daily" className="pt-4">
-        {equityQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : equityData.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No equity data for daily returns.
-          </p>
-        ) : (
+        <ChartTab
+          loading={equityQuery.isLoading}
+          empty={equityData.length === 0}
+          emptyMessage="No equity data for daily returns."
+        >
           <DailyReturnsChart data={equityData} height={350} />
-        )}
+        </ChartTab>
       </TabsContent>
 
       <TabsContent value="scatter" className="pt-4">
-        {tradesQuery.isLoading ? (
-          <ChartSkeleton />
-        ) : !trades || trades.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No trade data for scatter plots.
-          </p>
-        ) : (
-          <TradeScatterPlots trades={trades} height={300} />
-        )}
+        <ChartTab
+          loading={tradesQuery.isLoading}
+          empty={!trades || trades.length === 0}
+          emptyMessage="No trade data for scatter plots."
+        >
+          <TradeScatterPlots trades={trades ?? []} height={300} />
+        </ChartTab>
       </TabsContent>
     </Tabs>
   );

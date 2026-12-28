@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { DatePicker } from "@/components/ui/date-picker";
+import { DatePicker, toISODate } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
@@ -11,13 +11,6 @@ interface DateRangePickerProps {
   /** Reference date for presets (e.g. dataset end date). Defaults to today. */
   referenceDate?: Date;
   className?: string;
-}
-
-function toISODate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
 }
 
 export function getPresetRange(preset: string, refDate?: Date): [string, string] {

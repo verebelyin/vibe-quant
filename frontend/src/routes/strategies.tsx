@@ -29,7 +29,6 @@ export function StrategiesPage() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Action buttons */}
       <div className="flex items-center justify-start gap-2 pb-4">
         <Button
           variant="outline"
@@ -46,7 +45,6 @@ export function StrategiesPage() {
         </Button>
       </div>
 
-      {/* Scrollable content */}
       <div className="flex-1 overflow-auto">
         <StrategyList onSelect={handleSelect} onDelete={setDeleteTarget} />
       </div>

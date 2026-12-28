@@ -24,8 +24,6 @@ function CheckRow({
   label,
   status,
   detail,
-  threshold,
-  description,
 }: CheckInfo & { threshold?: string; description?: string }) {
   const bg =
     status === "pass"
@@ -45,15 +43,7 @@ function CheckRow({
         {detail && (
           <span className="ml-auto font-mono text-[11px] text-muted-foreground">{detail}</span>
         )}
-        {threshold && (
-          <span className="font-mono text-[10px] text-muted-foreground/60">
-            (threshold: {threshold})
-          </span>
-        )}
       </div>
-      {description && (
-        <p className="mt-1 pl-[52px] text-[10px] text-muted-foreground">{description}</p>
-      )}
     </section>
   );
 }

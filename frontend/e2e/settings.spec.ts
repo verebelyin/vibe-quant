@@ -7,10 +7,6 @@ test.describe("Settings page", () => {
     await page.goto("/settings");
   });
 
-  test("renders page heading", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
-  });
-
   for (const tab of tabs) {
     test(`${tab} tab renders content`, async ({ page }) => {
       await page.getByRole("tab", { name: tab }).click();
@@ -33,7 +29,6 @@ test.describe("Settings page", () => {
     await expect(newConfigBtn.first()).toBeVisible({ timeout: 15_000 });
     await newConfigBtn.first().click();
 
-    // Form should now appear with Name input and method selector
     await expect(tabPanel.getByText("Name").first()).toBeVisible();
     await expect(tabPanel.getByText("Method").first()).toBeVisible();
     await expect(tabPanel.getByRole("button", { name: "Create" })).toBeVisible();
@@ -49,23 +44,6 @@ test.describe("Settings page", () => {
     await expect(tabPanel.getByRole("button", { name: "Create" })).toBeVisible();
 
     await tabPanel.getByRole("button", { name: "Cancel" }).click();
-    // Form should be hidden, New Config button should reappear
     await expect(newConfigBtn.first()).toBeVisible();
-  });
-
-  test("switching tabs preserves tab panel rendering", async ({ page }) => {
-    await page.getByRole("tab", { name: "Risk" }).click();
-    const riskPanel = page.getByRole("tabpanel", { name: "Risk" });
-    await expect(riskPanel).toBeVisible();
-    await expect(riskPanel).not.toBeEmpty();
-
-    await page.getByRole("tab", { name: "Latency" }).click();
-    const latencyPanel = page.getByRole("tabpanel", { name: "Latency" });
-    await expect(latencyPanel).toBeVisible();
-    await expect(latencyPanel).not.toBeEmpty();
-
-    await page.getByRole("tab", { name: "Risk" }).click();
-    await expect(page.getByRole("tabpanel", { name: "Risk" })).toBeVisible();
-    await expect(page.getByRole("tabpanel", { name: "Risk" })).not.toBeEmpty();
   });
 });

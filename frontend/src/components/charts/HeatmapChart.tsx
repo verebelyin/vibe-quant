@@ -1,6 +1,9 @@
 import { useMemo } from "react";
-import { useUIStore } from "../../stores/ui";
 import LazyPlot from "./LazyPlot";
+
+const BG_COLOR = "#1a1a2e";
+const FONT_COLOR = "#a0a0b8";
+const GRID_COLOR = "#2a2a3e";
 
 export interface HeatmapChartProps {
   data: { x: string[]; y: string[]; z: number[][] };
@@ -10,12 +13,6 @@ export interface HeatmapChartProps {
 }
 
 export default function HeatmapChart({ data, title, height = 400, className }: HeatmapChartProps) {
-  const theme = useUIStore((s) => s.theme);
-  const isDark = theme === "dark";
-
-  const bgColor = isDark ? "#1a1a2e" : "#ffffff";
-  const fontColor = isDark ? "#a0a0b8" : "#4a4a68";
-
   const plotData = useMemo(
     () => [
       {
@@ -26,30 +23,30 @@ export default function HeatmapChart({ data, title, height = 400, className }: H
         colorscale: "RdBu" as const,
         reversescale: true,
         colorbar: {
-          tickfont: { color: fontColor },
+          tickfont: { color: FONT_COLOR },
         },
       },
     ],
-    [data, fontColor],
+    [data],
   );
 
   const layout = useMemo(
     () => ({
-      ...(title ? { title: { text: title, font: { color: fontColor, size: 14 } } } : {}),
-      paper_bgcolor: bgColor,
-      plot_bgcolor: bgColor,
-      font: { color: fontColor },
+      ...(title ? { title: { text: title, font: { color: FONT_COLOR, size: 14 } } } : {}),
+      paper_bgcolor: BG_COLOR,
+      plot_bgcolor: BG_COLOR,
+      font: { color: FONT_COLOR },
       margin: { l: 80, r: 40, t: title ? 48 : 16, b: 80 },
       xaxis: {
-        tickfont: { color: fontColor },
-        gridcolor: isDark ? "#2a2a3e" : "#e8e8f0",
+        tickfont: { color: FONT_COLOR },
+        gridcolor: GRID_COLOR,
       },
       yaxis: {
-        tickfont: { color: fontColor },
-        gridcolor: isDark ? "#2a2a3e" : "#e8e8f0",
+        tickfont: { color: FONT_COLOR },
+        gridcolor: GRID_COLOR,
       },
     }),
-    [title, bgColor, fontColor, isDark],
+    [title],
   );
 
   return (

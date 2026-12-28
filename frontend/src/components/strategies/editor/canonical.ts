@@ -104,7 +104,6 @@ function riskValue(cfg: Dict, fallback: number): number {
   return typeof v === "number" ? v : fallback;
 }
 
-/** Canonical StrategyDSL dict -> editor model (display + edit). */
 export function canonicalToUi(raw: Dict, base: DslConfig): DslConfig {
   const out = base;
   if (typeof raw.timeframe === "string") out.general.timeframe = raw.timeframe;

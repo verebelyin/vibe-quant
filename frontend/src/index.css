@@ -114,9 +114,6 @@
   --color-profit: var(--profit);
   --color-loss: var(--loss);
   --color-warning: var(--warning);
-  /* Glass surface token */
-  --color-glass: oklch(1 0 0 / 4%);
-  --color-glass-border: oklch(1 0 0 / 10%);
   --font-sans: "Geist", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }

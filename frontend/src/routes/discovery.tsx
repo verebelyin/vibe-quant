@@ -4,17 +4,13 @@ import { useListDiscoveryJobsApiDiscoveryJobsGet } from "@/api/generated/discove
 import type { DiscoveryJobResponse } from "@/api/generated/models";
 import { DiscoveryConfig } from "@/components/discovery/DiscoveryConfig";
 import { Badge } from "@/components/ui/badge";
-import { parseServerTimestamp } from "@/lib/time";
+import { formatElapsed, parseServerTimestamp } from "@/lib/time";
 
 function formatDuration(start: string | null | undefined): string {
   const s = parseServerTimestamp(start);
   if (s === undefined) return "-";
   const secs = Math.max(0, Math.round((Date.now() - s) / 1000));
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.round(secs / 60)}m`;
-  const h = Math.floor(secs / 3600);
-  const m = Math.round((secs % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return formatElapsed(secs);
 }
 
 export function DiscoveryPage() {
@@ -82,7 +78,6 @@ export function DiscoveryPage() {
                     </span>
                   </div>
 
-                  {/* Progress bar */}
                   <div className="mt-2 flex items-center gap-2">
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                       <div
@@ -95,7 +90,6 @@ export function DiscoveryPage() {
                     </span>
                   </div>
 
-                  {/* Metrics */}
                   <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[10px]">
                     {bestFitness != null && (
                       <span className="text-muted-foreground">

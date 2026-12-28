@@ -18,6 +18,7 @@
  */
 
 import { marginPctText } from "@/components/backtest/marginLimit";
+import { MAX_LEVERAGE, MIN_LEVERAGE } from "@/lib/liquidation";
 
 /** The one default exposure cap: at most 50% of equity per position. */
 export const DEFAULT_MAX_POSITION_PCT = 0.5;
@@ -36,10 +37,6 @@ export const MAX_RISK_PCT = 50;
 
 /** The risk upper bound as a fraction (mirrors `MAX_RISK_PER_TRADE`). */
 const MAX_RISK_PER_TRADE = MAX_RISK_PCT / 100;
-
-/** The leverage bounds a cap is checked against (mirrors `liquidation.ts`). */
-const MIN_LEVERAGE = 1;
-const MAX_LEVERAGE = 125;
 
 /** The two sizing modes (mirrors `SIZING_MODES`): the stop distance the risk divides by. */
 export type SizingMode = "risk" | "atr";
@@ -201,11 +198,7 @@ export function sizingProblems(
 export function atrSizingProblems(period: number | "", multiplier: number | ""): string[] {
   const problems: string[] = [];
 
-  const periodValid =
-    typeof period === "number" &&
-    Number.isInteger(period) &&
-    period >= MIN_ATR_PERIOD &&
-    period <= MAX_ATR_PERIOD;
+  const periodValid = isAtrPeriod(period);
   if (!periodValid) {
     problems.push(
       `ATR period must be a whole number from ${MIN_ATR_PERIOD} to ${MAX_ATR_PERIOD} (you entered ${entered(period)})`,

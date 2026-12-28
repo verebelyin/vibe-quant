@@ -15,9 +15,10 @@ import { cn } from "@/lib/utils";
 interface PositionsTableProps {
   traderId?: string | undefined;
   snapshotErrors?: readonly string[] | undefined;
+  highlight?: ReadonlySet<string> | undefined;
 }
 
-export function PositionsTable({ traderId, snapshotErrors }: PositionsTableProps = {}) {
+export function PositionsTable({ traderId, snapshotErrors, highlight }: PositionsTableProps = {}) {
   const { data: posResp, isLoading } = useGetPositionsApiPaperPositionsGet(
     traderId ? { trader_id: traderId } : undefined,
     { query: { enabled: !!traderId, refetchInterval: traderId ? 5_000 : false } },
@@ -62,7 +63,13 @@ export function PositionsTable({ traderId, snapshotErrors }: PositionsTableProps
           </TableHeader>
           <TableBody>
             {positions.map((pos) => (
-              <TableRow key={`${pos.symbol}-${pos.direction}`}>
+              <TableRow
+                key={`${pos.symbol}-${pos.direction}`}
+                className={cn(
+                  "transition-colors duration-300",
+                  highlight?.has(pos.symbol) && "bg-yellow-50 dark:bg-yellow-900/20",
+                )}
+              >
                 <TableCell className="font-mono text-xs text-foreground">{pos.symbol}</TableCell>
                 <TableCell className="text-xs text-foreground">
                   <span

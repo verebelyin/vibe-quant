@@ -81,7 +81,6 @@ export function DownloadProgress({ jobId, onComplete, onCancel }: DownloadProgre
     };
   }, [jobId, addLog]);
 
-  // Notify parent on complete
   useEffect(() => {
     if (status === "complete") {
       const timer = setTimeout(onComplete, 1500);
@@ -117,7 +116,6 @@ export function DownloadProgress({ jobId, onComplete, onCancel }: DownloadProgre
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {/* Progress bar */}
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
           <div
             className={cn(
@@ -133,14 +131,12 @@ export function DownloadProgress({ jobId, onComplete, onCancel }: DownloadProgre
           />
         </div>
 
-        {/* Error message */}
         {status === "error" && errorMsg && (
           <div className="rounded-md border border-destructive bg-destructive/10 p-2 text-sm text-destructive">
             {errorMsg}
           </div>
         )}
 
-        {/* Log output */}
         <div className="max-h-48 overflow-y-auto rounded-md border bg-muted/30 p-3 font-mono text-xs text-muted-foreground">
           {logs.length === 0 && <span>Waiting for progress events...</span>}
           {logs.map((line, i) => (

@@ -139,7 +139,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
 
   return (
     <div className="space-y-6">
-      {/* Presets */}
       <div className="space-y-2">
         <h3 className="text-sm font-medium">Quick Presets</h3>
         <div className="flex gap-2">
@@ -160,7 +159,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         </div>
       </div>
 
-      {/* R:R Visualization */}
       <RiskRewardDisplay
         slValue={config.risk.stop_loss.value}
         tpValue={config.risk.take_profit.value}
@@ -179,7 +177,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         </div>
       )}
 
-      {/* Stop Loss */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Stop Loss</h3>
         <div className="grid grid-cols-2 gap-4">
@@ -228,7 +225,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         )}
       </div>
 
-      {/* Take Profit */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Take Profit</h3>
         <div className="grid grid-cols-2 gap-4">
@@ -275,7 +271,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         </div>
       </div>
 
-      {/* Trailing Stop */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Trailing Stop</h3>
         <div className="flex items-center gap-3">
@@ -307,7 +302,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         )}
       </div>
 
-      {/* Time exit */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Time exit</h3>
         <div className="flex items-center gap-3">
@@ -341,7 +335,6 @@ export function RiskTab({ config, onConfigChange, canonical = false }: RiskTabPr
         </p>
       </div>
 
-      {/* Position Sizing */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Position Sizing</h3>
         <div className="grid grid-cols-2 gap-4">

@@ -1,4 +1,3 @@
-import { useMemo, useState } from "react";
 import { useDownloadHistoryApiDataHistoryGet } from "@/api/generated/data/data";
 import type { DownloadHistoryApiDataHistoryGet200Item } from "@/api/generated/models";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -10,9 +9,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useTableSort } from "@/hooks/useTableSort";
 import { cn } from "@/lib/utils";
-
-type SortDir = "asc" | "desc";
 
 function formatTimestamp(ts: unknown): string {
   if (!ts || typeof ts !== "string") return "--";
@@ -50,37 +48,7 @@ const COLUMNS = [
 export function DownloadHistory() {
   const historyQuery = useDownloadHistoryApiDataHistoryGet({ limit: 50 });
   const items = (historyQuery.data?.data ?? []) as DownloadHistoryApiDataHistoryGet200Item[];
-  const [sortKey, setSortKey] = useState("timestamp");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
-
-  const sorted = useMemo(() => {
-    const copy = [...items];
-    copy.sort((a, b) => {
-      const aVal = a[sortKey];
-      const bVal = b[sortKey];
-      if (typeof aVal === "number" && typeof bVal === "number") {
-        return sortDir === "asc" ? aVal - bVal : bVal - aVal;
-      }
-      const aStr = String(aVal ?? "");
-      const bStr = String(bVal ?? "");
-      return sortDir === "asc" ? aStr.localeCompare(bStr) : bStr.localeCompare(aStr);
-    });
-    return copy;
-  }, [items, sortKey, sortDir]);
-
-  function handleSort(key: string) {
-    if (key === sortKey) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortKey(key);
-      setSortDir("asc");
-    }
-  }
-
-  function sortIndicator(key: string): string {
-    if (key !== sortKey) return "";
-    return sortDir === "asc" ? " \u2191" : " \u2193";
-  }
+  const { sorted, handleSort, sortIndicator } = useTableSort(items, "timestamp", "desc");
 
   if (historyQuery.isLoading) {
     return <Skeleton className="h-32 rounded-lg" />;

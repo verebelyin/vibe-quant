@@ -42,7 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { parseServerTimestamp } from "@/lib/time";
+import { formatElapsed, parseServerTimestamp } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { DiscoveryResults } from "./DiscoveryResults";
 
@@ -57,11 +57,7 @@ function formatDuration(
   if (s === undefined) return "-";
   const e = status === "running" ? Date.now() : (parseServerTimestamp(end) ?? Date.now());
   const secs = Math.max(0, Math.round((e - s) / 1000));
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.round(secs / 60)}m`;
-  const h = Math.floor(secs / 3600);
-  const m = Math.round((secs % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return formatElapsed(secs);
 }
 
 function formatStartedAt(start: string | null | undefined): string {
@@ -73,13 +69,6 @@ function formatStartedAt(start: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function bestFitnessFromProgress(job: DiscoveryJobResponse): string {
-  const p = job.progress as Record<string, unknown> | null;
-  if (!p) return "-";
-  const f = p.best_fitness ?? p.fitness;
-  return f != null ? Number(f).toFixed(4) : "-";
 }
 
 function SortHeader({
@@ -210,7 +199,9 @@ const columns: ColumnDef<typeof features, DiscoveryJobResponse>[] = [
       return f != null ? Number(f) : null;
     },
     cell: ({ row }) => (
-      <span className="font-mono text-xs font-medium">{bestFitnessFromProgress(row.original)}</span>
+      <span className="font-mono text-xs font-medium">
+        {row.getValue<number | null>("best_fitness")?.toFixed(4) ?? "-"}
+      </span>
     ),
   },
   {

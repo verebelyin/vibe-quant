@@ -155,7 +155,6 @@ export interface CostRatios {
   feesPctEquityYr: number | null;
 }
 
-/** Net/gross PnL, effective window and the two fee ratios for one result row. */
 export function costRatios(input: CostRatioInput): CostRatios {
   const netPnl = netPnlUsd(input.totalReturn, input.startingBalance);
   const grossPnl = grossPnlUsd(netPnl, input.fees, input.slippage, input.funding);
@@ -173,12 +172,6 @@ export function costRatios(input: CostRatioInput): CostRatios {
 export function formatFractionPct(value: number | null | undefined, decimals = 1): string {
   if (value == null || !Number.isFinite(value)) return "n/a";
   return `${(value * 100).toFixed(decimals)}%`;
-}
-
-/** Fixed-decimals number; "n/a" for null / NaN / Infinity. */
-export function formatFiniteNumber(value: number | null | undefined, decimals = 2): string {
-  if (value == null || !Number.isFinite(value)) return "n/a";
-  return value.toFixed(decimals);
 }
 
 /**

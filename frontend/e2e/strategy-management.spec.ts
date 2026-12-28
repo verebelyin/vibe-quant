@@ -5,10 +5,6 @@ test.describe("Strategy Management page", () => {
     await page.goto("/strategies");
   });
 
-  test("renders page heading", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "Strategy Management" })).toBeVisible();
-  });
-
   test("create dialog shows Blank Strategy and Create/Cancel buttons", async ({ page }) => {
     await page.getByRole("button", { name: "New Strategy" }).click();
     const dialog = page.getByRole("dialog");
@@ -31,7 +27,7 @@ test.describe("Strategy Management page", () => {
     await page.getByRole("button", { name: /wizard/i }).click();
 
     // Wizard replaces the page content -- should see wizard UI
-    await expect(page.getByText(/wizard|step|template/i).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "New Strategy Wizard" })).toBeVisible();
   });
 
   test("search input accepts text", async ({ page }) => {

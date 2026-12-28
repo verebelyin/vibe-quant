@@ -5,15 +5,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { expandParam, type SweepParam } from "@/components/backtest/SweepBuilder";
-import { computeRollingSharpe } from "@/components/results/RollingSharpeChart";
 import { getPresetRange } from "@/components/ui/DateRangePicker";
 import { toISODate } from "@/components/ui/date-picker";
+import { computeRollingSharpe } from "@/lib/equity";
 
-// ---------------------------------------------------------------------------
-// 1. toISODate timezone fix (bd-bai9)
-//    Bug: using toISOString() would shift to UTC, turning a late-night local
-//    date into the next day. Fix: use getFullYear/getMonth/getDate instead.
-// ---------------------------------------------------------------------------
 describe("toISODate timezone fix (bd-bai9)", () => {
   it("should return local date, not UTC-shifted date", () => {
     // 11:30 PM on Jan 15 — UTC would be Jan 16 for timezones >= UTC+1
@@ -32,11 +27,6 @@ describe("toISODate timezone fix (bd-bai9)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 2. Rolling Sharpe sample variance (bd-s5mi)
-//    Bug: stddev used population variance (n denominator).
-//    Fix: use sample variance (n-1 denominator).
-// ---------------------------------------------------------------------------
 describe("Rolling Sharpe sample variance (bd-s5mi)", () => {
   it("should use n-1 denominator (Bessel correction)", () => {
     // Create synthetic equity curve: 6 data points -> 5 returns
@@ -99,11 +89,6 @@ describe("SweepBuilder float drift fix (bd-njqa)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 4. Date presets reference date (bd-xs4s)
-//    Bug: presets always used new Date() (today). Fix: accept an optional
-//    reference date so presets anchor to dataset end date.
-// ---------------------------------------------------------------------------
 describe("Date presets reference date (bd-xs4s)", () => {
   it("should use reference date instead of today for 30d preset", () => {
     const ref = new Date(2024, 5, 15); // June 15, 2024

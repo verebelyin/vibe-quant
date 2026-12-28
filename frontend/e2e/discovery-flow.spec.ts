@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from "@playwright/test";
+import { API, getJson } from "./api";
 
 /**
  * End-to-end discovery -> champion export -> validation launch -> results flow.
@@ -7,9 +8,6 @@ import { type APIRequestContext, expect, test } from "@playwright/test";
  * E2E_BASE_URL set (see playwright.config.ts). Real rows are picked from the
  * API copy of the state DB rather than hard-coded ids.
  */
-// 127.0.0.1, not localhost: uvicorn binds IPv4 only, but Node resolves
-// `localhost` to ::1 first → ECONNREFUSED under load.
-const API = process.env.E2E_API_URL ?? "http://127.0.0.1:8001";
 
 /**
  * The GA genome's indicator pool (discovery.genome.build_indicator_pool(include_context=True)
@@ -82,12 +80,6 @@ interface RunRow {
 
 interface DiscoveryResult {
   strategies?: unknown[] | null;
-}
-
-async function getJson<T>(request: APIRequestContext, path: string): Promise<T> {
-  const resp = await request.get(`${API}${path}`);
-  expect(resp.ok(), `GET ${path} -> HTTP ${resp.status()}`).toBeTruthy();
-  return (await resp.json()) as T;
 }
 
 async function listDiscoveryJobs(request: APIRequestContext): Promise<DiscoveryJob[]> {
@@ -249,8 +241,7 @@ test.describe("discovery flow: launch -> export -> validation -> results", () =>
   });
 
   test("champion export: exporting a discovered strategy succeeds", async ({ page, request }) => {
-    const { runId, champions } = await pickDiscoveryRunWithChampions(request);
-    expect(champions).toBeGreaterThan(0);
+    const { runId } = await pickDiscoveryRunWithChampions(request);
 
     await page.goto("/discovery/results");
     await expect(page.getByRole("heading", { name: "Discovery Results" }).first()).toBeVisible();

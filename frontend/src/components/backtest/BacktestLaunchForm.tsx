@@ -16,7 +16,7 @@ import { useListStrategiesApiStrategiesGet } from "@/api/generated/strategies/st
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DatasetRangeIndicator } from "@/components/ui/DatasetRangeIndicator";
-import { DatePicker } from "@/components/ui/date-picker";
+import { DatePicker, toISODate } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -200,8 +200,8 @@ export function BacktestLaunchForm() {
     const end = datasetRange.maxEnd ? new Date(datasetRange.maxEnd + "T00:00:00") : new Date();
     const start = new Date(end);
     start.setMonth(start.getMonth() - months);
-    setEndDate(end.toISOString().slice(0, 10));
-    setStartDate(start.toISOString().slice(0, 10));
+    setEndDate(toISODate(end));
+    setStartDate(toISODate(start));
   }
 
   function handleSelectAllSymbols() {
@@ -213,7 +213,6 @@ export function BacktestLaunchForm() {
   }
 
   function handlePreflight() {
-    if (selectedSymbols.length === 0 || !startDate || !endDate) return;
     setCoverageResult(null);
     coverageMutation.mutate(
       {
@@ -235,7 +234,6 @@ export function BacktestLaunchForm() {
   }
 
   function handleLaunch() {
-    if (strategyId === "" || selectedSymbols.length === 0) return;
     setLaunchResult(null);
 
     // Overfitting toggles used to be sent here but no backtest runner ever
@@ -295,9 +293,7 @@ export function BacktestLaunchForm() {
   return (
     <div className="mx-auto max-w-5xl space-y-8">
       <div className="grid gap-8 md:grid-cols-2">
-        {/* Left column */}
         <div className={sectionClass}>
-          {/* Strategy */}
           <div className="space-y-2">
             <Label htmlFor="strategy-select">Strategy</Label>
             <Select value={strategyId} onValueChange={setStrategyId}>
@@ -325,7 +321,6 @@ export function BacktestLaunchForm() {
             </div>
           )}
 
-          {/* Mode toggle */}
           <div className="space-y-2">
             <Label>Mode</Label>
             <div className="inline-flex rounded-md border border-border">
@@ -347,7 +342,6 @@ export function BacktestLaunchForm() {
             </div>
           </div>
 
-          {/* Parameter sweep toggle */}
           {strategyId !== "" && sweepableParams.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -382,7 +376,6 @@ export function BacktestLaunchForm() {
             </div>
           )}
 
-          {/* Date range */}
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <Label>Date Range</Label>
@@ -446,7 +439,6 @@ export function BacktestLaunchForm() {
             </div>
           </div>
 
-          {/* Timeframe */}
           <div className="space-y-2">
             <Label htmlFor="timeframe-select">Timeframe</Label>
             <Select value={timeframe} onValueChange={setTimeframe}>
@@ -466,7 +458,6 @@ export function BacktestLaunchForm() {
             </Select>
           </div>
 
-          {/* Initial balance & leverage */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="initial-balance">Initial Balance (USD)</Label>

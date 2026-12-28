@@ -11,26 +11,16 @@ import {
 } from "recharts";
 import type { EquityCurvePoint } from "@/api/generated/models/equityCurvePoint";
 import { computeRollingSharpe, type SharpePoint } from "@/lib/equity";
-
-// Re-export so existing imports (tests) keep working; the implementation
-// now resamples per-trade equity points to calendar days first and
-// annualizes with sqrt(365) — see lib/equity.ts (vibe-quant-pazbr).
-export { computeRollingSharpe };
+import { formatChartDate } from "@/lib/time";
 
 interface RollingSharpeChartProps {
   data: EquityCurvePoint[];
   height?: number;
-  window?: number;
 }
 
 interface TooltipPayloadEntry {
   value: number;
   payload: SharpePoint;
-}
-
-function formatDate(ts: string): string {
-  const d = new Date(ts);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function CustomTooltip({ active, payload }: { active?: boolean; payload?: TooltipPayloadEntry[] }) {
@@ -46,13 +36,13 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Toolti
   );
 }
 
-export function RollingSharpeChart({ data, height = 300, window = 30 }: RollingSharpeChartProps) {
-  const sharpeData = useMemo(() => computeRollingSharpe(data, window), [data, window]);
+export function RollingSharpeChart({ data, height = 300 }: RollingSharpeChartProps) {
+  const sharpeData = useMemo(() => computeRollingSharpe(data, 30), [data]);
 
   if (sharpeData.length === 0) {
     return (
       <p className="py-8 text-center text-sm text-muted-foreground">
-        Not enough data for {window}-day rolling Sharpe.
+        Not enough data for 30-day rolling Sharpe.
       </p>
     );
   }
@@ -63,7 +53,7 @@ export function RollingSharpeChart({ data, height = 300, window = 30 }: RollingS
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
         <XAxis
           dataKey="timestamp"
-          tickFormatter={formatDate}
+          tickFormatter={formatChartDate}
           stroke="hsl(var(--muted-foreground))"
           fontSize={12}
           tickLine={false}

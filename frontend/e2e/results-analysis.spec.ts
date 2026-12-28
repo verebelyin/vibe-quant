@@ -99,10 +99,6 @@ test.describe("Results Analysis page", () => {
     await page.goto("/results");
   });
 
-  test("renders page heading", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "Results Analysis" })).toBeVisible();
-  });
-
   test("renders runs table with mode filters", async ({ page }) => {
     // The page is a single runs list; filters are comboboxes above the table.
     await expect(page.getByRole("combobox").filter({ hasText: "Validation only" })).toBeVisible();

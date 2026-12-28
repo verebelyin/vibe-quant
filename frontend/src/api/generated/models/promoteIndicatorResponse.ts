@@ -22,5 +22,4 @@ export interface PromoteIndicatorResponse {
   commit_sha?: string | null;
   bd_remember_ok?: boolean;
   bd_remember_output?: string | null;
-  error?: string | null;
 }

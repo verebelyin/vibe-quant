@@ -81,6 +81,7 @@ function useRunPolling(runId: number) {
   }, [runsQuery.data, runId, queryClient]);
 }
 
+/** A failed refetch keeps the old rows in the cache: hide the analysis then. */
 function SweepTab({ runId }: { runId: number }) {
   const query = useGetSweepsApiResultsRunsRunIdSweepsGet(runId);
   const resp = query.data;

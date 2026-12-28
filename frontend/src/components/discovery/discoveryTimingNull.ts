@@ -6,9 +6,7 @@
  * exposure above the cap is refused: timing untestable, not certified).
  */
 
-function finite(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
+import { finiteNumber as finite } from "@/components/results/candleSeriesData";
 
 function pct2(fraction: number): string {
   return `${(fraction * 100).toFixed(2)}%`;

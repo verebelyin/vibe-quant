@@ -8,13 +8,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { PaperPositionResponse } from "@/api/generated/models";
-import {
-  useGetOrdersApiPaperOrdersGet,
-  useGetPositionsApiPaperPositionsGet,
-} from "@/api/generated/paper/paper";
-import { queryClient } from "@/api/query-client";
-import { positionsEmptyView, SNAPSHOT_WARNING_TITLE } from "@/components/paper/snapshotWarning";
+import { useGetOrdersApiPaperOrdersGet } from "@/api/generated/paper/paper";
+import { PositionsTable } from "@/components/paper/PositionsTable";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -39,7 +34,6 @@ interface OrderRecord {
   side: string;
   quantity: number;
   price: number;
-  timestamp: string;
   status: string;
 }
 
@@ -99,15 +93,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
   const flashTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const traderId = props.traderId;
-  const emptyView = positionsEmptyView(props.snapshotErrors);
-
-  const { data: posResp } = useGetPositionsApiPaperPositionsGet(
-    traderId ? { trader_id: traderId } : undefined,
-    {
-      query: { enabled: !!traderId, refetchInterval: traderId ? 5_000 : false },
-    },
-  );
-  const positions: PaperPositionResponse[] = posResp?.status === 200 ? posResp.data : [];
 
   const { data: ordersResp } = useGetOrdersApiPaperOrdersGet(
     traderId ? { trader_id: traderId } : undefined,
@@ -122,7 +107,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
     side: String(o.side ?? "--"),
     quantity: Number(o.quantity ?? 0),
     price: Number(o.price ?? 0),
-    timestamp: "",
     status: String(o.status ?? "filled"),
   }));
 
@@ -147,13 +131,10 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
           return next.length > MAX_EQUITY_POINTS ? next.slice(-MAX_EQUITY_POINTS) : next;
         });
       }
-
-      queryClient.invalidateQueries({ queryKey: ["/api/paper/status"] });
     } else if (msg.type === "position_update") {
       const symbol = String(msg.symbol ?? "");
       if (symbol) {
         setFlashedSymbols((prev) => new Set(prev).add(symbol));
-        // Clear existing timer for this symbol
         const existing = flashTimerRef.current.get(symbol);
         if (existing) clearTimeout(existing);
         const timer = setTimeout(() => {
@@ -166,7 +147,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
         }, 600);
         flashTimerRef.current.set(symbol, timer);
       }
-      queryClient.invalidateQueries({ queryKey: ["/api/paper/positions"] });
     }
   }, []);
 
@@ -178,7 +158,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws.lastMessage]);
 
-  // Cleanup flash timers on unmount
   useEffect(() => {
     const timers = flashTimerRef.current;
     return () => {
@@ -201,7 +180,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
         </Badge>
       </div>
 
-      {/* PnL + strategy metrics */}
       <div className="grid grid-cols-3 gap-4">
         <div className="flex items-center gap-2">
           <div>
@@ -242,7 +220,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
         </div>
       </div>
 
-      {/* Equity mini chart */}
       <div className="h-40">
         {equityHistory.length < 2 ? (
           <div className="flex h-full items-center justify-center">
@@ -289,83 +266,12 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
       </div>
 
       {/* Open positions with live flash */}
-      <div className="space-y-2">
-        <h4 className="text-xs font-semibold text-muted-foreground">Open Positions</h4>
-        {emptyView.warnings.length > 0 && (
-          <ul className="space-y-1 text-xs text-destructive" role="alert">
-            <li className="font-medium">{SNAPSHOT_WARNING_TITLE}</li>
-            {emptyView.warnings.map((error) => (
-              <li key={error}>{error}</li>
-            ))}
-          </ul>
-        )}
-        {positions.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{emptyView.emptyText}</p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="text-xs">Symbol</TableHead>
-                <TableHead className="text-xs">Side</TableHead>
-                <TableHead className="text-xs">Entry</TableHead>
-                <TableHead className="text-xs">Qty</TableHead>
-                <TableHead className="text-xs">Lev</TableHead>
-                <TableHead className="text-xs">uPnL</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {positions.map((pos) => {
-                const isFlashing = flashedSymbols.has(pos.symbol);
-                return (
-                  <TableRow
-                    key={`${pos.symbol}-${pos.direction}`}
-                    className={cn(
-                      "transition-colors duration-300",
-                      isFlashing && "bg-yellow-50 dark:bg-yellow-900/20",
-                    )}
-                  >
-                    <TableCell className="font-mono text-xs text-foreground">
-                      {pos.symbol}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <span
-                        className={cn(
-                          "font-medium",
-                          pos.direction.toLowerCase() === "long"
-                            ? "text-green-600"
-                            : "text-red-600",
-                        )}
-                      >
-                        {pos.direction}
-                      </span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground">
-                      {pos.entry_price.toFixed(2)}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground">
-                      {pos.quantity}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground">
-                      {pos.leverage}x
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "font-mono text-xs font-medium",
-                        pos.unrealized_pnl >= 0 ? "text-green-600" : "text-red-600",
-                      )}
-                    >
-                      {pos.unrealized_pnl >= 0 ? "+" : ""}
-                      {pos.unrealized_pnl.toFixed(2)}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </div>
+      <PositionsTable
+        traderId={traderId}
+        snapshotErrors={props.snapshotErrors}
+        highlight={flashedSymbols}
+      />
 
-      {/* Recent orders */}
       <div className="space-y-2">
         <h4 className="text-xs font-semibold text-muted-foreground">Recent Orders</h4>
         {recentOrders.length === 0 ? (
@@ -375,7 +281,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="text-xs">Time</TableHead>
                   <TableHead className="text-xs">Symbol</TableHead>
                   <TableHead className="text-xs">Side</TableHead>
                   <TableHead className="text-xs">Qty</TableHead>
@@ -386,9 +291,6 @@ export function LiveDashboard(props: LiveDashboardProps = {}) {
               <TableBody>
                 {recentOrders.map((order) => (
                   <TableRow key={order.id}>
-                    <TableCell className="font-mono text-xs text-foreground">
-                      {order.timestamp ? formatTime(order.timestamp) : "--"}
-                    </TableCell>
                     <TableCell className="font-mono text-xs text-foreground">
                       {order.symbol}
                     </TableCell>

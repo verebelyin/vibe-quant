@@ -22,10 +22,7 @@ export interface IndicatorScaffoldResponse {
   extraction_id: number;
   idx: number;
   name?: string | null;
-  suggested_name?: string | null;
   plugin_path?: string | null;
   test_path?: string | null;
   commit_sha?: string | null;
-  error?: string | null;
-  test_output?: string | null;
 }

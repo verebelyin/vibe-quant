@@ -49,7 +49,6 @@ export function DatasetRangeIndicator({
             )}
           </div>
 
-          {/* Global range */}
           <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
             <span className="text-muted-foreground">Full range: </span>
             <span className="font-mono font-medium text-foreground">
@@ -57,7 +56,6 @@ export function DatasetRangeIndicator({
             </span>
           </div>
 
-          {/* Per-symbol table */}
           <div className="max-h-48 overflow-y-auto">
             <table className="w-full text-xs">
               <thead>

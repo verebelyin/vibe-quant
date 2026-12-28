@@ -94,8 +94,6 @@ export const STRATEGY_TYPES = [
 
 export const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
 
-export const INDICATOR_TYPES = ["SMA", "EMA", "RSI", "MACD", "BB", "ATR", "VWAP", "STOCH"] as const;
-
 export const OPERATORS = [
   { value: ">", label: ">" },
   { value: "<", label: "<" },
@@ -131,7 +129,6 @@ export const TAKE_PROFIT_TYPES = [
 
 export const SESSIONS = ["Asian", "European", "US"] as const;
 
-/** Build operand options from configured indicators */
 export function buildOperandOptions(indicators: DslIndicator[]): string[] {
   const options: string[] = ["price", "close", "open", "high", "low", "volume"];
   for (const ind of indicators) {
@@ -142,7 +139,6 @@ export function buildOperandOptions(indicators: DslIndicator[]): string[] {
   return options;
 }
 
-/** Build empty DslConfig */
 export function emptyDslConfig(): DslConfig {
   return {
     general: { strategy_type: "momentum", symbols: [], timeframe: "1h" },
@@ -169,6 +165,9 @@ export function parseDslConfig(raw: Record<string, unknown>): DslConfig {
       base.general.strategy_type = general.strategy_type;
     if (Array.isArray(general.symbols)) base.general.symbols = general.symbols as string[];
     if (typeof general.timeframe === "string") base.general.timeframe = general.timeframe;
+    if (Array.isArray(general.additional_timeframes)) {
+      base.general.additional_timeframes = general.additional_timeframes as string[];
+    }
   }
 
   if (Array.isArray(raw.indicators)) {
@@ -219,11 +218,6 @@ export function parseDslConfig(raw: Record<string, unknown>): DslConfig {
     if (Array.isArray(time.sessions)) base.time.sessions = time.sessions as string[];
     if (typeof time.funding_avoidance === "boolean")
       base.time.funding_avoidance = time.funding_avoidance;
-  }
-
-  const gen = raw.general as Record<string, unknown> | undefined;
-  if (gen && Array.isArray(gen.additional_timeframes)) {
-    base.general.additional_timeframes = gen.additional_timeframes as string[];
   }
 
   // YAML-tab dumps of a canonical strategy carry these top-level read-only fields.

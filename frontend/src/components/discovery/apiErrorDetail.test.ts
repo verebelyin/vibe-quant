@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatApiErrorDetail } from "@/components/discovery/apiErrorDetail";
-
-/** Build an error shaped like the one `customInstance` throws. */
-function apiError(status: number, body: unknown): Error {
-  const err = new Error(`API error: ${status}`) as Error & {
-    status: number;
-    body: unknown;
-  };
-  err.status = status;
-  err.body = body;
-  return err;
-}
+import { apiError } from "@/test/apiError";
 
 describe("formatApiErrorDetail", () => {
   it("returns a string detail verbatim", () => {
@@ -56,9 +46,6 @@ describe("formatApiErrorDetail", () => {
       }),
     );
     expect(out).toBe("symbols[0]: String should have at least 2 characters");
-    expect(out).toContain("symbols");
-    expect(out.startsWith("0:")).toBe(false);
-    expect(out).not.toContain("body:");
   });
 
   it("labels a nested field with the innermost string loc segment", () => {

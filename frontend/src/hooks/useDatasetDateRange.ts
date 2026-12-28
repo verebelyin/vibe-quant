@@ -7,9 +7,7 @@ export interface DatasetDateRange {
   minStart: string;
   /** Latest end_date across all symbols (YYYY-MM-DD) */
   maxEnd: string;
-  /** Per-symbol coverage items */
   items: DataCoverageItem[];
-  /** Whether the query is still loading */
   isLoading: boolean;
 }
 

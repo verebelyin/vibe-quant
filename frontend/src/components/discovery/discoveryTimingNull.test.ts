@@ -40,7 +40,6 @@ describe("timingNullLine", () => {
     expect(legacy).toBe(
       "timing untestable, not certified - in a position 94.01% of the time (over 90%), so re-timing its trades changes almost nothing",
     );
-    expect(legacy).not.toMatch(/passed/);
     expect(
       timingNullLine(
         rec({

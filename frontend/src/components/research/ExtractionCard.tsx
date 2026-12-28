@@ -151,9 +151,6 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
               to: "/strategies/$strategyId",
               params: { strategyId: String(strategyId) },
             });
-          } else {
-            const detail = (resp.data as { detail?: unknown })?.detail;
-            toast.error(typeof detail === "string" ? detail : "Promote failed");
           }
         },
         onError: () => toast.error("Promote failed"),
@@ -193,9 +190,6 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
           if (resp.status === 200) {
             toast.success("Extraction rejected");
             queryClient.invalidateQueries({ queryKey: itemKey });
-          } else {
-            const detail = (resp.data as { detail?: unknown })?.detail;
-            toast.error(typeof detail === "string" ? detail : "Reject failed");
           }
         },
         onError: () => toast.error("Reject failed"),
@@ -213,9 +207,6 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
           if (resp.status === 202) {
             toast.success("Extraction queued");
             queryClient.invalidateQueries({ queryKey: itemKey });
-          } else {
-            const detail = (resp.data as { detail?: unknown })?.detail;
-            toast.error(typeof detail === "string" ? detail : "Re-extract failed");
           }
         },
         onError: () => toast.error("Re-extract failed"),
@@ -233,9 +224,6 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
           if (resp.status === 200) {
             toast.success("Re-screen complete");
             queryClient.invalidateQueries({ queryKey: itemKey });
-          } else {
-            const detail = (resp.data as { detail?: unknown })?.detail;
-            toast.error(typeof detail === "string" ? detail : "Re-screen failed");
           }
         },
         onError: () => toast.error("Re-screen failed"),
@@ -363,7 +351,7 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
         <Button
           size="sm"
           variant="default"
-          disabled={!canPromote || promoting || isRejected}
+          disabled={!canPromote || promoting}
           onClick={handlePromote}
           title={
             canPromote
@@ -376,7 +364,7 @@ export function ExtractionCard({ extraction, itemId, index }: Props) {
         <Button
           size="sm"
           variant="outline"
-          disabled={!canReject || rejecting || isRejected || isPromoted}
+          disabled={!canReject || rejecting}
           onClick={handleReject}
         >
           {rejecting ? "Rejecting…" : "Reject"}

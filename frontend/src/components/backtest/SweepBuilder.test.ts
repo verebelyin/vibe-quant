@@ -12,7 +12,6 @@ import legacy from "./__fixtures__/legacy_ui_strategy.json";
 import {
   asFloat,
   expandParam,
-  MAX_SWEEP_COMBINATIONS,
   MAX_VALUES_PER_PARAM,
   pyRepr,
   type SweepableParam,
@@ -65,6 +64,11 @@ const range = (over: Partial<SweepParam>): SweepParam => ({
   rangeStep: 1,
   listValues: "",
   ...over,
+});
+
+const macd = (params: Record<string, unknown>) => ({
+  general: {},
+  indicators: [{ type: "MACD", params }],
 });
 
 describe("sweepableParamsFor canonical strategies (templates)", () => {
@@ -416,7 +420,6 @@ describe("sweepProblem", () => {
   it("rejects more combinations than the cap", () => {
     const wide = (key: string) =>
       range({ key, label: key, rangeMin: 1, rangeMax: 101, rangeStep: 1 });
-    expect(MAX_SWEEP_COMBINATIONS).toBe(10_000);
     expect(
       sweepProblem({ params: [wide("a"), wide("b")] }, [
         ...sweepable(true, "a"),
@@ -547,10 +550,6 @@ describe("sweepableParamsFor UI-format numeric strings mirror the translator nam
 });
 
 describe("legacy spelling conflicts compare like the translator's _conflict_key", () => {
-  const macd = (params: Record<string, unknown>) => ({
-    general: {},
-    indicators: [{ type: "MACD", params }],
-  });
   /** The conflict message for a param set, or null when the translator would not raise one. */
   const conflictOf = (params: Record<string, unknown>): string | null => {
     const problem = strategyTranslationProblem(macd(params));
@@ -589,7 +588,6 @@ describe("legacy spelling conflicts compare like the translator's _conflict_key"
 
 describe("plugin-native fast/slow/signal are the plugin's own params, not legacy aliases", () => {
   // NATIVE_CATALOG's param_schema lets the UI tell a plugin param from a MACD alias.
-  const NATIVE = NATIVE_CATALOG;
   const raw = (params: Record<string, unknown>) => ({
     general: {},
     indicators: [{ type: "TEST_NATIVE_ALIAS", params }],
@@ -597,15 +595,15 @@ describe("plugin-native fast/slow/signal are the plugin's own params, not legacy
 
   it("sweeps the plugin's own <name>_fast key, never <name>_fast_period", () => {
     expect(
-      sweepableParamsFor(raw({ fast: 0.5 }), NATIVE).map(
+      sweepableParamsFor(raw({ fast: 0.5 }), NATIVE_CATALOG).map(
         (p) => `${p.key}${p.integer ? ":int" : ":float"}`,
       ),
     ).toEqual(["test_native_alias_fast:float"]);
   });
 
   it("does not block a native float fast (the translator passes it through typed)", () => {
-    expect(strategyTranslationProblem(raw({ fast: 0.5 }), NATIVE)).toBeNull();
-    expect(strategyTranslationProblem(raw({ signal: 3 }), NATIVE)).toBeNull();
+    expect(strategyTranslationProblem(raw({ fast: 0.5 }), NATIVE_CATALOG)).toBeNull();
+    expect(strategyTranslationProblem(raw({ signal: 3 }), NATIVE_CATALOG)).toBeNull();
   });
 
   it("still folds the legacy MACD alias (no registry spec declares a native fast there)", () => {
@@ -623,12 +621,12 @@ describe("plugin-native fast/slow/signal are the plugin's own params, not legacy
 
   it("mirrors the backend's native+legacy conflict for the same indicator", () => {
     // the exact translator.py text, so both layers say the same thing about the same config
-    expect(strategyTranslationProblem(raw({ fast: 18, fast_period: 12 }), NATIVE)).toBe(
+    expect(strategyTranslationProblem(raw({ fast: 18, fast_period: 12 }), NATIVE_CATALOG)).toBe(
       "TEST_NATIVE_ALIAS sets both its native param 'fast'=18 and the legacy alias " +
         "'fast_period'=12; 'fast' is a native TEST_NATIVE_ALIAS param, not an alias of " +
         "'fast_period': remove one",
     );
-    expect(strategyTranslationProblem(raw({ signal: 3, signal_period: 9 }), NATIVE)).toBe(
+    expect(strategyTranslationProblem(raw({ signal: 3, signal_period: 9 }), NATIVE_CATALOG)).toBe(
       "TEST_NATIVE_ALIAS sets both its native param 'signal'=3 and the legacy alias " +
         "'signal_period'=9; 'signal' is a native TEST_NATIVE_ALIAS param, not an alias of " +
         "'signal_period': remove one",
@@ -640,10 +638,6 @@ describe("strategyTranslationProblem fails open while the catalog is unknown", (
   const plugin = (params: Record<string, number>) => ({
     general: {},
     indicators: [{ type: "TEST_NATIVE_ALIAS", params }],
-  });
-  const macd = (params: Record<string, number>) => ({
-    general: {},
-    indicators: [{ type: "MACD", params }],
   });
 
   it("does not false-block a plugin's native float fast (catalog loading, or the fetch failed)", () => {

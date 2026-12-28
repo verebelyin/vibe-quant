@@ -48,12 +48,7 @@ function OperandSelect({
   const isCustom = value !== "" && !operandOptions.includes(value);
 
   return (
-    <Select
-      value={isCustom ? "__custom__" : value}
-      onValueChange={(v) => {
-        if (v !== "__custom__") onChange(v);
-      }}
-    >
+    <Select value={isCustom ? "__custom__" : value} onValueChange={onChange}>
       <SelectTrigger className="h-8 text-xs">
         <SelectValue placeholder={placeholder}>{isCustom ? value : undefined}</SelectValue>
       </SelectTrigger>
@@ -295,7 +290,6 @@ function ConditionSection({
 
   const remove = (idx: number) => {
     const updated = conditions.filter((_, i) => i !== idx);
-    // Remove logic from first item
     if (updated.length > 0 && updated[0]?.logic) {
       updated[0] = { ...updated[0], logic: undefined };
     }

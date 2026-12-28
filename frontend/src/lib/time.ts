@@ -11,6 +11,19 @@ export function parseServerTimestamp(value: string | null | undefined): number |
   return Number.isNaN(ms) ? undefined : ms;
 }
 
+export function formatChartDate(ts: string): string {
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 export function formatRelative(iso: string | null | undefined, fallback = "—"): string {
   const t = parseServerTimestamp(iso);
   if (t === undefined) return fallback;

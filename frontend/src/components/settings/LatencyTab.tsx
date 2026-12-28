@@ -1,27 +1,15 @@
 import { useListLatencyPresetsApiSettingsLatencyPresetsGet } from "@/api/generated/settings/settings";
+import { SettingsQueryState } from "@/components/settings/SettingsQueryState";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 
 export function LatencyTab() {
   const query = useListLatencyPresetsApiSettingsLatencyPresetsGet();
   const presets = query.data?.data ?? [];
 
-  if (query.isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-        <p className="font-medium">Failed to load latency presets</p>
-      </div>
-    );
+  if (query.isLoading || query.isError) {
+    return <SettingsQueryState query={query} errorText="Failed to load latency presets" />;
   }
 
   if (presets.length === 0) {

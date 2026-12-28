@@ -2,6 +2,7 @@ import { Search, Trash2 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StrategyResponse } from "@/api/generated/models";
 import { useListStrategiesApiStrategiesGet } from "@/api/generated/strategies/strategies";
+import { countStoredIndicators } from "@/components/strategies/editor/canonical";
 import { StrategyCard, TYPE_META } from "@/components/ui/StrategyCard";
 import {
   Select,
@@ -21,7 +22,6 @@ const SORT_OPTIONS = [
 
 type SortKey = (typeof SORT_OPTIONS)[number]["value"];
 
-/** Derive a display label from a strategy_type value */
 function typeLabel(type: string): string {
   const meta = TYPE_META[type.toLowerCase()];
   if (meta) return meta.label;
@@ -47,7 +47,6 @@ const StrategyCardWithDelete = memo(function StrategyCardWithDelete({
   const dsl = (strategy.dsl_config ?? {}) as Record<string, unknown>;
   const timeframe = typeof dsl.timeframe === "string" ? dsl.timeframe : undefined;
   const symbols = Array.isArray(dsl.symbols) ? (dsl.symbols as string[]) : [];
-  const indicators = Array.isArray(dsl.indicators) ? dsl.indicators : [];
 
   return (
     <div className="group relative">
@@ -59,7 +58,7 @@ const StrategyCardWithDelete = memo(function StrategyCardWithDelete({
         isActive={strategy.is_active}
         timeframe={timeframe}
         symbols={symbols}
-        indicatorCount={indicators.length}
+        indicatorCount={countStoredIndicators(dsl)}
         updatedAt={strategy.updated_at}
         index={index}
         onClick={onSelect}
@@ -120,7 +119,6 @@ export function StrategyList({ onSelect, onDelete }: StrategyListProps) {
   const query = useListStrategiesApiStrategiesGet();
   const data = query.data?.data as { strategies?: StrategyResponse[] } | undefined;
 
-  // Derive unique types actually present in the data, with counts
   const presentTypes = useMemo(() => {
     if (!data?.strategies) return [];
     const counts = new Map<string, number>();
@@ -197,9 +195,7 @@ export function StrategyList({ onSelect, onDelete }: StrategyListProps) {
 
   return (
     <div className="space-y-4">
-      {/* ── Control bar ─────────────────────────────────────── */}
       <div className="flex flex-wrap items-center gap-3">
-        {/* Search */}
         <div className="relative min-w-[160px] max-w-[240px] flex-1">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3 w-3 text-white/20 pointer-events-none" />
           <input
@@ -215,7 +211,6 @@ export function StrategyList({ onSelect, onDelete }: StrategyListProps) {
           />
         </div>
 
-        {/* ── Type tabs — built from actual data ────────────── */}
         <div className="flex items-center gap-[3px]">
           <button
             type="button"
@@ -258,7 +253,6 @@ export function StrategyList({ onSelect, onDelete }: StrategyListProps) {
           })}
         </div>
 
-        {/* Sort + count */}
         <div className="flex items-center gap-2 ml-auto">
           {total > 0 && (
             <span className="font-mono text-[10px] tabular-nums text-white/22">
@@ -284,7 +278,6 @@ export function StrategyList({ onSelect, onDelete }: StrategyListProps) {
         </div>
       </div>
 
-      {/* ── Grid ─────────────────────────────────────────────── */}
       {filtered.length === 0 ? (
         <div
           className="flex flex-col items-center justify-center py-20 border border-white/[0.05] rounded-sm"

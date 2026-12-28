@@ -11,7 +11,6 @@ interface EmptyStateProps {
 export function EmptyState({ title, description, action, className }: EmptyStateProps) {
   return (
     <div className={cn("flex flex-col items-center justify-center py-16 text-center", className)}>
-      {/* Decorative ring */}
       <div className="relative mb-5">
         <div className="size-14 rounded-full border border-dashed border-muted-foreground/15" />
         <div className="absolute inset-2 rounded-full border border-muted-foreground/10" />

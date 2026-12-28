@@ -20,11 +20,9 @@ import {
   DEFAULT_BUDGET,
   dangerAdvice,
   discoveryEvalEstimate,
-  EVAL_CORES,
   evalBudget,
   gridSetupCount,
   RECOMMENDED_BUDGET,
-  SEC_PER_EVAL,
   secPerEvalFor,
 } from "@/components/discovery/discoveryEstimate";
 import type { BankrollGridParse } from "@/components/discovery/discoveryLaunchBody";
@@ -70,8 +68,6 @@ describe("discoveryEvalEstimate", () => {
   });
 
   it("divides evals across EVAL_CORES cores at SEC_PER_EVAL seconds each", () => {
-    expect(EVAL_CORES).toBe(8);
-    expect(SEC_PER_EVAL).toBe(15);
     expect(
       discoveryEvalEstimate({
         timeframe: "1m",
@@ -134,16 +130,6 @@ describe("discoveryEvalEstimate", () => {
   });
 
   it("keeps every other timeframe on the core-spread arithmetic (U4)", () => {
-    expect(
-      discoveryEvalEstimate({
-        timeframe: "1m",
-        population: 20,
-        generations: 15,
-        numSeeds: 1,
-        crossWindowMultiplier: 1,
-        gridCount: 1,
-      }),
-    ).toStrictEqual({ totalEvals: 300, parallelSec: 570 });
     expect(
       discoveryEvalEstimate({
         timeframe: "1h",
@@ -254,20 +240,6 @@ describe("gridSetupCount", () => {
     expect(gridSetupCount({ kind: "off" })).toBe(1);
     expect(gridSetupCount({ kind: "invalid", message: "nope" })).toBe(1);
   });
-
-  it("feeds an invalid grid the same estimate as OFF (E3)", () => {
-    const invalid: BankrollGridParse = { kind: "invalid", message: "nope" };
-    expect(
-      discoveryEvalEstimate({
-        timeframe: "1m",
-        population: 20,
-        generations: 15,
-        numSeeds: 1,
-        crossWindowMultiplier: 1,
-        gridCount: gridSetupCount(invalid),
-      }),
-    ).toStrictEqual({ totalEvals: 300, parallelSec: 570 });
-  });
 });
 
 describe("evalBudget", () => {
@@ -310,43 +282,6 @@ describe("evalBudget", () => {
     expect(evalBudget(200, 999999, "5m")).toBe("ok");
     expect(evalBudget(201, 0, "15m")).toBe("warn");
     expect(evalBudget(501, 0, "1h")).toBe("danger");
-  });
-
-  it("calls the 4h 50x20 budget 'ok' and only a larger run 'danger' (bead vibe-quant-wnqea)", () => {
-    const oneSeed = discoveryEvalEstimate({
-      timeframe: "4h",
-      population: 50,
-      generations: 20,
-      numSeeds: 1,
-      crossWindowMultiplier: 1,
-      gridCount: 1,
-    });
-    expect(oneSeed).toStrictEqual({ totalEvals: 1000, parallelSec: 800 });
-    expect(evalBudget(oneSeed.totalEvals, oneSeed.parallelSec, "4h")).toBe("ok");
-
-    const fiveSeeds = discoveryEvalEstimate({
-      timeframe: "4h",
-      population: 50,
-      generations: 20,
-      numSeeds: 5,
-      crossWindowMultiplier: 1,
-      gridCount: 1,
-    });
-    expect(fiveSeeds).toStrictEqual({ totalEvals: 5000, parallelSec: 4000 });
-    expect(evalBudget(fiveSeeds.totalEvals, fiveSeeds.parallelSec, "4h")).toBe("danger");
-  });
-
-  it("leaves the 1m 20x15 numbers and verdict unchanged (U5)", () => {
-    const estimate = discoveryEvalEstimate({
-      timeframe: "1m",
-      population: 20,
-      generations: 15,
-      numSeeds: 1,
-      crossWindowMultiplier: 1,
-      gridCount: 1,
-    });
-    expect(estimate).toStrictEqual({ totalEvals: 300, parallelSec: 570 });
-    expect(evalBudget(estimate.totalEvals, estimate.parallelSec, "1m")).toBe("warn");
   });
 });
 

@@ -1,12 +1,6 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { CommentsList } from "@/components/research/CommentsList";
-
-interface Comment {
-  author?: string | null;
-  body?: string | null;
-  score?: number | null;
-}
+import { type Comment, CommentsList } from "@/components/research/CommentsList";
 
 interface Props {
   body: string | null;

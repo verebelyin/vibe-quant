@@ -274,11 +274,8 @@ function conflictKey(value: unknown): number | string {
 function intParamProblem(type: string, field: string, value: unknown): string | null {
   const shown = typeof value === "string" ? `'${value}'` : `${value}`;
   const problem = (reason: string) => `${type} param '${field}'=${shown} ${reason}`;
-  let num: number;
-  if (typeof value === "number") num = value;
-  else if (typeof value === "string" && DECIMAL.test(value.trim())) num = Number(value);
-  else return problem("must be a number");
-  if (!Number.isFinite(num)) return problem("must be a number");
+  const num = asFloat(value);
+  if (num === null) return problem("must be a number");
   if (!Number.isInteger(num)) return problem("must be a whole number");
   return null;
 }
@@ -407,8 +404,6 @@ export function expandParam(p: SweepParam): number[] {
       const vals = listNumbers(p);
       return vals.length > MAX_VALUES_PER_PARAM ? [] : vals;
     }
-    default:
-      return [];
   }
 }
 
@@ -450,18 +445,15 @@ export function sweepToPayload(sweep: SweepConfig): Record<string, number[]> {
 }
 
 interface SweepBuilderProps {
-  /** Strategy params to sweep (from sweepableParamsFor) */
   params: SweepableParam[];
-  /** Callback when sweep config changes */
   onChange: (config: SweepConfig) => void;
-  /** Current sweep config */
   value: SweepConfig;
 }
 
 const PRESETS = {
-  quick: { label: "Quick Scan", description: "3 values per range param" },
-  fine: { label: "Fine Grid", description: "10+ values per range param" },
-  custom: { label: "Custom", description: "Manual configuration" },
+  quick: { label: "Quick Scan" },
+  fine: { label: "Fine Grid" },
+  custom: { label: "Custom" },
 } as const;
 
 type PresetKey = keyof typeof PRESETS;
@@ -550,7 +542,6 @@ export function SweepBuilder({ params: indicatorParams, onChange, value }: Sweep
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold text-foreground">Parameter Sweep</h3>
@@ -574,7 +565,6 @@ export function SweepBuilder({ params: indicatorParams, onChange, value }: Sweep
         </div>
       </div>
 
-      {/* Initialize if empty */}
       {value.params.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-6">
           <p className="text-sm text-muted-foreground">
@@ -681,7 +671,6 @@ export function SweepBuilder({ params: indicatorParams, onChange, value }: Sweep
         </div>
       )}
 
-      {/* Combo warning */}
       {totalCombos > 1000 && !problem && (
         <div className="rounded-md border border-yellow-600 bg-yellow-600/10 px-3 py-2">
           <p className="text-sm text-yellow-600">

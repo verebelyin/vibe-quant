@@ -9,17 +9,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { formatChartDate } from "@/lib/time";
 import type { EquityCurvePoint } from "../../api/generated/models/equityCurvePoint";
 
 export interface EquityCurveChartProps {
   data: EquityCurvePoint[];
   height?: number;
   className?: string;
-}
-
-function formatDate(ts: string): string {
-  const d = new Date(ts);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function formatCurrency(value: number): string {
@@ -80,7 +76,7 @@ export default function EquityCurveChart({ data, height = 300, className }: Equi
           <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
           <XAxis
             dataKey="timestamp"
-            tickFormatter={formatDate}
+            tickFormatter={formatChartDate}
             stroke="hsl(var(--muted-foreground))"
             fontSize={12}
             tickLine={false}

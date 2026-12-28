@@ -8,22 +8,16 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-
-export interface SweepScatterPoint {
-  sharpe_ratio: number;
-  max_drawdown: number;
-  total_return: number;
-  is_pareto_optimal: boolean;
-}
+import type { ParetoPoint } from "./ParetoSurface3D";
 
 export interface SweepScatterChartProps {
-  data: SweepScatterPoint[];
+  data: ParetoPoint[];
   height?: number;
   className?: string;
 }
 
 interface TooltipPayloadEntry {
-  payload: SweepScatterPoint;
+  payload: ParetoPoint;
 }
 
 function CustomTooltip({ active, payload }: { active?: boolean; payload?: TooltipPayloadEntry[] }) {
@@ -93,7 +87,7 @@ export default function SweepScatterChart({
           {/* Bubble size = |return| so losing combos stay visible (negative values
               fell below the domain and vanished). */}
           <ZAxis
-            dataKey={(d: SweepScatterPoint) => Math.abs(d.total_return)}
+            dataKey={(d: ParetoPoint) => Math.abs(d.total_return)}
             range={[40, 400]}
             domain={[0, maxReturn]}
           />

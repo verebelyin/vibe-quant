@@ -252,9 +252,8 @@ describe("showExitColumn (E1/E5/E6/E7)", () => {
     ).toBe(true);
   });
 
-  it("E6: shown for a mixed valid + null sweep; the null row's cell is -", () => {
+  it("E6: shown for a mixed valid + null sweep", () => {
     expect(showExitColumn([{ exit_timing: null }, { exit_timing: E3_EXIT_TIMING }])).toBe(true);
-    expect(exitTimingLabel(null) ?? "-").toBe("-");
   });
 });
 

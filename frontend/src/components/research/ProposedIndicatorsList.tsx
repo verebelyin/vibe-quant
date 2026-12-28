@@ -10,7 +10,7 @@ import { scaffoldErrorDetail } from "@/components/research/scaffoldError";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-interface ProposedIndicator {
+export interface ProposedIndicator {
   name?: unknown;
   display_name?: unknown;
   description?: unknown;
@@ -31,7 +31,7 @@ function asString(v: unknown): string | null {
   return typeof v === "string" && v.trim().length > 0 ? v : null;
 }
 
-function parseProposals(json: string | null | undefined): ProposedIndicator[] {
+export function parseProposals(json: string | null | undefined): ProposedIndicator[] {
   if (!json) return [];
   try {
     const parsed: unknown = JSON.parse(json);
@@ -184,12 +184,10 @@ function ProposalRow({
     toast.success(`Copied "${suggestedName}"`);
   };
 
-  // vscode://file/ link only works for absolute paths — server returns a
-  // workspace-relative path, so prefix the project root if we can guess.
   const pluginPath = scaffold?.plugin_path ?? null;
-  const vscodeUrl = pluginPath
-    ? `vscode://file/${pluginPath.startsWith("/") ? pluginPath : `${window.location.pathname.startsWith("/") ? "" : ""}${pluginPath}`}`
-    : null;
+  // vscode://file/ needs an absolute path; for a plugin inside the workspace the
+  // server returns a workspace-relative one, so that link may not open.
+  const vscodeUrl = pluginPath ? `vscode://file/${pluginPath}` : null;
 
   return (
     <li className="flex flex-col gap-2 text-xs border-t border-amber-500/20 first:border-t-0 first:pt-0 pt-3">

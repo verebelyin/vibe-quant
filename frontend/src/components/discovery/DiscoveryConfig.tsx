@@ -46,6 +46,7 @@ import {
   type SizingMode,
   sizingProblems,
 } from "@/lib/sizing";
+import { formatElapsed } from "@/lib/time";
 import { formatApiErrorDetail } from "./apiErrorDetail";
 import {
   budgetFor,
@@ -196,16 +197,14 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
     ...(sizingMode === "atr" ? atrSizingProblems(atrPeriod, atrMultiplier) : []),
   ];
 
-  const symbolCount = symbols.split(",").filter((s) => s.trim() !== "").length;
+  const symbolList = symbols
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const symbolCount = symbolList.length;
   // Pooled needs 2+ coins and the NT evaluator (the launch sends no evaluator key, so the
   // effective one is the API default "nt"); the form refuses with the API's own texts.
-  const symbolAggIssues = symbolAggProblems(
-    symbols
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-    symbolAgg,
-  );
+  const symbolAggIssues = symbolAggProblems(symbolList, symbolAgg);
 
   const indicatorPoolQuery = useGetIndicatorPoolApiDiscoveryIndicatorPoolGet();
   const launchMutation = useLaunchDiscoveryApiDiscoveryLaunchPost();
@@ -226,7 +225,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
 
   const selectedSeedJob = completedJobs.find((j) => String(j.run_id) === seedRunId);
 
-  // Auto-populate dates: default to last 3 months of available data
   useEffect(() => {
     if (!endDate && datasetRange.maxEnd) setEndDate(datasetRange.maxEnd);
     if (!startDate && datasetRange.maxEnd) {
@@ -279,10 +277,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
     setTimeframe(next);
   }
 
-  const symbolList = symbols
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
   // The body the launch sends; the power preflight asks about exactly this body.
   const launchBody =
     maxPos === "" || riskPct === ""
@@ -348,9 +342,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
       toast.error("Enter at least one symbol");
       return;
     }
-    if (maxPos === "" || riskPct === "" || sizingIssues.length > 0) return;
-    if (symbolAggIssues.length > 0) return;
-    if (crossWindowMinSharpeIssue !== null) return;
     if (eliteCount >= population) {
       toast.error("Elite count must be less than population size");
       return;
@@ -399,7 +390,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
 
   return (
     <div className="space-y-6">
-      {/* GA Parameters */}
       <div className="space-y-4 rounded-lg border border-border bg-card p-4">
         <h3 className="text-sm font-semibold uppercase tracking-wider text-foreground">
           GA Parameters
@@ -503,7 +493,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
         </div>
       </div>
 
-      {/* Indicator Pool */}
       <div className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-foreground">
@@ -551,7 +540,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
         </div>
       </div>
 
-      {/* Target Config */}
       <div className="space-y-4 rounded-lg border border-border bg-card p-4">
         <h3 className="text-sm font-semibold uppercase tracking-wider text-foreground">
           Target Config
@@ -645,7 +633,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
             <p className="text-muted-foreground">Power: {preflight.message}</p>
           )}
         </div>
-        {/* Fee schedule (bd vibe-quant-2gyk1.4): BNB-discounted rates */}
         <div className="flex items-center gap-2">
           <Checkbox
             id="disc-bnb-discount"
@@ -893,7 +880,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
         </div>
       </div>
 
-      {/* Overfitting & Robustness */}
       <div className="rounded-lg border border-border bg-card">
         <button
           type="button"
@@ -1277,7 +1263,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
         )}
       </div>
 
-      {/* ETA Estimate + Runtime Warning */}
       {(() => {
         const crossWindowMultiplier = Math.max(1, parsedCrossWindowMonths.length);
         const { totalEvals, parallelSec } = discoveryEvalEstimate({
@@ -1288,13 +1273,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
           crossWindowMultiplier,
           gridCount: gridSetupCount(bankrollGrid),
         });
-        const fmt = (s: number) => {
-          if (s < 60) return `${s}s`;
-          if (s < 3600) return `${Math.round(s / 60)}m`;
-          const h = Math.floor(s / 3600);
-          const m = Math.round((s % 3600) / 60);
-          return m > 0 ? `${h}h ${m}m` : `${h}h`;
-        };
         const budget = evalBudget(totalEvals, parallelSec, timeframe);
         const danger = budget === "danger";
         const warn = budget === "warn";
@@ -1312,21 +1290,23 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
                   {totalEvals.toLocaleString()}
                 </span>
               </span>
-              <span>~{fmt(secPerEvalFor(timeframe))}/eval</span>
+              <span>~{formatElapsed(secPerEvalFor(timeframe))}/eval</span>
             </div>
             <div className="mt-1 flex items-center justify-between">
               <span>
                 Parallel ({EVAL_CORES} cores):{" "}
-                <span className="font-mono font-semibold text-foreground">{fmt(parallelSec)}</span>
+                <span className="font-mono font-semibold text-foreground">
+                  {formatElapsed(parallelSec)}
+                </span>
               </span>
             </div>
             {danger && (
               <p className="mt-1.5 text-[10px] font-medium text-red-300">
-                {totalEvals.toLocaleString()} evals = ~{fmt(parallelSec)} runtime.{" "}
+                {totalEvals.toLocaleString()} evals = ~{formatElapsed(parallelSec)} runtime.{" "}
                 {dangerAdvice(timeframe)}
               </p>
             )}
-            {warn && !danger && (
+            {warn && (
               <p className="mt-1 text-[10px]">
                 Consider reducing population or generations for faster iteration.
               </p>
@@ -1335,7 +1315,6 @@ export function DiscoveryConfig({ onConvergenceChange }: DiscoveryConfigProps) {
         );
       })()}
 
-      {/* Launch */}
       <Button
         type="button"
         className="w-full py-3 font-semibold"

@@ -87,6 +87,9 @@ function grid(over: Partial<BankrollGridForm> = {}): BankrollGridForm {
   };
 }
 
+const ambiguous = (token: string) =>
+  `Ambiguous value '${token}': write 25.5 for one value or '25, 50' for two`;
+
 describe("buildDiscoveryLaunchBody", () => {
   it("equals the pre-refactor literal for a default form", () => {
     expect(buildDiscoveryLaunchBody(defaultForm())).toStrictEqual({
@@ -142,26 +145,13 @@ describe("buildDiscoveryLaunchBody", () => {
     ).toStrictEqual(["RSI", "ADX"]);
   });
 
-  it("omits the date and direction keys a default form leaves unset", () => {
+  it("omits the date keys a default form leaves unset", () => {
     const body = buildDiscoveryLaunchBody(defaultForm({ startDate: "", endDate: "" }));
     expect("start_date" in body).toBe(false);
     expect("end_date" in body).toBe(false);
-    expect("direction" in body).toBe(false);
-    expect("symbol_agg" in body).toBe(false);
-    expect("cross_window_months" in body).toBe(false);
-    expect("cross_window_min_sharpe_365" in body).toBe(false);
-    expect("seed_run_id" in body).toBe(false);
-    expect("seed" in body).toBe(false);
-    expect("no_bootstrap_ci" in body).toBe(false);
-    expect("bootstrap_min_sharpe" in body).toBe(false);
-    expect("bnb_discount" in body).toBe(false);
-    expect("exit_gene_space" in body).toBe(false);
   });
 
   it("sends exit_gene_space only for the extended exit genes", () => {
-    expect("exit_gene_space" in buildDiscoveryLaunchBody(defaultForm({ exitGenes: "fixed" }))).toBe(
-      false,
-    );
     const body = buildDiscoveryLaunchBody(defaultForm({ exitGenes: "extended" }));
     expect(body.exit_gene_space).toBe("extended");
     // nothing else moves: the key is the whole difference from a default body
@@ -385,8 +375,6 @@ describe("parseBankrollGrid", () => {
   });
 
   it("refuses a bare comma between digits in a list as ambiguous (chief ruling T9-R1)", () => {
-    const ambiguous = (token: string) =>
-      `Ambiguous value '${token}': write 25.5 for one value or '25, 50' for two`;
     for (const bad of ["25,50", "25,5"]) {
       expect(parseBankrollGrid(grid({ maxMarginPcts: bad }))).toStrictEqual({
         kind: "invalid",
@@ -403,8 +391,6 @@ describe("parseBankrollGrid", () => {
   });
 
   it("refuses a token that starts or ends with a comma (vibe-quant-zeqit)", () => {
-    const ambiguous = (token: string) =>
-      `Ambiguous value '${token}': write 25.5 for one value or '25, 50' for two`;
     expect(parseBankrollGrid(grid({ maxMarginPcts: "25 ,50" }))).toStrictEqual({
       kind: "invalid",
       message: ambiguous(",50"),

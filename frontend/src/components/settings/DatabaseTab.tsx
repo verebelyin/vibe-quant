@@ -1,31 +1,18 @@
 import { useGetDatabaseInfoApiSettingsDatabaseGet } from "@/api/generated/settings/settings";
+import { SettingsQueryState } from "@/components/settings/SettingsQueryState";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 
 export function DatabaseTab() {
   const query = useGetDatabaseInfoApiSettingsDatabaseGet();
   const info = query.data?.data;
 
-  if (query.isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-        <p className="font-medium">Failed to load database info</p>
-      </div>
-    );
+  if (query.isLoading || query.isError) {
+    return <SettingsQueryState query={query} errorText="Failed to load database info" />;
   }
 
   return (
     <div className="space-y-6">
-      {/* Current DB info */}
       <Card className="py-4">
         <CardContent>
           <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">

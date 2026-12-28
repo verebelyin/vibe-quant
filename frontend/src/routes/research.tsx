@@ -17,15 +17,6 @@ import {
   useResearchStore,
 } from "@/stores/researchStore";
 
-const VALID_SORTS: ResearchSort[] = [
-  "newest_scraped",
-  "newest_posted",
-  "highest_score",
-  "highest_confidence",
-  "credibility",
-  "screen_sharpe",
-];
-
 const STATUS_OPTIONS: { value: ResearchStatusFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "pending", label: "Pending" },
@@ -44,6 +35,8 @@ const SORT_OPTIONS: { value: ResearchSort; label: string }[] = [
   { value: "credibility", label: "Highest credibility" },
   { value: "screen_sharpe", label: "Highest screen Sharpe" },
 ];
+
+const VALID_SORTS: ResearchSort[] = SORT_OPTIONS.map((o) => o.value);
 
 export function ResearchPage() {
   const source = useResearchStore((s) => s.source);

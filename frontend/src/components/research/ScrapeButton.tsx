@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { apiErrorDetail } from "@/api/client";
 import {
   getGetLatestScrapeApiResearchScrapeLatestGetQueryKey,
   getListItemsApiResearchItemsGetQueryKey,
@@ -27,10 +28,7 @@ export function ScrapeButton({ source }: Props) {
         }
       },
       onError: (err) => {
-        const detail =
-          (err as { response?: { data?: { detail?: string } } }).response?.data?.detail ??
-          "Failed to start scrape";
-        toast.error(typeof detail === "string" ? detail : "Failed to start scrape");
+        toast.error(apiErrorDetail(err) ?? "Failed to start scrape");
       },
     },
   });

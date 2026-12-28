@@ -16,6 +16,8 @@ function run(over: Partial<NonNullable<ChipRun>> = {}): ChipRun {
   return { run_mode: "screening", symbols: ["BTCUSDT"], parameters: {}, ...over };
 }
 
+const notes = (payload: unknown) => JSON.stringify(payload);
+
 describe("sizingChipForRun", () => {
   it("single symbol", () => {
     // A legacy row (no stored sizing keys) is marked "(default)".
@@ -66,7 +68,6 @@ describe("sizingChipForRun", () => {
  * present but unreadable value is refused rather than silently defaulted.
  */
 describe("sizingChipForRun notes.sizing fallback", () => {
-  const notes = (payload: unknown) => JSON.stringify(payload);
   const discovery = run({ run_mode: "discovery" });
 
   it("reads the discovery run's recorded sizing", () => {
@@ -126,7 +127,6 @@ describe("sizingChipForRun notes.sizing fallback", () => {
  * them after the sizing label.
  */
 describe("sizingChipForRun notes.margin_limit", () => {
-  const notes = (payload: unknown) => JSON.stringify(payload);
   const validation = run({ run_mode: "validation" });
 
   it("appends the limit and the refused count of a validation run", () => {
@@ -194,8 +194,6 @@ describe("sizingChipForRun notes.margin_limit", () => {
  * The refused count stays validation-only.
  */
 describe("sizingChipForRun margin limit by run type", () => {
-  const notes = (payload: unknown) => JSON.stringify(payload);
-
   it("screening: reads parameters.max_margin_pct with no notes", () => {
     expect(sizingChipForRun(run({ parameters: { max_margin_pct: 0.5 } }), null)).toBe(
       "Max exposure 0.5× · Risk 2% (default) · Max margin 50%",
@@ -250,7 +248,6 @@ describe("sizingChipForRun margin limit by run type", () => {
  * A risk run's label stays byte-identical.
  */
 describe("sizingChipForRun ATR sizing", () => {
-  const notes = (payload: unknown) => JSON.stringify(payload);
   const atr = { sizing_mode: "atr", sizing_atr_period: 14, sizing_atr_multiplier: 2 };
 
   it("names the mode from a form-launched run's parameters", () => {

@@ -9,6 +9,7 @@ import {
 } from "@/api/generated/results/results";
 import ParetoSurface3D from "@/components/charts/ParetoSurface3D";
 import SweepScatterChart from "@/components/charts/SweepScatterChart";
+import { downloadBlob } from "@/components/results/ExportPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -140,16 +141,7 @@ export function filterSweeps(
 }
 
 function exportSweepCsv(sweeps: SweepResultResponse[], runId: number) {
-  const csvContent = sweepCsvContent(sweeps);
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `sweep_run_${runId}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadBlob(sweepCsvContent(sweeps), `sweep_run_${runId}.csv`, "text/csv;charset=utf-8;");
 }
 
 function SweepSkeleton() {
@@ -224,16 +216,9 @@ export function SweepAnalysis({ runId }: SweepAnalysisProps) {
       mutation.mutate(
         { data: validation.body },
         {
-          onSuccess: () => {
-            toast.success("Validation launched");
-            setPendingValidations((prev) => {
-              const next = new Set(prev);
-              next.delete(sweepId);
-              return next;
-            });
-          },
-          onError: () => {
-            toast.error("Failed to launch validation");
+          onSuccess: () => toast.success("Validation launched"),
+          onError: () => toast.error("Failed to launch validation"),
+          onSettled: () => {
             setPendingValidations((prev) => {
               const next = new Set(prev);
               next.delete(sweepId);
@@ -422,29 +407,22 @@ export function SweepAnalysis({ runId }: SweepAnalysisProps) {
                 </TableCell>
                 <TableCell>
                   <div className="flex gap-1">
-                    {sweep.passed_deflated_sharpe != null && (
-                      <Badge
-                        variant={sweep.passed_deflated_sharpe ? "default" : "destructive"}
-                        className="text-[10px]"
-                      >
-                        DSR
-                      </Badge>
-                    )}
-                    {sweep.passed_walk_forward != null && (
-                      <Badge
-                        variant={sweep.passed_walk_forward ? "default" : "destructive"}
-                        className="text-[10px]"
-                      >
-                        WF
-                      </Badge>
-                    )}
-                    {sweep.passed_purged_kfold != null && (
-                      <Badge
-                        variant={sweep.passed_purged_kfold ? "default" : "destructive"}
-                        className="text-[10px]"
-                      >
-                        KF
-                      </Badge>
+                    {(
+                      [
+                        ["DSR", sweep.passed_deflated_sharpe],
+                        ["WF", sweep.passed_walk_forward],
+                        ["KF", sweep.passed_purged_kfold],
+                      ] as const
+                    ).map(([label, passed]) =>
+                      passed != null ? (
+                        <Badge
+                          key={label}
+                          variant={passed ? "default" : "destructive"}
+                          className="text-[10px]"
+                        >
+                          {label}
+                        </Badge>
+                      ) : null,
                     )}
                   </div>
                 </TableCell>

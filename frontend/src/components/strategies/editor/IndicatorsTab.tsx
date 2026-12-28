@@ -30,7 +30,6 @@ interface CatalogDisplayEntry {
   category: string;
   defaultParams: Record<string, number>;
   isProposed: boolean;
-  sourceFile: string | null;
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -239,7 +238,6 @@ export function IndicatorsTab({ config, onConfigChange }: IndicatorsTabProps) {
       category: api.category || "other",
       defaultParams: api.default_params,
       isProposed: api.is_proposed,
-      sourceFile: api.source_file,
     }));
     const cats = catalogQuery.data.data.categories ?? [];
     return { catalog: items, categories: cats };

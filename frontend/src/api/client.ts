@@ -1,5 +1,3 @@
-const BASE_URL = ""; // Proxy handles /api prefix
-
 /**
  * Error thrown by {@link customInstance} on any non-2xx response. Carries the
  * numeric HTTP status and the parsed response body so callers can render
@@ -34,9 +32,10 @@ export function apiErrorDetail(error: unknown): string | undefined {
 /**
  * Custom fetch instance for orval 8 generated hooks.
  * Orval 8 calls this as customInstance<T>(url, init).
+ * The generated URLs are relative (`/api/...`); in dev the Vite proxy forwards them.
  */
 export const customInstance = async <T>(url: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(`${BASE_URL}${url}`, {
+  const response = await fetch(url, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -67,5 +66,3 @@ export const customInstance = async <T>(url: string, init?: RequestInit): Promis
   const data = await response.json();
   return { data, status: response.status } as T;
 };
-
-export default customInstance;

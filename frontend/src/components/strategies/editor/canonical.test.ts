@@ -6,7 +6,6 @@
 import { describe, expect, it } from "vitest";
 import templates from "./__fixtures__/templates.json";
 import {
-  countStoredIndicators,
   DIRECTIONAL_RISK_KEYS,
   maxBarsInTradeProblem,
   saveGuardMessage,
@@ -37,10 +36,6 @@ const byName = (n: string): Dict => {
 const asDict = (v: unknown): Dict => v as Dict;
 
 describe("parseDslConfig on canonical StrategyDSL", () => {
-  it("has all 12 templates", () => {
-    expect(TEMPLATES).toHaveLength(12);
-  });
-
   it.each(TEMPLATES.map((t) => [t.name, t.dsl_config] as const))(
     "%s: indicators, conditions, risk and timeframe are read",
     (_name, raw) => {
@@ -178,7 +173,6 @@ describe("max_bars_in_trade time exit", () => {
     const cfg = parseDslConfig(raw);
     expect(cfg.risk.max_bars_in_trade).toBe(12);
     expect(toCanonicalDsl(cfg, raw, parseDslConfig(raw))).toEqual(raw);
-    expect(asDict(toCanonicalDsl(cfg, raw, parseDslConfig(raw))).max_bars_in_trade).toBe(12);
 
     const base = parseDslConfig(raw);
     const cleared = parseDslConfig(raw);
@@ -474,7 +468,6 @@ describe("saveGuardMessage", () => {
   it("blocks an untouched save when the editor read fewer indicators than stored", () => {
     const stored = { indicators: { a: { type: "EMA" }, b: { type: "RSI" } } };
     const lossy = emptyDslConfig(); // what the old parser returned for canonical input
-    expect(countStoredIndicators(stored)).toBe(2);
     expect(saveGuardMessage(stored, lossy, lossy, false)).toMatch(/read 0 of 2 stored indicators/);
   });
 

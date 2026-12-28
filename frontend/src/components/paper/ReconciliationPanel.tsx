@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { apiErrorDetail } from "@/api/client";
 import type { ReconciliationResponse } from "@/api/generated/models";
 import { useReconcilePaperSessionApiReconciliationPaperSessionIdGet } from "@/api/generated/reconciliation/reconciliation";
 import { LoadingSpinner, MetricCard } from "@/components/ui";
@@ -46,11 +47,8 @@ export function ReconciliationPanel() {
 
   const data = query.data?.status === 200 ? (query.data.data as ReconciliationResponse) : null;
   let err: string | null = null;
-  if (query.data && query.data.status !== 200) {
-    const detail = (query.data as unknown as { data?: { detail?: unknown } }).data?.detail;
-    err = typeof detail === "string" ? detail : "Reconciliation failed";
-  } else if (query.error instanceof Error) {
-    err = query.error.message;
+  if (query.error instanceof Error) {
+    err = apiErrorDetail(query.error) ?? query.error.message;
   }
 
   return (

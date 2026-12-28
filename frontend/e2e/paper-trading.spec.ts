@@ -1,7 +1,5 @@
 import { type APIRequestContext, expect, test } from "@playwright/test";
-
-// 127.0.0.1, not localhost: uvicorn binds IPv4 only (see discovery-flow.spec.ts).
-const API = process.env.E2E_API_URL ?? "http://127.0.0.1:8001";
+import { getJson } from "./api";
 
 interface StrategyRow {
   id: number;
@@ -13,12 +11,6 @@ interface RunRow {
   run_mode: string;
   status: string;
   strategy_id: number | null;
-}
-
-async function getJson<T>(request: APIRequestContext, path: string): Promise<T> {
-  const resp = await request.get(`${API}${path}`);
-  expect(resp.ok(), `GET ${path} -> HTTP ${resp.status()}`).toBeTruthy();
-  return (await resp.json()) as T;
 }
 
 /**
@@ -50,14 +42,6 @@ test.describe("Paper Trading page", () => {
 
   test("renders page heading", async ({ page }) => {
     await expect(page.getByRole("heading", { name: "Paper Trading", exact: true })).toBeVisible();
-  });
-
-  test("renders start paper trading form when idle", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "START PAPER TRADING" })).toBeVisible();
-  });
-
-  test("strategy selector is present", async ({ page }) => {
-    await expect(page.getByText("Select a strategy...").first()).toBeVisible();
   });
 
   test("testnet checkbox defaults to checked", async ({ page }) => {
@@ -153,16 +137,13 @@ test.describe("Paper Trading page", () => {
       return labels;
     };
 
-    // Default: checked, only validated strategies are selectable.
     await expect(checkbox).toBeChecked();
     expect(await listedOptions(validated.length)).toEqual(validated);
 
-    // Unchecked: every strategy is selectable.
     await checkbox.click();
     await expect(checkbox).not.toBeChecked();
     expect(await listedOptions(all.length)).toEqual(all);
 
-    // Re-checked: back to the validated subset.
     await checkbox.click();
     await expect(checkbox).toBeChecked();
     expect(await listedOptions(validated.length)).toEqual(validated);

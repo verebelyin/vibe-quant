@@ -15,23 +15,15 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
     onConfigChange({ ...config, time: { ...config.time, ...patch } });
   };
 
-  const toggleDay = (day: string) => {
-    const current = config.time.trading_days ?? [];
-    const next = current.includes(day) ? current.filter((d) => d !== day) : [...current, day];
-    updateTime({ trading_days: next.length > 0 ? next : undefined });
-  };
-
-  const toggleSession = (session: string) => {
-    const current = config.time.sessions ?? [];
-    const next = current.includes(session)
-      ? current.filter((s) => s !== session)
-      : [...current, session];
-    updateTime({ sessions: next.length > 0 ? next : undefined });
+  const toggle = (key: "trading_days" | "sessions", item: string) => {
+    const current = config.time[key] ?? [];
+    const next = current.includes(item) ? current.filter((v) => v !== item) : [...current, item];
+    const value = next.length > 0 ? next : undefined;
+    updateTime(key === "trading_days" ? { trading_days: value } : { sessions: value });
   };
 
   return (
     <div className="space-y-6">
-      {/* Trading Hours */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Trading Hours (UTC)</h3>
         <div className="grid grid-cols-2 gap-4">
@@ -77,7 +69,6 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
         )}
       </div>
 
-      {/* Trading Days */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Trading Days</h3>
         <div className="flex flex-wrap gap-4">
@@ -86,7 +77,7 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
               <Checkbox
                 id={`day-${day}`}
                 checked={(config.time.trading_days ?? []).includes(day)}
-                onCheckedChange={() => toggleDay(day)}
+                onCheckedChange={() => toggle("trading_days", day)}
               />
               <Label htmlFor={`day-${day}`} className="text-sm font-normal">
                 {day.slice(0, 3)}
@@ -96,7 +87,6 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
         </div>
       </div>
 
-      {/* Sessions */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Session Filters</h3>
         <div className="flex flex-wrap gap-4">
@@ -106,7 +96,7 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
                 id={`session-${session}`}
                 disabled={canonical}
                 checked={(config.time.sessions ?? []).includes(session)}
-                onCheckedChange={() => toggleSession(session)}
+                onCheckedChange={() => toggle("sessions", session)}
               />
               <Label htmlFor={`session-${session}`} className="text-sm font-normal">
                 {session}
@@ -121,7 +111,6 @@ export function TimeTab({ config, onConfigChange, canonical = false }: TimeTabPr
         )}
       </div>
 
-      {/* Funding avoidance */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Funding Rate</h3>
         <div className="flex items-center gap-2">

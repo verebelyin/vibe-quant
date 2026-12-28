@@ -29,7 +29,6 @@ export interface LeveragePayload {
   leverage?: number;
 }
 
-/** Mode fields to spread into a launch request: {} when off, else the mode. */
 export function liquidationPayload(mode: LiquidationMode): LiquidationPayload {
   if (mode === "off") return {};
   return { liquidation_mode: mode };

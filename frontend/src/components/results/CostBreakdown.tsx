@@ -27,7 +27,7 @@ interface CostRow {
   barClass: string;
 }
 
-function formatUsd(value: number | null | undefined): string {
+export function formatUsd(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "N/A";
   return `$${Math.abs(value).toFixed(2)}`;
 }

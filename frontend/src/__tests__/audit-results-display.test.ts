@@ -5,21 +5,9 @@ import { describe, expect, it } from "vitest";
 import type { BacktestResultResponse } from "@/api/generated/models";
 import type { TradeResponse } from "@/api/generated/models/tradeResponse";
 import { buildHistogram, histogramRange } from "@/components/charts/TradeDistributionChart";
-import { getBestWorst } from "@/components/results/ComparisonView";
 import { computeDirectionStats } from "@/components/results/LongShortSplit";
 import { overallVerdict, overfittingChecks } from "@/components/results/OverfittingBadges";
 import { computeYearlyReturns } from "@/components/results/YearlyReturnsChart";
-
-describe("ComparisonView best/worst for lower-is-better metrics", () => {
-  it("smallest max drawdown is best", () => {
-    const runs = [
-      { run_id: 1, max_drawdown: 0.2 },
-      { run_id: 2, max_drawdown: 0.05 },
-      { run_id: 3, max_drawdown: 0.1 },
-    ] as unknown as BacktestResultResponse[];
-    expect(getBestWorst(runs, "max_drawdown", false)).toEqual({ bestId: 2, worstId: 1 });
-  });
-});
 
 describe("LongShortSplit counts backend 'LONG'/'SHORT' trades", () => {
   it("matches case-insensitively", () => {

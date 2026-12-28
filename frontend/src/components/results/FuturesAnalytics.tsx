@@ -1,5 +1,6 @@
 import type { BacktestResultResponse } from "@/api/generated/models";
 import { useGetRunSummaryApiResultsRunsRunIdGet } from "@/api/generated/results/results";
+import { formatUsd } from "@/components/results/CostBreakdown";
 import { LoadingSpinner } from "@/components/ui";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatSignedUsd, grossPnlUsd, netPnlUsd } from "@/lib/metrics";
@@ -7,10 +8,6 @@ import { cn } from "@/lib/utils";
 
 interface FuturesAnalyticsProps {
   runId: number;
-}
-
-function formatUsd(value: number): string {
-  return `$${Math.abs(value).toFixed(2)}`;
 }
 
 interface CostSegment {

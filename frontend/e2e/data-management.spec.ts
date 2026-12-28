@@ -16,10 +16,7 @@ test.describe("Data Management page", () => {
   });
 
   test("renders the symbol coverage table", async ({ page }) => {
-    // GET /api/data/coverage walks the full archive and was once the reason this
-    // spec lived in its own project; it now runs in the API threadpool
-    // (vibe-quant-11uqu), so it no longer blocks the event loop. Allow a
-    // generous timeout for the cold archive scan under parallel load.
+    // GET /api/data/coverage walks the full archive: allow for the cold scan under parallel load.
     test.setTimeout(60_000);
     await expect(page.getByRole("heading", { name: "Symbol Coverage" })).toBeVisible({
       timeout: 55_000,

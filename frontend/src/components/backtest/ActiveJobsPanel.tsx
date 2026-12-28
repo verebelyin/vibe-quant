@@ -76,16 +76,11 @@ export function ActiveJobsPanel() {
     },
   });
 
-  const jobs: JobStatusResponse[] = useMemo(() => {
-    if (!jobsResp) return [];
-    if (jobsResp.status === 200) return jobsResp.data;
-    return [];
-  }, [jobsResp]);
+  const jobs: JobStatusResponse[] = useMemo(() => jobsResp?.data ?? [], [jobsResp]);
 
   const hasStale = useMemo(() => jobs.some(isStaleJob), [jobs]);
   const indicator = WS_INDICATOR[wsStatus];
 
-  // Auto-cleanup stale jobs
   const cleanupTriggered = useRef(false);
   useEffect(() => {
     if (hasStale && !cleanupMutation.isPending && !cleanupTriggered.current) {
@@ -99,7 +94,6 @@ export function ActiveJobsPanel() {
 
   return (
     <div className="rounded-lg border border-border bg-background p-4">
-      {/* Header */}
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">Active Jobs</h2>
@@ -122,7 +116,6 @@ export function ActiveJobsPanel() {
         )}
       </div>
 
-      {/* Table */}
       {isLoading ? (
         <p className="text-xs text-muted-foreground">Loading jobs...</p>
       ) : jobs.length === 0 ? (

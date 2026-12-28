@@ -3,7 +3,6 @@ export * from './data/data';
 export * from './default/default';
 export * from './discovery/discovery';
 export * from './indicators/indicators';
-export * from './internal/internal';
 export * from './paper/paper';
 export * from './progress/progress';
 export * from './reconciliation/reconciliation';

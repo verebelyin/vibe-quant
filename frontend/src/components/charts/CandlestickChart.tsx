@@ -7,7 +7,6 @@ import {
   type SeriesType,
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
-import { useUIStore } from "../../stores/ui";
 
 export type CandlestickData = {
   time: string | number;
@@ -30,17 +29,10 @@ interface CandlestickChartProps {
   className?: string;
 }
 
-const THEME_COLORS = {
-  dark: {
-    background: "#1a1a2e",
-    text: "#a0a0b0",
-    grid: "#2a2a3e",
-  },
-  light: {
-    background: "#ffffff",
-    text: "#333333",
-    grid: "#e0e0e0",
-  },
+const CHART_COLORS = {
+  background: "#1a1a2e",
+  text: "#a0a0b0",
+  grid: "#2a2a3e",
 } as const;
 
 const CANDLE_COLORS = {
@@ -91,17 +83,16 @@ function formatTickMark(unixSec: number | string): string {
   return `${hrs}:${min}`;
 }
 
-function getChartOptions(theme: "light" | "dark", height: number) {
-  const colors = THEME_COLORS[theme];
+function getChartOptions(height: number) {
   return {
     height,
     layout: {
-      background: { color: colors.background },
-      textColor: colors.text,
+      background: { color: CHART_COLORS.background },
+      textColor: CHART_COLORS.text,
     },
     grid: {
-      vertLines: { color: colors.grid },
-      horzLines: { color: colors.grid },
+      vertLines: { color: CHART_COLORS.grid },
+      horzLines: { color: CHART_COLORS.grid },
     },
     crosshair: {
       mode: 0 as const,
@@ -110,11 +101,11 @@ function getChartOptions(theme: "light" | "dark", height: number) {
       timeFormatter: formatCrosshairTime,
     },
     timeScale: {
-      borderColor: colors.grid,
+      borderColor: CHART_COLORS.grid,
       tickMarkFormatter: formatTickMark,
     },
     rightPriceScale: {
-      borderColor: colors.grid,
+      borderColor: CHART_COLORS.grid,
     },
   };
 }
@@ -129,18 +120,14 @@ export default function CandlestickChart({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
-  const theme = useUIStore((s) => s.theme);
 
-  // Create chart + series — mount-only; theme/height/volume handled in separate effects
+  // Create chart + series — mount-only; height/volume handled in separate effects
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional mount-only effect
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const chart = createChart(
-      container,
-      getChartOptions(theme === "system" ? "dark" : theme, height),
-    );
+    const chart = createChart(container, getChartOptions(height));
     chartRef.current = chart;
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
@@ -182,12 +169,12 @@ export default function CandlestickChart({
     };
   }, []);
 
-  // Update theme
+  // Update height
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.applyOptions(getChartOptions(theme === "system" ? "dark" : theme, height));
-  }, [theme, height]);
+    chart.applyOptions(getChartOptions(height));
+  }, [height]);
 
   // Update candlestick data
   useEffect(() => {

@@ -1,7 +1,7 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-interface Comment {
+export interface Comment {
   author?: string | null;
   body?: string | null;
   score?: number | null;

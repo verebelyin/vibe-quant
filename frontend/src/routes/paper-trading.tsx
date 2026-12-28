@@ -3,7 +3,7 @@ import { CheckpointsList } from "@/components/paper/CheckpointsList";
 import { LiveDashboard } from "@/components/paper/LiveDashboard";
 import { PositionsTable } from "@/components/paper/PositionsTable";
 import { ReconciliationPanel } from "@/components/paper/ReconciliationPanel";
-import { SessionControl } from "@/components/paper/SessionControl";
+import { ACTIVE_STATES, SessionControl } from "@/components/paper/SessionControl";
 import { TraderInfo } from "@/components/paper/TraderInfo";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -14,18 +14,12 @@ export function PaperTradingPage() {
 
   const status = statusQuery.data?.status === 200 ? statusQuery.data.data : null;
   const currentState = status?.state?.toLowerCase() ?? "unknown";
-  // Same set as SessionControl's ACTIVE_STATES: a frozen session (venue hold) is live,
-  // its dashboard stays visible while automatic exits are blocked.
-  const isActive =
-    currentState === "running" ||
-    currentState === "paused" ||
-    currentState === "halted" ||
-    currentState === "frozen" ||
-    currentState === "starting";
+  // A frozen session (venue hold) is active: its dashboard stays visible while automatic
+  // exits are blocked.
+  const isActive = ACTIVE_STATES.has(currentState);
 
   const traderId = status?.trader_id ?? "";
   const strategyName = status?.run_id != null ? `paper run ${status.run_id}` : "";
-  const startedAt: string | null = null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-8">
@@ -34,7 +28,6 @@ export function PaperTradingPage() {
           traderId={traderId}
           state={status?.state ?? "unknown"}
           strategyName={strategyName}
-          startedAt={startedAt}
         />
       )}
 

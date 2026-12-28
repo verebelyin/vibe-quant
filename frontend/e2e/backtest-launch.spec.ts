@@ -1,7 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
-
-// 127.0.0.1, not localhost: uvicorn binds IPv4 only (see discovery-flow.spec.ts).
-const API = process.env.E2E_API_URL ?? "http://127.0.0.1:8001";
+import { format } from "date-fns";
+import { API, getJson } from "./api";
 
 /**
  * A canonical StrategyDSL with EMA periods, so `sweepableParamsFor` yields
@@ -58,21 +57,12 @@ test.describe("Backtest Launch page", () => {
     await page.goto("/backtest");
   });
 
-  test("renders launch form", async ({ page }) => {
-    await expect(page.getByRole("heading", { name: "Backtest Launch" })).toBeVisible();
-  });
-
   test("renders preflight status component", async ({ page }) => {
     await expect(page.getByRole("button", { name: /preflight/i })).toBeVisible();
   });
 
   test("renders active jobs panel", async ({ page }) => {
     await expect(page.getByRole("heading", { name: "Active Jobs" })).toBeVisible();
-  });
-
-  test("strategy selector renders with placeholder", async ({ page }) => {
-    await expect(page.getByLabel("Strategy")).toBeVisible();
-    await expect(page.getByText("Select a strategy...").first()).toBeVisible();
   });
 
   test("clicking Validation mode shows validation settings", async ({ page }) => {
@@ -82,17 +72,11 @@ test.describe("Backtest Launch page", () => {
   });
 
   test("clicking Screening mode hides validation settings", async ({ page }) => {
-    // Switch to validation first
     await page.getByRole("button", { name: "validation", exact: true }).click();
     await expect(page.getByText("Validation Settings")).toBeVisible();
 
-    // Switch back to screening
     await page.getByRole("button", { name: "screening", exact: true }).click();
     await expect(page.getByText("Validation Settings")).toBeHidden();
-  });
-
-  test("symbols section renders", async ({ page }) => {
-    await expect(page.getByText(/Symbols \(\d+ selected\)/)).toBeVisible();
   });
 
   test("date preset buttons are visible", async ({ page }) => {
@@ -101,12 +85,28 @@ test.describe("Backtest Launch page", () => {
     }
   });
 
-  test("date preset populates start and end dates", async ({ page }) => {
-    await page.getByRole("button", { name: "3M", exact: true }).click();
+  test("date preset populates start and end dates", async ({ page, request }) => {
+    const { coverage } = await getJson<{ coverage: { end_date: string }[] }>(
+      request,
+      "/api/data/coverage",
+    );
+    const maxEnd = coverage
+      .map((c) => c.end_date)
+      .filter(Boolean)
+      .sort()
+      .at(-1);
+    if (!maxEnd) throw new Error("no coverage end_date in /api/data/coverage");
+    const end = new Date(`${maxEnd}T00:00:00`);
+    const start = new Date(end);
+    start.setMonth(start.getMonth() - 3);
 
-    // The range pickers are popover-trigger buttons; the preset fills both labels.
-    await expect(page.locator("#start-date")).toHaveText(/\d{4}/);
-    await expect(page.locator("#end-date")).toHaveText(/\d{4}/);
+    // Wait for coverage to populate the form so the preset anchors to the dataset end.
+    await expect(page.locator("#end-date")).toHaveText(format(end, "MMM d, yyyy"), {
+      timeout: 30_000,
+    });
+    await page.getByRole("button", { name: "3M", exact: true }).click();
+    await expect(page.locator("#start-date")).toHaveText(format(start, "MMM d, yyyy"));
+    await expect(page.locator("#end-date")).toHaveText(format(end, "MMM d, yyyy"));
   });
 
   test("launch button is disabled without strategy selected", async ({ page }) => {

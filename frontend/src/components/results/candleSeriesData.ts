@@ -22,7 +22,7 @@ export interface CandlePoint {
 const VOLUME_UP_COLOR = "#26a69a80";
 const VOLUME_DOWN_COLOR = "#ef535080";
 
-function finiteNumber(value: unknown): number | null {
+export function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 

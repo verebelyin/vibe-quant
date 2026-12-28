@@ -45,7 +45,6 @@ export function DataBrowser() {
   const symbolsQuery = useListSymbolsApiDataSymbolsGet();
   const symbols = symbolsQuery.data?.status === 200 ? symbolsQuery.data.data : [];
 
-  // Auto-select BTCUSDT (or first symbol) when symbols load
   useEffect(() => {
     if (symbols.length > 0 && !symbol) {
       const btc = symbols.find((s) => s === "BTCUSDT");
@@ -69,7 +68,6 @@ export function DataBrowser() {
 
   return (
     <div className="space-y-4">
-      {/* Controls */}
       <div className="flex flex-wrap items-end gap-4">
         <div className="flex flex-col gap-1">
           <Label className="text-xs uppercase tracking-wider text-muted-foreground">Symbol</Label>
@@ -122,7 +120,6 @@ export function DataBrowser() {
         </div>
       )}
 
-      {/* Chart */}
       {symbol && candles.length > 0 && (
         <Card className="p-2">
           <CardContent className="p-0">

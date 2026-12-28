@@ -29,22 +29,22 @@ export function sharpeCard(
   };
 }
 
-function fmt(value: number | null | undefined, decimals = 2, suffix = ""): string {
+export function fmt(value: number | null | undefined, decimals = 2, suffix = ""): string {
   if (value == null) return "N/A";
   return `${value.toFixed(decimals)}${suffix}`;
 }
 
-function trend(value: number | null | undefined): "up" | "down" | "neutral" {
+export function trend(value: number | null | undefined): "up" | "down" | "neutral" {
   if (value == null || value === 0) return "neutral";
   return value > 0 ? "up" : "down";
 }
 
-function MetricsSkeleton() {
+export function MetricsSkeleton({ count = 12 }: { count?: number }) {
   return (
     <div>
       <Skeleton className="mb-3 h-4 w-40" />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        {Array.from({ length: 12 }).map((_, i) => (
+        {Array.from({ length: count }).map((_, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: skeleton placeholders have no stable key
           <Skeleton key={i} className="h-24 rounded-xl" />
         ))}

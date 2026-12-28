@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { toast } from "sonner";
+import { apiErrorDetail } from "@/api/client";
 import type { CheckpointResponse } from "@/api/generated/models";
 import {
   getGetStatusApiPaperStatusGetQueryKey,
@@ -7,22 +8,14 @@ import {
   useRestorePaperApiPaperRestorePost,
 } from "@/api/generated/paper/paper";
 import { queryClient } from "@/api/query-client";
+import { FALLBACK, STATE_BADGE } from "@/components/paper/SessionControl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-const STATE_BADGE: Record<string, string> = {
-  running: "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300",
-  halted: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300",
-  stopped: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
-  error: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300",
-  // Venue hold (as SessionControl): the bot sent nothing to Binance until restart.
-  frozen: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300",
-};
 // Restore of a frozen checkpoint is the restart the HOLD alert asks for.
 const FROZEN_RESTORE_TITLE =
   "Restart this trader: the new session sends no orders to Binance until its check agrees; the hold is not carried over. Protect or check positions on Binance first.";
-const FALLBACK = "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300";
 
 function formatTimestamp(iso: string): string {
   return new Date(iso).toLocaleString();
@@ -67,14 +60,10 @@ export function CheckpointsList({ traderId, sessionActive = false }: Checkpoints
           }
         },
         onError: (err: unknown) => {
-          let message = "Restore failed";
-          const axiosErr = err as { response?: { data?: { detail?: string }; status?: number } };
-          if (axiosErr.response?.data?.detail) {
-            message = axiosErr.response.data.detail;
-          } else if (err instanceof Error) {
-            message = err.message;
-          }
-          toast.error("Restore failed", { description: message });
+          toast.error("Restore failed", {
+            description:
+              apiErrorDetail(err) ?? (err instanceof Error ? err.message : "Restore failed"),
+          });
         },
       },
     );

@@ -9,12 +9,13 @@ import {
   useListSizingConfigsApiSettingsSizingGet,
   useUpdateSizingConfigApiSettingsSizingConfigIdPut,
 } from "@/api/generated/settings/settings";
+import { fieldLabel, NumberField } from "@/components/settings/RiskTab";
+import { SettingsQueryState } from "@/components/settings/SettingsQueryState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/input";
-import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -63,10 +64,6 @@ const SIZING_FIELD_LABELS: Record<string, string> = {
   atr_multiplier: "ATR Mult",
 };
 
-function labelKey(k: string): string {
-  return SIZING_FIELD_LABELS[k] ?? k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 function buildConfig(form: SizingFormState): Record<string, unknown> {
   const base: Record<string, unknown> = {
     max_leverage: Number(form.max_leverage),
@@ -101,23 +98,6 @@ function formFromConfig(cfg: SizingConfigResponse): SizingFormState {
     kelly_fraction: String(c.kelly_fraction ?? "0.5"),
     atr_multiplier: String(c.atr_multiplier ?? "2.0"),
   };
-}
-
-function NumberField({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div className="space-y-1">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      <Input type="number" step="any" value={value} onChange={(e) => onChange(e.target.value)} />
-    </div>
-  );
 }
 
 function SizingForm({
@@ -246,20 +226,8 @@ export function SizingTab() {
 
   const configs = query.data?.data ?? [];
 
-  if (query.isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-        <p className="font-medium">Failed to load sizing configs</p>
-      </div>
-    );
+  if (query.isLoading || query.isError) {
+    return <SettingsQueryState query={query} errorText="Failed to load sizing configs" />;
   }
 
   return (
@@ -349,7 +317,7 @@ export function SizingTab() {
                 <div className="mt-1 flex flex-wrap gap-2">
                   {Object.entries(cfg.config as Record<string, unknown>).map(([k, v]) => (
                     <Badge key={k} variant="secondary" className="text-[10px]">
-                      {labelKey(k)}: {String(v)}
+                      {fieldLabel(k, SIZING_FIELD_LABELS)}: {String(v)}
                     </Badge>
                   ))}
                 </div>

@@ -93,7 +93,6 @@ export function ValidationPanel({ config, canonical = false }: ValidationPanelPr
 
   return (
     <div className="grid gap-4 md:grid-cols-3">
-      {/* Complexity */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">Complexity</CardTitle>
@@ -109,7 +108,6 @@ export function ValidationPanel({ config, canonical = false }: ValidationPanelPr
         </CardContent>
       </Card>
 
-      {/* Readiness Checklist */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">
@@ -130,7 +128,6 @@ export function ValidationPanel({ config, canonical = false }: ValidationPanelPr
         </CardContent>
       </Card>
 
-      {/* Warnings */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">Warnings ({warnings.length})</CardTitle>

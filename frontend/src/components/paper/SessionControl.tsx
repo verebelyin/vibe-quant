@@ -34,7 +34,7 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
-const STATE_BADGE: Record<string, string> = {
+export const STATE_BADGE: Record<string, string> = {
   running: "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300",
   paused: "bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300",
   halted: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300",
@@ -44,8 +44,8 @@ const STATE_BADGE: Record<string, string> = {
   frozen: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300",
   starting: "bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300 animate-pulse",
 };
-const FALLBACK = "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300";
-const ACTIVE_STATES = new Set(["running", "paused", "halted", "starting", "frozen"]);
+export const FALLBACK = "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300";
+export const ACTIVE_STATES = new Set(["running", "paused", "halted", "starting", "frozen"]);
 const NO_RUN = "none";
 // NautilusTrader TraderId is NAME-TAG; anything else aborts the node.
 const TRADER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_]*(-[A-Za-z0-9_]+)+$/;

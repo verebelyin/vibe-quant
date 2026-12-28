@@ -9,6 +9,7 @@ import type {
   DiscoveryResultResponseStrategiesItem,
   RejectionCounts,
 } from "@/api/generated/models";
+import { finiteNumber } from "@/components/results/candleSeriesData";
 import { rejectionEdgeText } from "@/components/results/costEdge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,11 +26,6 @@ import { liqBadge } from "@/lib/liquidationDisplay";
 import { annotateLegacySharpeReason, fmtSharpe, formatFractionPct } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import { timingNullLine, timingNullPolicyProblem } from "./discoveryTimingNull";
-
-/** Rows may carry null, absent (legacy) or non-finite values: only a finite number is shown. */
-function finiteOrNull(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
 
 /** Typed accessor for untyped strategy dict. */
 function num(s: DiscoveryResultResponseStrategiesItem, key: string): number | null {
@@ -51,6 +47,17 @@ function fmtNum(v: number | null, decimals = 4): string {
   return v.toFixed(decimals);
 }
 
+function fitnessOf(s: DiscoveryResultResponseStrategiesItem): number | null {
+  return num(s, "fitness") ?? num(s, "adjusted_score") ?? num(s, "score");
+}
+
+function strategyKey(s: DiscoveryResultResponseStrategiesItem): string {
+  const fitness = fitnessOf(s);
+  const sharpe = num(s, "sharpe") ?? num(s, "sharpe_ratio");
+  const trades = num(s, "trades") ?? num(s, "total_trades");
+  return `${str(s, "name")}-${fitness ?? ""}-${sharpe ?? ""}-${trades ?? ""}`;
+}
+
 function fmtPct(v: number | null, decimals = 1): string {
   if (v == null) return "--";
   return `${v.toFixed(decimals)}%`;
@@ -62,11 +69,6 @@ function fmtPct(v: number | null, decimals = 1): string {
  */
 export function strategySharpeCell(strategy: DiscoveryResultResponseStrategiesItem): string {
   return fmtSharpe(num(strategy, "sharpe") ?? num(strategy, "sharpe_ratio"));
-}
-
-/** Fee drag is a fraction (0.195 = 19.5% of gross PnL); null has no ratio to show. */
-function fmtFeeDrag(v: number | null): string {
-  return formatFractionPct(v, 1);
 }
 
 /** Stage of a genome that passed every gate but was left out by the top_k cap. */
@@ -112,15 +114,12 @@ function computeSummary(strategies: DiscoveryResultResponseStrategiesItem[]): Su
     return { totalStrategies: 0, bestFitness: null, avgFitness: null, generationsCompleted: null };
   }
 
-  const fitnesses = strategies
-    .map((s) => num(s, "fitness") ?? num(s, "adjusted_score") ?? num(s, "score"))
-    .filter((f): f is number => f != null);
+  const fitnesses = strategies.map(fitnessOf).filter((f): f is number => f != null);
 
   const bestFitness = fitnesses.length > 0 ? Math.max(...fitnesses) : null;
   const avgFitness =
     fitnesses.length > 0 ? fitnesses.reduce((a, b) => a + b, 0) / fitnesses.length : null;
 
-  // Try to find generation info from first strategy
   const gen = num(strategies[0]!, "generations_completed") ?? num(strategies[0]!, "generation");
 
   return {
@@ -146,12 +145,10 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [exportedKeys, setExportedKeys] = useState<Set<string>>(new Set());
 
-  // Fetch results for specific run
   const runResults = useGetDiscoveryResultsApiDiscoveryResultsRunIdGet(runId ?? 0, {
     query: { enabled: runId != null },
   });
 
-  // Fallback: fetch latest
   const latestResults = useGetLatestResultsApiDiscoveryResultsLatestGet({
     query: { enabled: runId == null },
   });
@@ -196,19 +193,7 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
   const sorted = useMemo(() => {
     return strategies
       .map((s, originalIndex) => ({ strategy: s, originalIndex }))
-      .sort((a, b) => {
-        const fa =
-          num(a.strategy, "fitness") ??
-          num(a.strategy, "adjusted_score") ??
-          num(a.strategy, "score") ??
-          -Infinity;
-        const fb =
-          num(b.strategy, "fitness") ??
-          num(b.strategy, "adjusted_score") ??
-          num(b.strategy, "score") ??
-          -Infinity;
-        return fb - fa;
-      });
+      .sort((a, b) => (fitnessOf(b.strategy) ?? -Infinity) - (fitnessOf(a.strategy) ?? -Infinity));
   }, [strategies]);
 
   const summary = useMemo(() => computeSummary(sorted.map((s) => s.strategy)), [sorted]);
@@ -274,7 +259,6 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
         )}
       </h3>
 
-      {/* Summary stats */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <SummaryStat label="Strategies Evaluated" value={String(summary.totalStrategies)} />
         <SummaryStat label="Best Fitness" value={fmtNum(summary.bestFitness)} />
@@ -285,7 +269,6 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
         />
       </div>
 
-      {/* Strategies table */}
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
@@ -307,8 +290,7 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
           <TableBody>
             {sorted.map(({ strategy: s, originalIndex }, idx) => {
               const rank = idx + 1;
-              const fitness = num(s, "fitness") ?? num(s, "adjusted_score") ?? num(s, "score");
-              const sharpe = num(s, "sharpe") ?? num(s, "sharpe_ratio");
+              const fitness = fitnessOf(s);
               const returnPct = num(s, "return_pct") ?? num(s, "total_return") ?? num(s, "return");
               const maxDD = num(s, "max_drawdown") ?? num(s, "max_dd");
               const trades = num(s, "trades") ?? num(s, "total_trades");
@@ -325,7 +307,7 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
                     .join(", ")
                 : str(s, "indicators");
               // Build a stable key from strategy identity fields (survives re-sort)
-              const stableKey = `${str(s, "name")}-${fitness ?? ""}-${sharpe ?? ""}-${trades ?? ""}`;
+              const stableKey = strategyKey(s);
               const isExpanded = expandedKey === stableKey;
               const isExported = exportedKeys.has(stableKey);
 
@@ -389,11 +371,12 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
                   <TableCell className="font-mono text-xs text-foreground">
                     {fmtNum(pf, 2)}
                   </TableCell>
+                  {/* Fee drag is a fraction (0.195 = 19.5% of gross PnL); null has no ratio to show. */}
                   <TableCell
                     className="font-mono text-xs text-foreground"
                     title="Fees as a share of gross PnL"
                   >
-                    {fmtFeeDrag(finiteOrNull(s.fee_drag))}
+                    {formatFractionPct(finiteNumber(s.fee_drag), 1)}
                   </TableCell>
                   <TableCell className="text-xs">
                     {liq != null ? (
@@ -437,17 +420,9 @@ export function DiscoveryResults({ runId }: DiscoveryResultsProps) {
         </Table>
       </div>
 
-      {/* Expanded row detail */}
       {expandedKey != null &&
         (() => {
-          const expandedIdx = sorted.findIndex(({ strategy: s }) => {
-            const fitness = num(s, "fitness") ?? num(s, "adjusted_score") ?? num(s, "score");
-            const sharpe = num(s, "sharpe") ?? num(s, "sharpe_ratio");
-            const trades = num(s, "trades") ?? num(s, "total_trades");
-            return (
-              `${str(s, "name")}-${fitness ?? ""}-${sharpe ?? ""}-${trades ?? ""}` === expandedKey
-            );
-          });
+          const expandedIdx = sorted.findIndex(({ strategy: s }) => strategyKey(s) === expandedKey);
           const entry = expandedIdx >= 0 ? sorted[expandedIdx] : undefined;
           return entry ? <StrategyDetail strategy={entry.strategy} rank={expandedIdx + 1} /> : null;
         })()}
@@ -507,8 +482,8 @@ function RejectionList({
             {typeof r.score === "number" && ` score=${r.score}`}
             {typeof r.sharpe === "number" && ` sharpe=${fmtSharpe(r.sharpe)}`}
             {typeof r.trades === "number" && ` trades=${r.trades}`}
-            {` fee_drag=${fmtFeeDrag(finiteOrNull(r.fee_drag))}`}
-            {` fees/yr=${fmtFeeDrag(finiteOrNull(r.fees_pct_equity_yr))}`}
+            {` fee_drag=${formatFractionPct(finiteNumber(r.fee_drag), 1)}`}
+            {` fees/yr=${formatFractionPct(finiteNumber(r.fees_pct_equity_yr), 1)}`}
             <span title="summed over train windows and every symbol account, not the full-range headline">
               {rejectionEdgeText(r.cost_edge)}
             </span>
@@ -548,7 +523,6 @@ function StrategyDetail({
   strategy: DiscoveryResultResponseStrategiesItem;
   rank: number;
 }) {
-  // Build a readable summary of the strategy config
   const entries = Object.entries(strategy).filter(
     ([key]) =>
       ![

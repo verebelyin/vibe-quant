@@ -5,13 +5,12 @@ import {
   getGetItemApiResearchItemsItemIdGetQueryKey,
   useScaffoldProposedIndicatorApiResearchExtractionsExtractionIdIndicatorsIdxScaffoldPost,
 } from "@/api/generated/research/research";
+import {
+  type ProposedIndicator,
+  parseProposals,
+} from "@/components/research/ProposedIndicatorsList";
 import { scaffoldErrorDetail } from "@/components/research/scaffoldError";
 import { Button } from "@/components/ui/button";
-
-interface Proposal {
-  name?: unknown;
-  formula?: unknown;
-}
 
 interface Props {
   missingTypes: string[];
@@ -20,17 +19,6 @@ interface Props {
   extractionId: number;
   itemId: number;
   onCancel: () => void;
-}
-
-function parseProposals(json: string | null | undefined): Proposal[] {
-  if (!json) return [];
-  try {
-    const parsed: unknown = JSON.parse(json);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is Proposal => typeof x === "object" && x !== null);
-  } catch {
-    return [];
-  }
 }
 
 interface Row {
@@ -42,7 +30,7 @@ interface Row {
 
 function buildRows(
   missing: string[],
-  proposals: Proposal[],
+  proposals: ProposedIndicator[],
   scaffolds: IndicatorScaffoldRow[],
 ): Row[] {
   const byIdx = new Map<number, IndicatorScaffoldRow>(scaffolds.map((s) => [s.idx, s]));

@@ -1,17 +1,10 @@
 import { useGetCredentialsStatusApiResearchCredentialsStatusGet } from "@/api/generated/research/research";
 import { useGetSystemInfoApiSettingsSystemInfoGet } from "@/api/generated/settings/settings";
+import { SettingsQueryState } from "@/components/settings/SettingsQueryState";
 import { SubredditEditor } from "@/components/settings/SubredditEditor";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const val = bytes / 1024 ** i;
-  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
+import { formatBytes } from "@/lib/format";
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
@@ -75,20 +68,8 @@ export function SystemTab() {
   const query = useGetSystemInfoApiSettingsSystemInfoGet();
   const info = query.data?.data;
 
-  if (query.isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-        <p className="font-medium">Failed to load system info</p>
-      </div>
-    );
+  if (query.isLoading || query.isError) {
+    return <SettingsQueryState query={query} errorText="Failed to load system info" />;
   }
 
   if (!info) return null;
@@ -97,7 +78,6 @@ export function SystemTab() {
 
   return (
     <div className="space-y-6">
-      {/* Runtime info */}
       <Card className="py-4">
         <CardContent>
           <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -114,7 +94,6 @@ export function SystemTab() {
 
       <SubredditEditor />
 
-      {/* Storage */}
       <Card className="py-4">
         <CardContent>
           <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -127,7 +106,6 @@ export function SystemTab() {
         </CardContent>
       </Card>
 
-      {/* Table counts */}
       {Object.keys(tableCounts).length > 0 && (
         <Card className="py-4">
           <CardContent>

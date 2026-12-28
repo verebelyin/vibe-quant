@@ -27,7 +27,7 @@ export function StrategyEditPage({ strategyId }: { strategyId: number }) {
   }
 
   const resp = query.data;
-  if (!resp || resp.status !== 200) {
+  if (resp.status !== 200) {
     return (
       <div className="p-6">
         <div className="rounded-lg border border-destructive bg-destructive/10 p-6 text-destructive">

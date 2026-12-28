@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
 import type { TradeResponse } from "@/api/generated/models/tradeResponse";
 import { useGetTradesApiResultsRunsRunIdTradesGet } from "@/api/generated/results/results";
+import { downloadBlob } from "@/components/results/ExportPanel";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -101,15 +102,7 @@ function exportToCsv(trades: TradeResponse[], runId: number) {
   ]);
 
   const csvContent = [headers, ...rows].map((row) => row.join(",")).join("\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `trades_run_${runId}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadBlob(csvContent, `trades_run_${runId}.csv`, "text/csv;charset=utf-8;");
 }
 
 function TradeLogSkeleton() {

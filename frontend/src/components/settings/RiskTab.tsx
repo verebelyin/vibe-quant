@@ -9,11 +9,11 @@ import {
   useListRiskConfigsApiSettingsRiskGet,
   useUpdateRiskConfigApiSettingsRiskConfigIdPut,
 } from "@/api/generated/settings/settings";
+import { SettingsQueryState } from "@/components/settings/SettingsQueryState";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/input";
-import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { Label } from "@/components/ui/label";
 
 interface RiskFormState {
@@ -61,7 +61,7 @@ function formFromConfig(cfg: RiskConfigResponse): RiskFormState {
   };
 }
 
-function NumberField({
+export function NumberField({
   label,
   value,
   onChange,
@@ -188,8 +188,8 @@ const FIELD_LABELS: Record<string, string> = {
   max_drawdown_halt_pct: "DD Halt %",
 };
 
-function labelKey(k: string): string {
-  return FIELD_LABELS[k] ?? k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+export function fieldLabel(k: string, labels: Record<string, string>): string {
+  return labels[k] ?? k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function formToPayload(form: RiskFormState) {
@@ -228,20 +228,8 @@ export function RiskTab() {
 
   const configs = query.data?.data ?? [];
 
-  if (query.isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-        <p className="font-medium">Failed to load risk configs</p>
-      </div>
-    );
+  if (query.isLoading || query.isError) {
+    return <SettingsQueryState query={query} errorText="Failed to load risk configs" />;
   }
 
   return (
@@ -319,13 +307,13 @@ export function RiskTab() {
                   <span className="text-[10px] text-muted-foreground">
                     Strategy:{" "}
                     {Object.entries(cfg.strategy_level as Record<string, unknown>)
-                      .map(([k, v]) => `${labelKey(k)}=${v}`)
+                      .map(([k, v]) => `${fieldLabel(k, FIELD_LABELS)}=${v}`)
                       .join(", ")}
                   </span>
                   <span className="text-[10px] text-muted-foreground">
                     Portfolio:{" "}
                     {Object.entries(cfg.portfolio_level as Record<string, unknown>)
-                      .map(([k, v]) => `${labelKey(k)}=${v}`)
+                      .map(([k, v]) => `${fieldLabel(k, FIELD_LABELS)}=${v}`)
                       .join(", ")}
                   </span>
                 </div>

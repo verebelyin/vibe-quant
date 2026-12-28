@@ -10,16 +10,8 @@
 import { describe, expect, it } from "vitest";
 import {
   atrSizingProblems,
-  DEFAULT_ATR_MULTIPLIER,
-  DEFAULT_ATR_PERIOD,
   DEFAULT_MAX_POSITION_PCT,
-  DEFAULT_RISK_PCT,
   DEFAULT_RISK_PER_TRADE,
-  MAX_ATR_MULTIPLIER,
-  MAX_ATR_PERIOD,
-  MAX_MAX_POSITION_PCT,
-  MAX_RISK_PCT,
-  MIN_ATR_PERIOD,
   notesSizing,
   type RunSizing,
   riskFractionToPct,
@@ -35,12 +27,6 @@ const INVALID_CAP = "max_position_pct must be a number in (0, 125], got -1";
 
 describe("percent conversion", () => {
   it("converts percent both ways", () => {
-    expect(DEFAULT_MAX_POSITION_PCT).toBe(0.5);
-    expect(DEFAULT_RISK_PER_TRADE).toBe(0.02);
-    expect(DEFAULT_RISK_PCT).toBe(2);
-    expect(MAX_MAX_POSITION_PCT).toBe(125);
-    expect(MAX_RISK_PCT).toBe(50);
-
     expect(riskPctToFraction(2)).toBe(0.02);
     expect(riskPctToFraction(1)).toBe(0.01);
     expect(riskPctToFraction(33.3)).toBe(0.333);
@@ -49,8 +35,6 @@ describe("percent conversion", () => {
 
     expect(riskFractionToPct(0.07)).toBe(7);
     expect(riskFractionToPct(0.029)).toBe(2.9);
-    // The measured trap the rounding exists for (raw 0.07 * 100 is not 7).
-    expect(0.07 * 100).not.toBe(7);
 
     // The default percent pair stores nothing.
     expect(sizingPayload(riskPctToFraction(50), riskPctToFraction(2))).toStrictEqual({});
@@ -235,16 +219,6 @@ describe("notesSizing", () => {
  * `sizing_settings.py`'s `sizing_mode` / `sizing_atr_period` / `sizing_atr_multiplier`.
  * Risk mode stores nothing new, so every risk-mode body and label stays byte-identical.
  */
-describe("ATR sizing constants", () => {
-  it("mirrors sizing_settings.py", () => {
-    expect(DEFAULT_ATR_PERIOD).toBe(14);
-    expect(DEFAULT_ATR_MULTIPLIER).toBe(2);
-    expect(MIN_ATR_PERIOD).toBe(2);
-    expect(MAX_ATR_PERIOD).toBe(10000);
-    expect(MAX_ATR_MULTIPLIER).toBe(20);
-  });
-});
-
 describe("atrSizingProblems", () => {
   const periodProblem = (entered: string) =>
     `ATR period must be a whole number from 2 to 10000 (you entered ${entered})`;

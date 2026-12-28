@@ -11,6 +11,7 @@ import {
   useLaunchBankrollReportApiResultsRunsRunIdBankrollReportPost,
 } from "@/api/generated/results/results";
 import { formatApiErrorDetail } from "@/components/discovery/apiErrorDetail";
+import { finiteNumber as num } from "@/components/results/candleSeriesData";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -117,7 +118,6 @@ function roundHalfEven(x: number): number {
 
 export type LaunchGate = "ok" | "not_validation" | "not_completed" | "inputs_unverified";
 
-/** Whether the run may start a report: completed validation with recorded inputs. */
 export function launchGate(
   run: Pick<BacktestRunResponse, "run_mode" | "status">,
   notes: string | null | undefined,
@@ -279,10 +279,6 @@ export function staleView(resp: BankrollReportResponse): StaleView | null {
 
 type Json = Record<string, unknown>;
 
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
 function obj(v: unknown): Json {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {};
 }
@@ -290,7 +286,6 @@ function obj(v: unknown): Json {
 export interface RowView {
   k: number;
   role: string;
-  status: string;
   effectiveCap: number | null;
   requestedRisk: number | null;
   effectiveRisk: number | null;
@@ -319,7 +314,6 @@ export function rowViews(report: Json, recommendedK: number | null): RowView[] {
     return {
       k,
       role: String(r.role ?? "cell"),
-      status: String(r.status ?? ""),
       effectiveCap: num(r.effective_cap),
       requestedRisk: num(r.requested_risk),
       effectiveRisk: num(r.effective_risk),
@@ -410,10 +404,7 @@ function sameSetting(a: Json, b: Json): boolean {
   return a.mode === b.mode && a.leverage === b.leverage && a.max_margin_pct === b.max_margin_pct;
 }
 
-/**
- * The margin-settings card: none for a report without a sweep (legacy or not requested),
- * a skipped / failed line, or the cells with the safest setting (masked when stale).
- */
+/** none: a legacy report or a sweep not requested. */
 export function sweepView(report: Json, freshness: string): SweepView {
   if (report.margin_sweep == null) return { kind: "none" };
   const sweep = obj(report.margin_sweep);
@@ -494,8 +485,7 @@ function Banner({ tone, children }: { tone: "warn" | "error"; children: ReactNod
   return <div className={`rounded-md border px-3 py-2 text-sm ${cls}`}>{children}</div>;
 }
 
-const GATE_TEXT: Record<Exclude<LaunchGate, "ok">, string> = {
-  not_validation: "",
+const GATE_TEXT: Record<Exclude<LaunchGate, "ok" | "not_validation">, string> = {
   not_completed: "The run must complete before a sizing report can start.",
   inputs_unverified: `This validation recorded no input identity: ${REVALIDATE}.`,
 };

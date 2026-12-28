@@ -13,6 +13,7 @@ import type { EquityCurvePoint } from "@/api/generated/models/equityCurvePoint";
 // Resamples per-trade equity points to calendar days so these really are
 // DAILY returns, not per-trade returns (vibe-quant-pazbr).
 import { computeDailyReturns, type DailyReturnPoint } from "@/lib/equity";
+import { formatChartDate } from "@/lib/time";
 
 interface DailyReturnsChartProps {
   data: EquityCurvePoint[];
@@ -22,11 +23,6 @@ interface DailyReturnsChartProps {
 interface TooltipPayloadEntry {
   value: number;
   payload: DailyReturnPoint;
-}
-
-function formatDate(ts: string): string {
-  const d = new Date(ts);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function CustomTooltip({ active, payload }: { active?: boolean; payload?: TooltipPayloadEntry[] }) {
@@ -59,7 +55,7 @@ export function DailyReturnsChart({ data, height = 300 }: DailyReturnsChartProps
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
         <XAxis
           dataKey="timestamp"
-          tickFormatter={formatDate}
+          tickFormatter={formatChartDate}
           stroke="hsl(var(--muted-foreground))"
           fontSize={12}
           tickLine={false}

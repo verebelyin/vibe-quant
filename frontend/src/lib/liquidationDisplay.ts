@@ -12,19 +12,9 @@
  *   is ``{mode, leverage}`` for discovery and the overlay summary — including
  *   ``count`` — for validation/screening.
  */
+import { DEFAULT_LEVERAGE } from "@/lib/liquidation";
 import { parseResultNotes } from "@/lib/metrics";
-
-/** Matches `LiquidationSettings.DEFAULT_LEVERAGE` (#: the params default). */
-export const DEFAULT_LIQUIDATION_LEVERAGE = 10;
-
-const ON_MODES = ["isolated", "cross"] as const;
-type LiquidationMode = (typeof ON_MODES)[number];
-
-function onMode(value: unknown): LiquidationMode | null {
-  return typeof value === "string" && (ON_MODES as readonly string[]).includes(value)
-    ? (value as LiquidationMode)
-    : null;
-}
+import { onMode } from "@/lib/sweepValidation";
 
 /** A positive finite number, otherwise null (never coerce a string/NaN). */
 function positiveNumber(value: unknown): number | null {
@@ -67,7 +57,7 @@ export function chipLabel(
   const leverage =
     (paramsMode != null
       ? positiveNumber(params?.leverage)
-      : positiveNumber(liquidation?.leverage)) ?? DEFAULT_LIQUIDATION_LEVERAGE;
+      : positiveNumber(liquidation?.leverage)) ?? DEFAULT_LEVERAGE;
 
   const count = nonNegativeNumber(liquidation?.count);
   const parts = [`Liquidation ${mode}`, `${leverage}x`];

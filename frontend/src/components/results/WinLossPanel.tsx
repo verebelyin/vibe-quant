@@ -1,20 +1,10 @@
 import type { BacktestResultResponse } from "@/api/generated/models";
 import { useGetRunSummaryApiResultsRunsRunIdGet } from "@/api/generated/results/results";
+import { fmt, MetricsSkeleton, trend } from "@/components/results/MetricsPanel";
 import { MetricCard } from "@/components/ui";
-import { Skeleton } from "@/components/ui/skeleton";
 
 interface WinLossPanelProps {
   runId: number;
-}
-
-function fmt(value: number | null | undefined, decimals = 2, suffix = ""): string {
-  if (value == null) return "N/A";
-  return `${value.toFixed(decimals)}${suffix}`;
-}
-
-function trend(value: number | null | undefined): "up" | "down" | "neutral" {
-  if (value == null || value === 0) return "neutral";
-  return value > 0 ? "up" : "down";
 }
 
 export function WinLossPanel({ runId }: WinLossPanelProps) {
@@ -22,17 +12,7 @@ export function WinLossPanel({ runId }: WinLossPanelProps) {
   const data = query.data?.data as BacktestResultResponse | undefined;
 
   if (query.isLoading) {
-    return (
-      <div>
-        <Skeleton className="mb-3 h-4 w-40" />
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {Array.from({ length: 6 }).map((_, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: skeleton placeholders
-            <Skeleton key={i} className="h-24 rounded-xl" />
-          ))}
-        </div>
-      </div>
-    );
+    return <MetricsSkeleton count={6} />;
   }
 
   if (query.isError || !data) return null;

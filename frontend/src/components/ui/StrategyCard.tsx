@@ -1,3 +1,4 @@
+import { formatRelative, parseServerTimestamp } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 export interface StrategyCardProps {
@@ -31,15 +32,11 @@ export const TYPE_META: Record<string, { color: string; label: string }> = {
 const DEFAULT: (typeof TYPE_META)[string] = { color: "#22d3ee", label: "STRATEGY" };
 
 function relativeTime(iso: string): string {
-  const d = Date.now() - new Date(iso).getTime();
-  const m = Math.floor(d / 60000);
-  if (m < 2) return "just now";
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const days = Math.floor(h / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const t = parseServerTimestamp(iso);
+  if (t === undefined) return formatRelative(iso);
+  const days = Math.floor((Date.now() - t) / 86_400_000);
+  if (days < 30) return formatRelative(iso);
+  return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export function StrategyCard({
@@ -59,15 +56,13 @@ export function StrategyCard({
   const key = strategyType?.toLowerCase() ?? "";
   const { color, label } = TYPE_META[key] ?? DEFAULT;
 
+  const cleanedSymbols = symbols
+    .slice(0, 2)
+    .map((s) => s.replace(/-PERP$/, "").replace(/\/USDT$/, ""));
   const symbolStr =
     symbols.length === 0
       ? null
-      : symbols.length <= 2
-        ? symbols.map((s) => s.replace(/-PERP$/, "").replace(/\/USDT$/, "")).join(" · ")
-        : `${symbols
-            .slice(0, 2)
-            .map((s) => s.replace(/-PERP$/, "").replace(/\/USDT$/, ""))
-            .join(" · ")} +${symbols.length - 2}`;
+      : `${cleanedSymbols.join(" · ")}${symbols.length > 2 ? ` +${symbols.length - 2}` : ""}`;
 
   return (
     <button
@@ -90,7 +85,6 @@ export function StrategyCard({
       }}
       onClick={onClick}
     >
-      {/* ── Base bg ─────────────────────────────────────────── */}
       <div className="absolute inset-0 bg-[oklch(0.16_0.01_260)]" />
 
       {/* ── CRT scan-line texture — the terminal signature ──── */}
@@ -122,9 +116,7 @@ export function StrategyCard({
         style={{ boxShadow: `0 0 0 1px rgba(255,255,255,0.09)` }}
       />
 
-      {/* ── Content ──────────────────────────────────────────── */}
       <div className="relative z-10 flex flex-1 flex-col px-4 py-3.5">
-        {/* Row 1 — type label · live · version */}
         <div className="flex items-center justify-between mb-2.5">
           <div className="flex items-center gap-1.5">
             <span
@@ -166,7 +158,6 @@ export function StrategyCard({
           )}
         </div>
 
-        {/* Row 2 — strategy name */}
         <h3
           className="text-[15px] font-semibold leading-snug line-clamp-1 transition-colors duration-150"
           style={{ color: "rgba(255,255,255,0.88)" }}
@@ -175,7 +166,6 @@ export function StrategyCard({
           {name}
         </h3>
 
-        {/* Row 3 — meta chips */}
         {(timeframe || symbolStr || (indicatorCount !== undefined && indicatorCount > 0)) && (
           <div className="flex flex-wrap items-center gap-[5px] mt-[9px]">
             {timeframe && (
@@ -217,7 +207,6 @@ export function StrategyCard({
           </div>
         )}
 
-        {/* Footer — description · timestamp */}
         <div className="mt-auto pt-1.5">
           {description && (
             <p

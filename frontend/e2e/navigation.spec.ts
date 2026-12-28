@@ -15,11 +15,9 @@ test.describe("Sidebar navigation", () => {
     test(`navigates to ${page.nav}`, async ({ page: p }) => {
       await p.goto("/");
 
-      // Click sidebar link
       await p.getByRole("link", { name: page.nav }).click();
       await expect(p).toHaveURL(new RegExp(page.path));
 
-      // Verify heading renders
       await expect(p.getByRole("heading", { name: page.heading }).first()).toBeVisible();
     });
   }

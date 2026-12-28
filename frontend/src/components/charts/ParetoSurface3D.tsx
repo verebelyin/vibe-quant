@@ -1,6 +1,11 @@
 import { useMemo } from "react";
-import { useUIStore } from "../../stores/ui";
 import LazyPlot from "./LazyPlot";
+
+const BG_COLOR = "#1a1a2e";
+const FONT_COLOR = "#a0a0b8";
+const GRID_COLOR = "#2a2a3e";
+const NON_PARETO_COLOR = "#555570";
+const PARETO_COLOR = "#3b82f6";
 
 export interface ParetoPoint {
   sharpe_ratio: number;
@@ -15,14 +20,24 @@ export interface ParetoSurface3DProps {
   className?: string;
 }
 
+function makeTrace(
+  points: ParetoPoint[],
+  name: string,
+  marker: { size: number; color: string; opacity: number },
+) {
+  return {
+    type: "scatter3d" as const,
+    mode: "markers" as const,
+    name,
+    x: points.map((d) => d.max_drawdown),
+    y: points.map((d) => d.sharpe_ratio),
+    z: points.map((d) => d.total_return),
+    marker,
+    hovertemplate: "Drawdown: %{x:.2%}<br>Sharpe: %{y:.2f}<br>Return: %{z:.2%}<extra></extra>",
+  };
+}
+
 export default function ParetoSurface3D({ data, height = 500, className }: ParetoSurface3DProps) {
-  const theme = useUIStore((s) => s.theme);
-  const isDark = theme === "dark";
-
-  const bgColor = isDark ? "#1a1a2e" : "#ffffff";
-  const fontColor = isDark ? "#a0a0b8" : "#4a4a68";
-  const gridColor = isDark ? "#2a2a3e" : "#e8e8f0";
-
   const plotData = useMemo(() => {
     const pareto = data.filter((d) => d.is_pareto_optimal);
     const nonPareto = data.filter((d) => !d.is_pareto_optimal);
@@ -30,79 +45,65 @@ export default function ParetoSurface3D({ data, height = 500, className }: Paret
     const traces: Parameters<typeof LazyPlot>[0]["data"] = [];
 
     if (nonPareto.length > 0) {
-      traces.push({
-        type: "scatter3d" as const,
-        mode: "markers" as const,
-        name: "Non-optimal",
-        x: nonPareto.map((d) => d.max_drawdown),
-        y: nonPareto.map((d) => d.sharpe_ratio),
-        z: nonPareto.map((d) => d.total_return),
-        marker: {
+      traces.push(
+        makeTrace(nonPareto, "Non-optimal", {
           size: 3,
-          color: isDark ? "#555570" : "#b0b0c0",
+          color: NON_PARETO_COLOR,
           opacity: 0.3,
-        },
-        hovertemplate: "Drawdown: %{x:.2%}<br>Sharpe: %{y:.2f}<br>Return: %{z:.2%}<extra></extra>",
-      });
+        }),
+      );
     }
 
     if (pareto.length > 0) {
-      traces.push({
-        type: "scatter3d" as const,
-        mode: "markers" as const,
-        name: "Pareto optimal",
-        x: pareto.map((d) => d.max_drawdown),
-        y: pareto.map((d) => d.sharpe_ratio),
-        z: pareto.map((d) => d.total_return),
-        marker: {
+      traces.push(
+        makeTrace(pareto, "Pareto optimal", {
           size: 5,
-          color: "#3b82f6",
+          color: PARETO_COLOR,
           opacity: 0.9,
-        },
-        hovertemplate: "Drawdown: %{x:.2%}<br>Sharpe: %{y:.2f}<br>Return: %{z:.2%}<extra></extra>",
-      });
+        }),
+      );
     }
 
     return traces;
-  }, [data, isDark]);
+  }, [data]);
 
   const layout = useMemo(
     () => ({
-      paper_bgcolor: bgColor,
-      plot_bgcolor: bgColor,
-      font: { color: fontColor },
+      paper_bgcolor: BG_COLOR,
+      plot_bgcolor: BG_COLOR,
+      font: { color: FONT_COLOR },
       margin: { l: 0, r: 0, t: 32, b: 0 },
       scene: {
         xaxis: {
-          title: { text: "Max Drawdown", font: { color: fontColor } },
-          tickfont: { color: fontColor },
-          gridcolor: gridColor,
-          zerolinecolor: gridColor,
+          title: { text: "Max Drawdown", font: { color: FONT_COLOR } },
+          tickfont: { color: FONT_COLOR },
+          gridcolor: GRID_COLOR,
+          zerolinecolor: GRID_COLOR,
         },
         yaxis: {
-          title: { text: "Sharpe (ann √365)", font: { color: fontColor } },
-          tickfont: { color: fontColor },
-          gridcolor: gridColor,
-          zerolinecolor: gridColor,
+          title: { text: "Sharpe (ann √365)", font: { color: FONT_COLOR } },
+          tickfont: { color: FONT_COLOR },
+          gridcolor: GRID_COLOR,
+          zerolinecolor: GRID_COLOR,
         },
         zaxis: {
-          title: { text: "Total Return", font: { color: fontColor } },
-          tickfont: { color: fontColor },
-          gridcolor: gridColor,
-          zerolinecolor: gridColor,
+          title: { text: "Total Return", font: { color: FONT_COLOR } },
+          tickfont: { color: FONT_COLOR },
+          gridcolor: GRID_COLOR,
+          zerolinecolor: GRID_COLOR,
         },
-        bgcolor: bgColor,
+        bgcolor: BG_COLOR,
         camera: {
           eye: { x: 1.6, y: -1.6, z: 0.8 },
           center: { x: 0, y: 0, z: -0.1 },
         },
       },
       legend: {
-        font: { color: fontColor },
+        font: { color: FONT_COLOR },
         bgcolor: "transparent",
       },
     }),
-    [bgColor, fontColor, gridColor],
+    [],
   );
 
   return (

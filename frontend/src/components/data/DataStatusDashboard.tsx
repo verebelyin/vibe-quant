@@ -5,7 +5,8 @@ import {
 } from "@/api/generated/data/data";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CoverageTable } from "./CoverageTable";
+import { formatBytes } from "@/lib/format";
+import { CoverageTable, formatDate } from "./CoverageTable";
 
 interface MetricCardProps {
   label: string;
@@ -25,14 +26,6 @@ function MetricCard({ label, value, subtitle }: MetricCardProps) {
       </CardContent>
     </Card>
   );
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const val = bytes / 1024 ** i;
-  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
 function LoadingSkeleton() {
@@ -95,19 +88,12 @@ export function DataStatusDashboard() {
     return c.end_date > latest ? c.end_date : latest;
   }, "");
 
-  const lastUpdate = latestEnd
-    ? new Date(latestEnd).toLocaleDateString("en-US", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "--";
+  const lastUpdate = formatDate(latestEnd);
 
   return (
     <div className="space-y-6 p-6">
       <h1 className="text-2xl font-bold text-foreground">Data Management</h1>
 
-      {/* Status overview metrics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           label="Total Symbols"
@@ -135,7 +121,6 @@ export function DataStatusDashboard() {
         />
       </div>
 
-      {/* Coverage table */}
       <div>
         <h2 className="mb-3 text-lg font-semibold text-foreground">Symbol Coverage</h2>
         <CoverageTable coverage={coverage} />

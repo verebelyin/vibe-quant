@@ -21,10 +21,10 @@ export type SweepValidationBody =
   | { ok: true; body: BacktestLaunchRequest }
   | { ok: false; error: string };
 
-const ON_MODES = ["isolated", "cross"] as const;
+export const ON_MODES = ["isolated", "cross"] as const;
 
 /** The parent's liquidation mode when it is an on mode ("isolated"/"cross"). */
-function onMode(value: unknown): "isolated" | "cross" | null {
+export function onMode(value: unknown): "isolated" | "cross" | null {
   return typeof value === "string" && (ON_MODES as readonly string[]).includes(value)
     ? (value as "isolated" | "cross")
     : null;

@@ -1,4 +1,3 @@
-import { useMemo, useState } from "react";
 import type { DataCoverageItem } from "@/api/generated/models";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -9,16 +8,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useTableSort } from "@/hooks/useTableSort";
 import { cn } from "@/lib/utils";
 
 type SortKey = keyof DataCoverageItem;
-type SortDir = "asc" | "desc";
 
 interface CoverageTableProps {
   coverage: DataCoverageItem[];
 }
 
-function formatDate(iso: string): string {
+export function formatDate(iso: string): string {
   if (!iso) return "--";
   const d = new Date(iso);
   return d.toLocaleDateString("en-US", {
@@ -51,37 +50,7 @@ const COLUMNS: { key: SortKey; label: string; align?: "right" }[] = [
 ];
 
 export function CoverageTable({ coverage }: CoverageTableProps) {
-  const [sortKey, setSortKey] = useState<SortKey>("symbol");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
-
-  const sorted = useMemo(() => {
-    const copy = [...coverage];
-    copy.sort((a, b) => {
-      const aVal = a[sortKey];
-      const bVal = b[sortKey];
-      if (typeof aVal === "number" && typeof bVal === "number") {
-        return sortDir === "asc" ? aVal - bVal : bVal - aVal;
-      }
-      const aStr = String(aVal);
-      const bStr = String(bVal);
-      return sortDir === "asc" ? aStr.localeCompare(bStr) : bStr.localeCompare(aStr);
-    });
-    return copy;
-  }, [coverage, sortKey, sortDir]);
-
-  function handleSort(key: SortKey) {
-    if (key === sortKey) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortKey(key);
-      setSortDir("asc");
-    }
-  }
-
-  function sortIndicator(key: SortKey): string {
-    if (key !== sortKey) return "";
-    return sortDir === "asc" ? " \u2191" : " \u2193";
-  }
+  const { sorted, handleSort, sortIndicator } = useTableSort(coverage, "symbol");
 
   if (coverage.length === 0) {
     return (

@@ -6,14 +6,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { formatRelative, parseServerTimestamp } from "@/lib/time";
 
-describe("parseServerTimestamp", () => {
-  beforeAll(() => {
-    vi.stubEnv("TZ", "Europe/Berlin");
-  });
-  afterAll(() => {
-    vi.unstubAllEnvs();
-  });
+beforeAll(() => {
+  vi.stubEnv("TZ", "Europe/Berlin");
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
+describe("parseServerTimestamp", () => {
   it("runs under a non-UTC zone (guard for the assertions below)", () => {
     expect(new Date(2026, 0, 3).getTimezoneOffset()).toBe(-60);
   });
@@ -45,18 +45,8 @@ describe("parseServerTimestamp", () => {
 });
 
 describe("formatRelative", () => {
-  beforeAll(() => {
-    vi.stubEnv("TZ", "Europe/Berlin");
-  });
-  afterAll(() => {
-    vi.unstubAllEnvs();
-  });
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it("runs under a non-UTC zone (guard for the assertions below)", () => {
-    expect(new Date(2026, 0, 3).getTimezoneOffset()).toBe(-60);
   });
 
   it("reads zone-less server text as UTC, not the browser's local time", () => {

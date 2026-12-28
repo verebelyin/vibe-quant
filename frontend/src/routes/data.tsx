@@ -15,10 +15,6 @@ export function DataPage() {
     setActiveJobId(null);
   }, []);
 
-  const handleCancel = useCallback(() => {
-    setActiveJobId(null);
-  }, []);
-
   return (
     <div className="space-y-6">
       <DataStatusDashboard />
@@ -29,7 +25,7 @@ export function DataPage() {
             <DownloadProgress
               jobId={activeJobId}
               onComplete={handleComplete}
-              onCancel={handleCancel}
+              onCancel={handleComplete}
             />
           )}
           <div>

@@ -28,14 +28,7 @@ import {
   staleView,
   sweepView,
 } from "@/components/results/BankrollPanel";
-
-/** An error shaped like the one `customInstance` throws. */
-function apiError(status: number, body: unknown): Error {
-  const err = new Error(`API error: ${status}`) as Error & { status: number; body: unknown };
-  err.status = status;
-  err.body = body;
-  return err;
-}
+import { apiError } from "@/test/apiError";
 
 function resp(over: Partial<BankrollReportResponse> = {}): BankrollReportResponse {
   return {

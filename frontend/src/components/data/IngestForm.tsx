@@ -51,7 +51,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
   const symbolsLoading = symbolsQuery.isLoading || supportedSymbolsQuery.isLoading;
   const datasetRange = useDatasetDateRange();
 
-  // Auto-populate dates from dataset coverage
   useEffect(() => {
     if (!startDate && datasetRange.minStart) setStartDate(datasetRange.minStart);
     if (!endDate && datasetRange.maxEnd) setEndDate(datasetRange.maxEnd);
@@ -80,8 +79,17 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
     setPreview(null);
   }
 
+  const jobStartedCallbacks = (startedText: string, failedText: string) => ({
+    onSuccess: (res: { data: unknown }) => {
+      const data = res.data as Record<string, unknown>;
+      const jobId = String(data?.job_id ?? "");
+      if (jobId) onIngestStarted(jobId);
+      toast.success(startedText);
+    },
+    onError: () => toast.error(failedText),
+  });
+
   function handlePreview() {
-    if (!canPreview) return;
     previewMutation.mutate(
       { data: { symbols: selectedSymbols, start_date: startDate, end_date: endDate, interval } },
       {
@@ -98,49 +106,24 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
   }
 
   function handleStartDownload() {
-    if (!canPreview) return;
     ingestMutation.mutate(
       { data: { symbols: selectedSymbols, start_date: startDate, end_date: endDate, interval } },
-      {
-        onSuccess: (res) => {
-          const data = res.data as Record<string, unknown>;
-          const jobId = String(data?.job_id ?? data?.task_id ?? "");
-          if (jobId) onIngestStarted(jobId);
-          toast.success("Download started");
-        },
-        onError: () => {
-          toast.error("Failed to start download");
-        },
-      },
+      jobStartedCallbacks("Download started", "Failed to start download"),
     );
   }
 
   function handleUpdateAll() {
-    updateMutation.mutate(undefined, {
-      onSuccess: (res) => {
-        const data = res.data as Record<string, unknown>;
-        const jobId = String(data?.job_id ?? data?.task_id ?? "");
-        if (jobId) onIngestStarted(jobId);
-        toast.success("Update started");
-      },
-      onError: () => {
-        toast.error("Failed to start update");
-      },
-    });
+    updateMutation.mutate(
+      undefined,
+      jobStartedCallbacks("Update started", "Failed to start update"),
+    );
   }
 
   function handleRebuild() {
-    rebuildMutation.mutate(undefined, {
-      onSuccess: (res) => {
-        const data = res.data as Record<string, unknown>;
-        const jobId = String(data?.job_id ?? data?.task_id ?? "");
-        if (jobId) onIngestStarted(jobId);
-        toast.success("Catalog rebuild started");
-      },
-      onError: () => {
-        toast.error("Failed to start catalog rebuild");
-      },
-    });
+    rebuildMutation.mutate(
+      undefined,
+      jobStartedCallbacks("Catalog rebuild started", "Failed to start catalog rebuild"),
+    );
   }
 
   const isAnyMutating =
@@ -155,7 +138,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
         <CardTitle>Data Ingest</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {/* Symbol multi-select */}
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <Label className="text-xs uppercase tracking-wider">Symbols</Label>
@@ -203,7 +185,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
           )}
         </div>
 
-        {/* Date range + interval */}
         <div className="flex flex-wrap items-end gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -250,7 +231,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
           </div>
         </div>
 
-        {/* Preview result */}
         {preview && (
           <div className="rounded-md border bg-muted/30 p-3">
             <p className="text-sm font-medium text-foreground">Download Preview</p>
@@ -271,7 +251,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
           </div>
         )}
 
-        {/* Error display */}
         {(previewMutation.isError || ingestMutation.isError) && (
           <div className="rounded-md border border-destructive bg-destructive/10 p-3 text-sm text-destructive">
             {previewMutation.error instanceof Error
@@ -282,7 +261,6 @@ export function IngestForm({ onIngestStarted }: IngestFormProps) {
           </div>
         )}
 
-        {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"

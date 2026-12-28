@@ -9,7 +9,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -21,6 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ConditionsTab } from "./editor/ConditionsTab";
 import { maxBarsInTradeProblem } from "./editor/canonical";
+import { NameDescriptionField, SymbolInput } from "./editor/GeneralTab";
 import { IndicatorsTab } from "./editor/IndicatorsTab";
 import { RiskTab } from "./editor/RiskTab";
 import { type DslConfig, emptyDslConfig, STRATEGY_TYPES, TIMEFRAMES } from "./editor/types";
@@ -100,26 +100,14 @@ function StepNameType({
 }) {
   return (
     <div className="space-y-5">
-      <div className="space-y-1.5">
-        <Label htmlFor="wiz-name">Strategy Name</Label>
-        <Input
-          id="wiz-name"
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          placeholder="My Strategy"
-        />
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="wiz-desc">Description</Label>
-        <textarea
-          id="wiz-desc"
-          value={description}
-          onChange={(e) => onDescriptionChange(e.target.value)}
-          placeholder="Describe what this strategy does..."
-          rows={3}
-          className="border-input bg-background placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-[3px] focus-visible:outline-1"
-        />
-      </div>
+      <NameDescriptionField
+        id="wiz"
+        nameLabel="Strategy Name"
+        name={name}
+        description={description}
+        onNameChange={onNameChange}
+        onDescriptionChange={onDescriptionChange}
+      />
       <div className="space-y-1.5">
         <Label>Strategy Type</Label>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -165,22 +153,6 @@ function StepMarkets({
     onConfigChange({ ...config, general: { ...config.general, ...patch } });
   };
 
-  const handleSymbolsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === ",") {
-      e.preventDefault();
-      const input = e.currentTarget;
-      const val = input.value.trim().toUpperCase();
-      if (val && !config.general.symbols.includes(val)) {
-        updateGeneral({ symbols: [...config.general.symbols, val] });
-      }
-      input.value = "";
-    }
-  };
-
-  const removeSymbol = (sym: string) => {
-    updateGeneral({ symbols: config.general.symbols.filter((s) => s !== sym) });
-  };
-
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
@@ -203,24 +175,10 @@ function StepMarkets({
       </div>
       <div className="space-y-1.5">
         <Label>Symbols</Label>
-        <Input
-          placeholder="Type symbol and press Enter (e.g. BTCUSDT)"
-          onKeyDown={handleSymbolsKeyDown}
+        <SymbolInput
+          symbols={config.general.symbols}
+          onChange={(symbols) => updateGeneral({ symbols })}
         />
-        {config.general.symbols.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {config.general.symbols.map((sym) => (
-              <Badge
-                key={sym}
-                variant="secondary"
-                className="cursor-pointer hover:bg-destructive/20 hover:text-destructive"
-                onClick={() => removeSymbol(sym)}
-              >
-                {sym} x
-              </Badge>
-            ))}
-          </div>
-        )}
         {config.general.symbols.length === 0 && (
           <p className="text-xs text-muted-foreground">Add at least one symbol to continue.</p>
         )}
@@ -352,19 +310,12 @@ export function StrategyWizard({ onCancel }: StrategyWizardProps) {
       case 4:
         // risk has defaults; an invalid time exit N blocks the step (vibe-quant-z1b4e)
         return maxBarsInTradeProblem(config.risk.max_bars_in_trade) === null;
-      case 5:
-        return true;
       default:
         return false;
     }
   };
 
   const handleCreate = () => {
-    const barsProblem = maxBarsInTradeProblem(config.risk.max_bars_in_trade);
-    if (barsProblem) {
-      toast.error(barsProblem);
-      return;
-    }
     createMutation.mutate(
       {
         data: {

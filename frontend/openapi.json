@@ -1377,241 +1377,6 @@
         }
       }
     },
-    "/api/backtest/jobs/{run_id}/heartbeat": {
-      "post": {
-        "tags": [
-          "internal"
-        ],
-        "summary": "Heartbeat",
-        "operationId": "heartbeat_api_backtest_jobs__run_id__heartbeat_post",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Heartbeat Api Backtest Jobs  Run Id  Heartbeat Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/backtest/jobs/{run_id}/trades": {
-      "post": {
-        "tags": [
-          "internal"
-        ],
-        "summary": "Save Trades",
-        "operationId": "save_trades_api_backtest_jobs__run_id__trades_post",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TradesBatchRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "integer"
-                      }
-                    ]
-                  },
-                  "title": "Response Save Trades Api Backtest Jobs  Run Id  Trades Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/backtest/jobs/{run_id}/sweep-results": {
-      "post": {
-        "tags": [
-          "internal"
-        ],
-        "summary": "Save Sweep Results",
-        "operationId": "save_sweep_results_api_backtest_jobs__run_id__sweep_results_post",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SweepResultsBatchRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "integer"
-                      }
-                    ]
-                  },
-                  "title": "Response Save Sweep Results Api Backtest Jobs  Run Id  Sweep Results Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/backtest/jobs/{run_id}/mark-pareto": {
-      "post": {
-        "tags": [
-          "internal"
-        ],
-        "summary": "Mark Pareto",
-        "operationId": "mark_pareto_api_backtest_jobs__run_id__mark_pareto_post",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ParetoMarkRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "integer"
-                      }
-                    ]
-                  },
-                  "title": "Response Mark Pareto Api Backtest Jobs  Run Id  Mark Pareto Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/paper/start": {
       "post": {
         "tags": [
@@ -4799,46 +4564,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/SystemStatusResponse"
                 }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/backtest/jobs/{run_id}/progress": {
-      "get": {
-        "tags": [
-          "progress"
-        ],
-        "summary": "Backtest Progress",
-        "operationId": "backtest_progress_api_backtest_jobs__run_id__progress_get",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
               }
             }
           },
@@ -8601,17 +8326,6 @@
             ],
             "title": "Name"
           },
-          "suggested_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Suggested Name"
-          },
           "plugin_path": {
             "anyOf": [
               {
@@ -8644,28 +8358,6 @@
               }
             ],
             "title": "Commit Sha"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "test_output": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Test Output"
           }
         },
         "type": "object",
@@ -9570,22 +9262,6 @@
         ],
         "title": "PaperStatusResponse"
       },
-      "ParetoMarkRequest": {
-        "properties": {
-          "result_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "title": "Result Ids"
-          }
-        },
-        "type": "object",
-        "required": [
-          "result_ids"
-        ],
-        "title": "ParetoMarkRequest"
-      },
       "PluginLoadErrorEntry": {
         "properties": {
           "module": {
@@ -9693,17 +9369,6 @@
               }
             ],
             "title": "Bd Remember Output"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
           }
         },
         "type": "object",
@@ -11733,23 +11398,6 @@
         ],
         "title": "SweepResultResponse"
       },
-      "SweepResultsBatchRequest": {
-        "properties": {
-          "results": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array",
-            "title": "Results"
-          }
-        },
-        "type": "object",
-        "required": [
-          "results"
-        ],
-        "title": "SweepResultsBatchRequest"
-      },
       "SystemInfoResponse": {
         "properties": {
           "nt_version": {
@@ -12021,23 +11669,6 @@
           "exit_reason"
         ],
         "title": "TradeResponse"
-      },
-      "TradesBatchRequest": {
-        "properties": {
-          "trades": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array",
-            "title": "Trades"
-          }
-        },
-        "type": "object",
-        "required": [
-          "trades"
-        ],
-        "title": "TradesBatchRequest"
       },
       "UnlockRequest": {
         "properties": {
