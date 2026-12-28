@@ -3,7 +3,7 @@
 Provides:
 - VolumeSlippageFillModel: FillModel subclass that passes prob_slippage to NT
 - SlippageEstimator: Standalone SPEC-formula slippage calculator for post-fill analytics
-- ScreeningFillModelConfig / create_screening_fill_model: Simple fill model for screening
+- ScreeningFillModelConfig: Settings of NT's own FillModel for screening
 """
 
 from __future__ import annotations
@@ -101,18 +101,7 @@ class VolumeSlippageFillModel(FillModel):  # type: ignore[misc]
         random_seed: int | None = 42,
         stop_slippage_ticks: int = 1,
     ) -> None:
-        """Initialize VolumeSlippageFillModel.
-
-        Args:
-            config: Configuration object. If provided, other args are ignored.
-            impact_coefficient: Market impact coefficient k.
-            prob_fill_on_limit: Probability of limit fill.
-            prob_best_price_fill: Probability market orders fill at best.
-            max_adverse_ticks: Maximum adverse ticks when degrading a fill.
-            prob_slippage: Probability of engine slippage on market orders.
-            random_seed: Seed for probabilistic draws (None = non-deterministic).
-            stop_slippage_ticks: Adverse ticks (0 or 1) on triggered stops.
-        """
+        """A given ``config`` makes every other argument ignored."""
         if config is not None:
             impact_coefficient = config.impact_coefficient
             prob_fill_on_limit = config.prob_fill_on_limit
@@ -155,7 +144,6 @@ class VolumeSlippageFillModel(FillModel):  # type: ignore[misc]
 
     @property
     def impact_coefficient(self) -> float:
-        """Get market impact coefficient."""
         return self._impact_coefficient
 
     @property
@@ -280,16 +268,10 @@ class SlippageEstimator:
     """
 
     def __init__(self, impact_coefficient: float = 0.1) -> None:
-        """Initialize SlippageEstimator.
-
-        Args:
-            impact_coefficient: Market impact coefficient k.
-        """
         self._k = impact_coefficient
 
     @property
     def impact_coefficient(self) -> float:
-        """Get market impact coefficient."""
         return self._k
 
     def calculate(
@@ -365,48 +347,3 @@ class ScreeningFillModelConfig:
     prob_fill_on_limit: float = 0.8
     prob_slippage: float = 0.5
     random_seed: int | None = None
-
-
-def create_screening_fill_model(
-    config: ScreeningFillModelConfig | None = None,
-) -> FillModel:
-    """Create simple FillModel for screening mode.
-
-    Screening uses probabilistic fills without volume-based impact.
-    This is faster but less realistic than validation mode.
-
-    Args:
-        config: Configuration for the model.
-
-    Returns:
-        Simple FillModel suitable for screening.
-    """
-    if config is None:
-        config = ScreeningFillModelConfig()
-
-    return FillModel(
-        prob_fill_on_limit=config.prob_fill_on_limit,
-        prob_slippage=config.prob_slippage,
-        random_seed=config.random_seed,
-    )
-
-
-def create_validation_fill_model(
-    config: VolumeSlippageFillModelConfig | None = None,
-) -> VolumeSlippageFillModel:
-    """Create volume-based FillModel for validation mode.
-
-    Validation uses realistic fill probability. For slippage cost estimation,
-    use SlippageEstimator separately with `prob_slippage=0.0` to avoid
-    double-counting against engine tick slippage.
-
-    Args:
-        config: Configuration for the model.
-
-    Returns:
-        VolumeSlippageFillModel for validation execution simulation.
-    """
-    if config is None:
-        config = VolumeSlippageFillModelConfig()
-
-    return VolumeSlippageFillModel(config=config)

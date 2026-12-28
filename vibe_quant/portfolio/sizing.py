@@ -298,12 +298,10 @@ def target_steps(
     return targets
 
 
-def _below_min(order: OrderIntent, spec: InstrumentSpec, price: float | None) -> bool:
+def _below_min(order: OrderIntent, spec: InstrumentSpec, price: float) -> bool:
     quantity = Decimal(abs(order.steps)) * spec.step
     if quantity < spec.min_quantity:
         return True
-    if price is None:
-        return False
     return quantity * Decimal(price) < Decimal(str(spec.min_notional))
 
 
@@ -326,19 +324,18 @@ def plan_orders(
         if delta == 0:
             continue
         spec = specs[symbol]
-        price = prices.get(symbol)
         if held != 0 and target != 0 and (held > 0) == (target > 0):
             if Decimal(abs(delta)) < band_decimal * abs(target):
                 band_skips += 1
                 continue
             resize = OrderIntent(symbol, delta, reduce_only=abs(target) < abs(held))
-            if not resize.reduce_only and _below_min(resize, spec, price):
+            if not resize.reduce_only and _below_min(resize, spec, prices[symbol]):
                 min_notional_skips += 1
                 continue
             orders.append(resize)
         elif held == 0:
             opened = OrderIntent(symbol, delta, reduce_only=False)
-            if _below_min(opened, spec, price):
+            if _below_min(opened, spec, prices[symbol]):
                 min_notional_skips += 1
                 continue
             orders.append(opened)
@@ -347,7 +344,7 @@ def plan_orders(
         else:
             orders.append(OrderIntent(symbol, -held, reduce_only=True))
             flipped = OrderIntent(symbol, target, reduce_only=False)
-            if _below_min(flipped, spec, price):
+            if _below_min(flipped, spec, prices[symbol]):
                 min_notional_skips += 1
                 continue
             orders.append(flipped)

@@ -225,7 +225,6 @@ class LiquidationHit:
             "margin_balance": self.margin_balance,
             "maint_margin": self.maint_margin,
             "clearance_fee": self.clearance_fee,
-            "forfeited": self.clearance_fee,
             "realized_pnl": self.realized_pnl,
             "insolvent": self.insolvent,
             "insurance_deficit": self.insurance_deficit,
@@ -243,14 +242,6 @@ class LiquidationResult:
     leverage: float = 10.0
     tier_table_version: str | None = None
     clearance_rule: str = _CLEARANCE_FORFEIT
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.hits and not self.dropped_keys
-
-    @property
-    def total_loss(self) -> float:
-        return float(sum(hit.loss for hit in self.hits))
 
     def to_notes(self, n_trades: int) -> dict[str, Any]:
         """JSON-safe summary for ``backtest_results.notes``; ``pct_trades`` is in percent."""
@@ -458,8 +449,6 @@ def _check_gaps(symbol: str, ts: np.ndarray, start_ns: int, end_ns: int | None) 
     lo = max(int(np.searchsorted(ts, start_ns, side="right")) - 1, 0)
     hi = n if end_ns is None else min(int(np.searchsorted(ts, end_ns, side="left")) + 1, n)
     seg = ts[lo:hi]
-    if seg.size and int(seg[0]) - start_ns > _MAX_GAP_NS:
-        raise MissingMarkSeries(f"{symbol}: mark gap of more than 60 minutes after ts {start_ns}")
     if seg.size > 1:
         a, b = seg[:-1], seg[1:]
         holes = (b - a > _MAX_GAP_NS) & (b > start_ns)
@@ -516,8 +505,6 @@ def _scan_isolated(
         # the bar containing the event (open in (ts - 60 s, ts]) takes the post-event state
         # (rule A for an entry, F2 for later events); without one the event is in a gap
         c = int(np.searchsorted(mark.ts, ts, side="right")) - 1
-        if c < 0:
-            raise MissingMarkSeries(f"{view.symbol}: mark series starts after ts {ts}")
         in_bar = int(mark.ts[c]) > ts - _MIN_NS
         lo = c if in_bar else c + 1
         hi = len(mark.ts) if seg_end is None else int(np.searchsorted(mark.ts, seg_end, "left"))
@@ -701,8 +688,6 @@ def _eval_cross_segment(
         view = traded[vi]
         series = marks[view.symbol]
         idx = np.searchsorted(series.ts, grid, side="right") - 1
-        if (idx < 0).any():
-            raise MissingMarkSeries(f"{view.symbol}: mark series starts after the scanned minute")
         bar_ts = series.ts[idx]
         in_bar = bar_ts > grid - _MIN_NS  # the leg's bar contains the grid point
         last_close = series.close[idx]  # a missing minute carries the last known close

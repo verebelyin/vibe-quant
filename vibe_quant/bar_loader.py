@@ -63,6 +63,16 @@ def _decode_price_column(column: Any) -> np.ndarray:
     raise ValueError(f"Unsupported NT price encoding: {width}-byte fixed binary")
 
 
+def _assemble_parts(parts: list[tuple[np.ndarray, ...]]) -> tuple[np.ndarray, ...]:
+    """Concatenate decoded ``(ts, ...)`` parts: stable sort, first occurrence wins."""
+    columns = [np.concatenate([part[i] for part in parts]) for i in range(len(parts[0]))]
+    order = np.argsort(columns[0], kind="stable")
+    ts_sorted = columns[0][order]
+    keep = np.concatenate(([True], ts_sorted[1:] != ts_sorted[:-1]))
+    sel = order[keep]
+    return tuple(column[sel] for column in columns)
+
+
 def load_catalog_bars(catalog_path: Path | str, bar_type: str) -> BarSeries | None:
     """Decode a catalog bar type into numpy arrays (cached per process).
 
@@ -100,18 +110,8 @@ def load_catalog_bars(catalog_path: Path | str, bar_type: str) -> BarSeries | No
         ]
         ts = table.column("ts_init").to_numpy().astype(np.int64)
         parts.append((ts, *cols))
-    ts_all = np.concatenate([p[0] for p in parts])
-    order = np.argsort(ts_all, kind="stable")
-    ts_sorted = ts_all[order]
-    keep = np.concatenate(([True], ts_sorted[1:] != ts_sorted[:-1]))
-    sel = order[keep]
-    series = BarSeries(
-        ts=ts_all[sel],
-        open=np.concatenate([p[1] for p in parts])[sel],
-        high=np.concatenate([p[2] for p in parts])[sel],
-        low=np.concatenate([p[3] for p in parts])[sel],
-        close=np.concatenate([p[4] for p in parts])[sel],
-    )
+    ts, open_, high, low, close = _assemble_parts(parts)
+    series = BarSeries(ts=ts, open=open_, high=high, low=low, close=close)
     _BAR_CACHE[str(bar_dir)] = (signature, series)
     return series
 
@@ -157,8 +157,6 @@ def _window_spans(windows: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def _in_windows(ts: np.ndarray, spans: list[tuple[int, int]]) -> np.ndarray:
     """Boolean mask of ``ts`` inside any merged inclusive span (R17f)."""
-    if not spans:
-        return np.zeros(len(ts), dtype=bool)
     starts = np.array([start for start, _ in spans], dtype=np.int64)
     ends = np.array([end for _, end in spans], dtype=np.int64)
     slot = np.searchsorted(starts, ts, side="right") - 1
@@ -190,6 +188,43 @@ def _overlapping_row_groups(meta: Any, ts_column: int, spans: list[tuple[int, in
     return groups
 
 
+def _read_window_parts(
+    catalog_path: Path | str,
+    bar_type: str,
+    windows: Iterable[tuple[int, int]],
+    columns: tuple[str, ...],
+) -> list[tuple[np.ndarray, ...]] | None:
+    """Decoded ``(ts_init, *columns)`` rows inside *windows*; None when no files exist."""
+    from pathlib import Path as _Path
+
+    import pyarrow.parquet as pq
+
+    spans = _window_spans(windows)
+    bar_dir = _Path(catalog_path) / "data" / "bar" / bar_type
+    files = sorted(bar_dir.glob("*.parquet")) if bar_dir.is_dir() else []
+    if not files:
+        return None
+
+    parts: list[tuple[np.ndarray, ...]] = []
+    for f in files:
+        parquet = pq.ParquetFile(f)  # type: ignore[no-untyped-call]
+        groups = _overlapping_row_groups(
+            parquet.metadata, parquet.schema_arrow.get_field_index("ts_init"), spans
+        )
+        if not groups:
+            continue
+        table = parquet.read_row_groups(  # type: ignore[no-untyped-call]
+            groups, columns=[*columns, "ts_init"]
+        )
+        ts = table.column("ts_init").to_numpy().astype(np.int64)
+        cols = [_decode_price_column(table.column(name)) for name in columns]
+        inside = _in_windows(ts, spans)
+        if not inside.any():
+            continue
+        parts.append((ts[inside], *(col[inside] for col in cols)))
+    return parts
+
+
 def load_bar_windows(
     catalog_path: Path | str,
     bar_type: str,
@@ -216,52 +251,14 @@ def load_bar_windows(
         ``None`` when the bar directory or the bar files are absent; an empty
         ``BarSeries`` when files exist but no row group overlaps (R17e).
     """
-    from pathlib import Path as _Path
-
-    import pyarrow.parquet as pq
-
-    spans = _window_spans(windows)
-    bar_dir = _Path(catalog_path) / "data" / "bar" / bar_type
-    files = sorted(bar_dir.glob("*.parquet")) if bar_dir.is_dir() else []
-    if not files:
+    parts = _read_window_parts(catalog_path, bar_type, windows, ("open", "high", "low", "close"))
+    if parts is None:
         return None
-
-    parts: list[tuple[np.ndarray, ...]] = []
-    for f in files:
-        parquet = pq.ParquetFile(f)  # type: ignore[no-untyped-call]
-        groups = _overlapping_row_groups(
-            parquet.metadata, parquet.schema_arrow.get_field_index("ts_init"), spans
-        )
-        if not groups:
-            continue
-        table = parquet.read_row_groups(  # type: ignore[no-untyped-call]
-            groups, columns=["open", "high", "low", "close", "ts_init"]
-        )
-        ts = table.column("ts_init").to_numpy().astype(np.int64)
-        cols = [
-            _decode_price_column(table.column(name)) for name in ("open", "high", "low", "close")
-        ]
-        inside = _in_windows(ts, spans)
-        if not inside.any():
-            continue
-        parts.append((ts[inside], *(col[inside] for col in cols)))
-
     if not parts:
         empty = np.array([], dtype=np.int64)
         return BarSeries(ts=empty, open=empty, high=empty, low=empty, close=empty)
-
-    ts_all = np.concatenate([p[0] for p in parts])
-    order = np.argsort(ts_all, kind="stable")
-    ts_sorted = ts_all[order]
-    keep = np.concatenate(([True], ts_sorted[1:] != ts_sorted[:-1]))
-    sel = order[keep]
-    return BarSeries(
-        ts=ts_all[sel],
-        open=np.concatenate([p[1] for p in parts])[sel],
-        high=np.concatenate([p[2] for p in parts])[sel],
-        low=np.concatenate([p[3] for p in parts])[sel],
-        close=np.concatenate([p[4] for p in parts])[sel],
-    )
+    ts, open_, high, low, close = _assemble_parts(parts)
+    return BarSeries(ts=ts, open=open_, high=high, low=low, close=close)
 
 
 def load_bar_stats_windows(
@@ -277,54 +274,15 @@ def load_bar_stats_windows(
     the bar directory or its files are absent; empty arrays when files exist but no row
     group overlaps (the caller then uses the documented defaults).
     """
-    from pathlib import Path as _Path
-
-    import pyarrow.parquet as pq
-
-    spans = _window_spans(windows)
-    bar_dir = _Path(catalog_path) / "data" / "bar" / bar_type
-    files = sorted(bar_dir.glob("*.parquet")) if bar_dir.is_dir() else []
-    if not files:
+    parts = _read_window_parts(catalog_path, bar_type, windows, ("close", "volume"))
+    if parts is None:
         return None
-
-    parts: list[tuple[np.ndarray, ...]] = []
-    for f in files:
-        parquet = pq.ParquetFile(f)  # type: ignore[no-untyped-call]
-        groups = _overlapping_row_groups(
-            parquet.metadata, parquet.schema_arrow.get_field_index("ts_init"), spans
-        )
-        if not groups:
-            continue
-        table = parquet.read_row_groups(  # type: ignore[no-untyped-call]
-            groups, columns=["close", "volume", "ts_init"]
-        )
-        ts = table.column("ts_init").to_numpy().astype(np.int64)
-        inside = _in_windows(ts, spans)
-        if not inside.any():
-            continue
-        parts.append(
-            (
-                ts[inside],
-                _decode_price_column(table.column("close"))[inside],
-                _decode_price_column(table.column("volume"))[inside],
-            )
-        )
-
     if not parts:
         empty_i = np.array([], dtype=np.int64)
         empty_f = np.array([], dtype=np.float64)
         return empty_i, empty_f, empty_f
-
-    ts_all = np.concatenate([p[0] for p in parts])
-    order = np.argsort(ts_all, kind="stable")
-    ts_sorted = ts_all[order]
-    keep = np.concatenate(([True], ts_sorted[1:] != ts_sorted[:-1]))
-    sel = order[keep]
-    return (
-        ts_all[sel],
-        np.concatenate([p[1] for p in parts])[sel],
-        np.concatenate([p[2] for p in parts])[sel],
-    )
+    ts, close, volume = _assemble_parts(parts)
+    return ts, close, volume
 
 
 def cache_bars(engine: Any, bar_type: str) -> BarSeries | None:
@@ -335,10 +293,7 @@ def cache_bars(engine: Any, bar_type: str) -> BarSeries | None:
     """
     from nautilus_trader.model.data import BarType
 
-    try:
-        bars = list(engine.kernel.cache.bars(BarType.from_str(bar_type)))
-    except Exception:
-        return None
+    bars = list(engine.kernel.cache.bars(BarType.from_str(bar_type)))
     if not bars:
         return None
     bars.sort(key=lambda b: int(b.ts_init))

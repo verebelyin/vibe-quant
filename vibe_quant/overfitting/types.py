@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vibe_quant.overfitting.dsr import DSRResult
     from vibe_quant.overfitting.purged_kfold import CVConfig, CVResult
-    from vibe_quant.overfitting.wfa import WFAConfig, WFAResult
+    from vibe_quant.overfitting.wfa import WFAConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +27,6 @@ class FilterConfig:
         dsr_confidence_threshold: Confidence threshold for pass (default 0.95).
         wfa_config: WFA configuration. Uses default if None.
         cv_config: Purged K-Fold configuration. Uses default if None.
-        cv_robustness_threshold: Threshold for CV robustness (default 0.5).
     """
 
     enable_dsr: bool = True
@@ -37,27 +36,11 @@ class FilterConfig:
     dsr_confidence_threshold: float = 0.95
     wfa_config: WFAConfig | None = None
     cv_config: CVConfig | None = None
-    cv_robustness_threshold: float = 0.5
 
     @classmethod
     def default(cls) -> FilterConfig:
         """Return default configuration with all filters enabled."""
         return cls()
-
-    @classmethod
-    def dsr_only(cls) -> FilterConfig:
-        """Return configuration with only DSR enabled."""
-        return cls(enable_dsr=True, enable_wfa=False, enable_purged_kfold=False)
-
-    @classmethod
-    def wfa_only(cls) -> FilterConfig:
-        """Return configuration with only WFA enabled."""
-        return cls(enable_dsr=False, enable_wfa=True, enable_purged_kfold=False)
-
-    @classmethod
-    def cv_only(cls) -> FilterConfig:
-        """Return configuration with only Purged K-Fold enabled."""
-        return cls(enable_dsr=False, enable_wfa=False, enable_purged_kfold=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,17 +49,15 @@ class CandidateResult:
 
     Attributes:
         sweep_result_id: ID in sweep_results table.
-        run_id: Associated backtest run ID.
         strategy_name: Strategy name.
         parameters: Strategy parameters JSON.
         sharpe_ratio: Observed Sharpe ratio.
-        total_return: Total return percentage.
+        total_return: Total return as a fraction (0.4 = 40%).
         passed_dsr: Whether passed DSR filter (None if disabled).
         passed_wfa: Whether passed WFA filter (None if disabled).
         passed_cv: Whether passed Purged K-Fold filter (None if disabled).
         passed_all: Whether passed all enabled filters.
         dsr_result: Full DSR result (None if disabled).
-        wfa_result: Full WFA result (None if disabled).
         cv_result: Full CV result (None if disabled).
         dsr_fail_reason: Why DSR failed (None if it passed or was disabled).
         timing_null_fail_reason: Why the timing-null recheck failed (None when it passed or
@@ -84,7 +65,6 @@ class CandidateResult:
     """
 
     sweep_result_id: int
-    run_id: int
     strategy_name: str
     parameters: str
     sharpe_ratio: float
@@ -94,7 +74,6 @@ class CandidateResult:
     passed_cv: bool | None
     passed_all: bool
     dsr_result: DSRResult | None = None
-    wfa_result: WFAResult | None = None
     cv_result: CVResult | None = None
     # Why the DSR filter failed (missing MTM statistics, not significant, a
     # symbol below the PSR floor); None when it passed or was disabled.

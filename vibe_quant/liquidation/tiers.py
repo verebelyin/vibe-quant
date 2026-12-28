@@ -72,8 +72,6 @@ class InsolventPosition(ValueError):
             f"insolvent short: margin balance {margin_balance!r} (wallet - TMM1 + UPNL1) "
             f"leaves liquidation price {liquidation_price!r} <= 0"
         )
-        self.margin_balance = margin_balance
-        self.liquidation_price = liquidation_price
 
 
 class UnknownSymbol(KeyError):
@@ -130,14 +128,11 @@ class TierTable:
 
 
 class TierTables(dict[str, TierTable]):
-    """Mapping of symbol -> TierTable carrying the snapshot metadata."""
+    """Mapping of symbol -> TierTable carrying the snapshot version."""
 
-    def __init__(self, *, version: str, fetched_at: str, source: str, note: str) -> None:
+    def __init__(self, *, version: str) -> None:
         super().__init__()
         self.version = version
-        self.fetched_at = fetched_at
-        self.source = source
-        self.note = note
 
     def __getitem__(self, symbol: str) -> TierTable:
         try:
@@ -164,12 +159,9 @@ def load_tier_tables(path: Path | None = None) -> TierTables:
     if not isinstance(raw, dict):
         raise TierTableError("tier-table snapshot must be a JSON object")
 
-    tables = TierTables(
-        version=_require_str(raw, "version"),
-        fetched_at=_require_str(raw, "fetched_at"),
-        source=_require_str(raw, "source"),
-        note=_require_str(raw, "note"),
-    )
+    tables = TierTables(version=_require_str(raw, "version"))
+    for key in ("fetched_at", "source", "note"):
+        _require_str(raw, key)
     symbols = raw.get("symbols")
     if not isinstance(symbols, dict):
         raise TierTableError("snapshot is missing the 'symbols' object")
@@ -308,7 +300,7 @@ def _liq_price_for_bracket(
         wallet_balance - other_maint_margin + other_upnl + bracket.cum - side * qty * entry_price
     )
     denominator = qty * bracket.mmr - side * qty
-    if denominator == 0:
+    if denominator == 0:  # rounds to zero for a subnormal qty
         raise TierTableError(
             f"liquidation-price denominator is zero for bracket "
             f"[{bracket.floor}, {bracket.cap}) mmr={bracket.mmr}"

@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import time
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -25,7 +25,7 @@ from vibe_quant.data.catalog import (
 )
 from vibe_quant.db.result_notes import dump_notes
 from vibe_quant.db.state_manager import StateManager
-from vibe_quant.dsl.compiler import StrategyCompiler
+from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.engine_run import (
     VALIDATION_ENGINE,
@@ -45,7 +45,7 @@ from vibe_quant.launch_settings import (
 from vibe_quant.liquidation_settings import LiquidationConfigError
 from vibe_quant.logging.events import EventType, create_event
 from vibe_quant.logging.writer import EventWriter
-from vibe_quant.metrics import SHARPE_UNIT, CostEdge, fmt_sharpe, profit_factor
+from vibe_quant.metrics import SHARPE_UNIT, fmt_sharpe
 from vibe_quant.modeled_costs import (
     DEFAULT_AVG_BAR_VOLUME,
     DEFAULT_BAR_VOLATILITY,
@@ -123,7 +123,6 @@ def _force_stop_error(result: ValidationResult) -> str | None:
 
 
 def _launch_params(run_config: dict[str, object]) -> dict[str, object]:
-    """The run's stored ``parameters`` as a plain dict (``{}`` when not a mapping)."""
     raw_params = run_config.get("parameters")
     return raw_params if isinstance(raw_params, dict) else {}
 
@@ -263,14 +262,6 @@ def _parse_launch_fields(
 
 
 def _parse_symbols(run_config: dict[str, object]) -> list[str]:
-    """Parse symbol list from run configuration.
-
-    Args:
-        run_config: Run configuration dict from database.
-
-    Returns:
-        List of symbol strings (e.g., ['BTCUSDT', 'ETHUSDT']).
-    """
     symbols_raw = run_config.get("symbols", ["BTCUSDT"])
     if isinstance(symbols_raw, str):
         return list(json.loads(symbols_raw))
@@ -280,7 +271,6 @@ def _parse_symbols(run_config: dict[str, object]) -> list[str]:
 
 
 def _parse_run_date(value: object, field_name: str) -> date:
-    """Parse run date fields from DB config."""
     if not isinstance(value, str):
         msg = f"Run config missing valid {field_name}"
         raise ValidationRunnerError(msg)
@@ -395,8 +385,6 @@ def clamp_run_window(
     them, with a WARNING and a note persisted in the result notes.
 
     Args:
-        run_config: Run configuration from database.
-        fill_timeframe: Timeframe of the fill-resolution bars.
         catalog_path: Catalog to look up the bars' coverage in. Defaults to
             ``vibe_quant.data.catalog.DEFAULT_CATALOG_PATH``, read at call time.
 
@@ -421,7 +409,7 @@ def clamp_run_window(
     if catalog_path is None:
         catalog_path = catalog_mod.DEFAULT_CATALOG_PATH
     catalog_mgr = CatalogManager(catalog_path)
-    bar_seconds = TIMEFRAME_SECONDS.get(fill_timeframe, 0)
+    bar_seconds = TIMEFRAME_SECONDS[fill_timeframe]
     covered_from: date | None = None
     covered_to: date | None = None
     for symbol in _parse_symbols(run_config):
@@ -497,8 +485,7 @@ def build_slippage_model(
     fallback. A missing catalog/series leaves the instrument on the documented defaults and
     says so with a WARNING naming the instrument and its primary bar type.
 
-    The estimator is off when the engine already models slippage (``prob_slippage`` > 0),
-    exactly as the deleted ``extraction._SlippageModel`` did.
+    The estimator is off when the engine already models slippage (``prob_slippage`` > 0).
     """
     from vibe_quant.validation.fill_model import SlippageEstimator
 
@@ -540,16 +527,6 @@ def build_slippage_model(
     return SlippageLegModel(
         estimator=SlippageEstimator(impact_coefficient=float(impact_coefficient)), stats=stats
     )
-
-
-@dataclass(frozen=True)
-class WalkForwardWindow:
-    """Single walk-forward train/test window."""
-
-    train_start: str
-    train_end: str
-    test_start: str
-    test_end: str
 
 
 class ValidationRunner:
@@ -620,7 +597,6 @@ class ValidationRunner:
         return runner
 
     def close(self) -> None:
-        """Close database connection."""
         self._state.close()
 
     def run(
@@ -649,14 +625,12 @@ class ValidationRunner:
         """
         start_time = time.monotonic()
 
-        # Load run config from database
         run_config = self._load_run_config(run_id)
         strategy_id_raw = run_config["strategy_id"]
         if not isinstance(strategy_id_raw, int):
             strategy_id_raw = int(str(strategy_id_raw))
         strategy_id: int = strategy_id_raw
 
-        # Load strategy DSL
         strategy_data = self._state.get_strategy(strategy_id)
         if strategy_data is None:
             msg = f"Strategy {strategy_id} not found"
@@ -725,7 +699,6 @@ class ValidationRunner:
             self._state.update_backtest_run_status(run_id, "failed", error_message=str(exc))
             raise
 
-        # Update run status to running
         self._state.update_backtest_run_status(run_id, "running")
 
         logger.info(
@@ -743,7 +716,6 @@ class ValidationRunner:
         )
 
         try:
-            # Create event writer
             with EventWriter(run_id=str(run_id), base_path=self._logs_path) as writer:
                 self._write_start_event(
                     writer,
@@ -753,7 +725,7 @@ class ValidationRunner:
                     extra={
                         "strategy_id": strategy_id,
                         "timeframe": dsl.timeframe,
-                        "symbols": self._parse_symbols(run_config),
+                        "symbols": _parse_symbols(run_config),
                         "start_date": run_config.get("start_date"),
                         "end_date": run_config.get("end_date"),
                         "detail_timeframe": effective_detail,
@@ -791,7 +763,6 @@ class ValidationRunner:
                             dsl=dsl,
                             venue_config=venue_config,
                             run_config=run_config,
-                            writer=writer,
                             detail_timeframe=effective_detail,
                             launch=launch,
                         )
@@ -811,16 +782,7 @@ class ValidationRunner:
                 venue_config=venue_config,
                 entry_order=entry_order,
             )
-            result.notes["fee_schedule"] = venue_config.fee_schedule.to_notes()
-            if result.cost_edge is not None:
-                result.notes["cost_edge"] = result.cost_edge.to_notes()
-            if result.funding_fallback_settlements:
-                result.notes["funding"] = {
-                    "fallback_settlements": result.funding_fallback_settlements,
-                    "fallback_rate_per_8h": FundingCalculator(
-                        self._funding_archive_path
-                    ).default_rate,
-                }
+            self._add_cost_notes(result, venue_config)
             self._store_results(run_id, result)
             consistency = self._check_screening_consistency(
                 run_id,
@@ -833,8 +795,7 @@ class ValidationRunner:
             )
             if consistency is not None:
                 result.notes["consistency"] = consistency
-            if result.notes:
-                self._state.update_result_notes(run_id, dump_notes(result.notes))
+            self._state.update_result_notes(run_id, dump_notes(result.notes))
 
             logger.info(
                 "Run %d result: trades=%d (%dW/%dL) return=%.2f%% sharpe365=%s "
@@ -871,450 +832,20 @@ class ValidationRunner:
                 logger.exception("Failed to update run %d status to failed", run_id)
             raise ValidationRunnerError(error_msg) from exc
 
-    def run_walk_forward(
-        self,
-        run_id: int,
-        *,
-        train_days: int = 90,
-        test_days: int = 30,
-        step_days: int | None = None,
-        latency_preset: LatencyPreset | str | None = None,
-        detail_timeframe: str | None = None,
-    ) -> list[ValidationResult]:
-        """Run walk-forward validation over multiple rolling windows.
-
-        Windows are constructed over the run's configured [start_date, end_date]
-        range using a rolling train window followed by an out-of-sample test
-        window. Each test window is backtested independently.
-
-        Args:
-            run_id: Backtest run ID from database.
-            train_days: Training window size in days.
-            test_days: Out-of-sample test window size in days.
-            step_days: Step size between windows. Defaults to test_days.
-            latency_preset: Optional latency override.
-            detail_timeframe: Sub-bar timeframe for fill resolution (e.g., '5s').
-
-        Returns:
-            List of ValidationResult objects, one per test window.
-
-        Raises:
-            ValidationRunnerError: If window generation or any window run fails.
-        """
-        if train_days <= 0 or test_days <= 0:
-            msg = "train_days and test_days must be positive"
-            raise ValidationRunnerError(msg)
-
-        if step_days is None:
-            step_days = test_days
-        if step_days <= 0:
-            msg = "step_days must be positive"
-            raise ValidationRunnerError(msg)
-
-        start_time = time.monotonic()
-        run_config = self._load_run_config(run_id)
-        strategy_id_raw = run_config["strategy_id"]
-        if not isinstance(strategy_id_raw, int):
-            strategy_id_raw = int(str(strategy_id_raw))
-        strategy_id: int = strategy_id_raw
-
-        strategy_data = self._state.get_strategy(strategy_id)
-        if strategy_data is None:
-            msg = f"Strategy {strategy_id} not found"
-            raise ValidationRunnerError(msg)
-
-        strategy_name = str(strategy_data["name"])
-        dsl_config = strategy_data["dsl_config"]
-        dsl = self._validate_dsl(dsl_config, strategy_name=strategy_name)
-
-        # A bad liquidation mode fails the run before any window's engine starts.
-        # Parsed ONCE per run: the venue config and every window's extraction reuse it.
-        # The same sizing gate as ``run``: it only has to pass once for the whole run,
-        # before any window's engine starts (no per-window reference check needs it).
-        # Both phases run BEFORE the detail check (R27a); the balance and fee are parsed
-        # after it inside _create_venue_config (R27b).
-        try:
-            pre = _parse_launch_fields(
-                _launch_params(run_config), PARSE_ORDER["validation_pre_detail"]
-            )
-        except ValidationRunnerError as exc:
-            self._state.update_backtest_run_status(run_id, "failed", error_message=str(exc))
-            raise
-
-        try:
-            effective_detail = self._resolve_detail_timeframe(
-                run_config, dsl.timeframe, detail_timeframe
-            )
-            run_config, _window_note = self._clamp_run_window(
-                run_config, effective_detail or dsl.timeframe
-            )
-        except ValidationRunnerError as exc:
-            self._state.update_backtest_run_status(run_id, "failed", error_message=str(exc))
-            raise
-        effective_latency = self._resolve_latency(run_config, latency_preset)
-        try:
-            venue_config, launch = self._create_venue_config(
-                run_config,
-                effective_latency,
-                timeframe=dsl.timeframe,
-                has_detail_data=effective_detail is not None,
-                pre=pre,
-            )
-        except ValidationRunnerError as exc:
-            self._state.update_backtest_run_status(run_id, "failed", error_message=str(exc))
-            raise
-
-        range_start = self._parse_run_date(run_config.get("start_date"), "start_date")
-        range_end = self._parse_run_date(run_config.get("end_date"), "end_date")
-        windows = self._build_walk_forward_windows(
-            range_start=range_start,
-            range_end=range_end,
-            train_days=train_days,
-            test_days=test_days,
-            step_days=step_days,
-        )
-        if not windows:
-            msg = (
-                "No walk-forward windows fit the configured date range. "
-                f"start={range_start.isoformat()}, end={range_end.isoformat()}, "
-                f"train_days={train_days}, test_days={test_days}, step_days={step_days}"
-            )
-            raise ValidationRunnerError(msg)
-
-        self._state.update_backtest_run_status(run_id, "running")
-
-        try:
-            window_results: list[ValidationResult] = []
-            with EventWriter(run_id=str(run_id), base_path=self._logs_path) as writer:
-                self._write_start_event(
-                    writer,
-                    run_id,
-                    strategy_name,
-                    venue_config,
-                    extra=self._execution_event_fields(
-                        venue_config, effective_latency, effective_detail
-                    ),
-                )
-                writer.write(
-                    create_event(
-                        event_type=EventType.LIFECYCLE,
-                        run_id=str(run_id),
-                        strategy_name=strategy_name,
-                        data={
-                            "event": "WALK_FORWARD_START",
-                            "window_count": len(windows),
-                            "train_days": train_days,
-                            "test_days": test_days,
-                            "step_days": step_days,
-                        },
-                    )
-                )
-
-                for index, window in enumerate(windows, start=1):
-                    window_run_config = dict(run_config)
-                    window_run_config["start_date"] = window.test_start
-                    window_run_config["end_date"] = window.test_end
-
-                    window_result = self._run_backtest(
-                        run_id=run_id,
-                        strategy_name=strategy_name,
-                        dsl=dsl,
-                        venue_config=venue_config,
-                        run_config=window_run_config,
-                        writer=writer,
-                        detail_timeframe=effective_detail,
-                        launch=launch,
-                    )
-                    window_results.append(window_result)
-                    writer.write(
-                        create_event(
-                            event_type=EventType.LIFECYCLE,
-                            run_id=str(run_id),
-                            strategy_name=strategy_name,
-                            data={
-                                "event": "WALK_FORWARD_WINDOW_COMPLETE",
-                                "window_index": index,
-                                "window_count": len(windows),
-                                "train_start": window.train_start,
-                                "train_end": window.train_end,
-                                "test_start": window.test_start,
-                                "test_end": window.test_end,
-                                "total_return": window_result.total_return,
-                                "sharpe_ratio": window_result.sharpe_ratio,
-                                "max_drawdown": window_result.max_drawdown,
-                                "total_trades": window_result.total_trades,
-                            },
-                        )
-                    )
-
-                aggregate = self._aggregate_walk_forward_results(
-                    run_id=run_id,
-                    strategy_name=strategy_name,
-                    window_results=window_results,
-                )
-                self._write_completion_event(writer, run_id, strategy_name, aggregate)
-
-            aggregate.execution_time_seconds = time.monotonic() - start_time
-            self._store_results(run_id, aggregate)
-            aggregate.notes.update(self._execution_notes(run_config, effective_detail))
-            aggregate.notes["fee_schedule"] = venue_config.fee_schedule.to_notes()
-            if aggregate.cost_edge is not None:
-                aggregate.notes["cost_edge"] = aggregate.cost_edge.to_notes()
-            # the first force-stopped window fails the run; its stop note is kept with it
-            stopped = next(
-                (
-                    (i, w, err)
-                    for i, w in enumerate(window_results, start=1)
-                    if (err := _force_stop_error(w)) is not None
-                ),
-                None,
-            )
-            if stopped is not None:
-                aggregate.notes["engine_force_stop"] = {
-                    "window": stopped[0],
-                    "of": len(window_results),
-                    "stopped_at": _stopped_at(stopped[1]),
-                }
-            if aggregate.notes:
-                self._state.update_result_notes(run_id, dump_notes(aggregate.notes))
-
-            if stopped is not None:
-                index, _, err = stopped
-                error_msg = f"walk-forward window {index} of {len(window_results)}: {err}"
-                logger.error("Run %d: %s", run_id, error_msg)
-                self._state.update_backtest_run_status(run_id, "failed", error_message=error_msg)
-            elif aggregate.total_trades == 0:
-                error_msg = "Walk-forward produced 0 trades — likely missing/empty data"
-                logger.error("Run %d: %s", run_id, error_msg)
-                self._state.update_backtest_run_status(run_id, "failed", error_message=error_msg)
-            else:
-                self._state.update_backtest_run_status(run_id, "completed")
-            return window_results
-        except Exception as exc:
-            error_msg = f"{type(exc).__name__}: {exc}"
-            try:
-                self._state.update_backtest_run_status(run_id, "failed", error_message=error_msg)
-            except Exception:
-                logger.exception("Failed to update run %d status to failed", run_id)
-            raise ValidationRunnerError(error_msg) from exc
-
-    @staticmethod
-    def _parse_run_date(value: object, field_name: str) -> date:
-        """Parse run date fields from DB config (delegates to the module function)."""
-        return _parse_run_date(value, field_name)
-
-    @staticmethod
-    def _build_walk_forward_windows(
-        *,
-        range_start: date,
-        range_end: date,
-        train_days: int,
-        test_days: int,
-        step_days: int,
-    ) -> list[WalkForwardWindow]:
-        """Build rolling walk-forward windows over a date range."""
-        if range_end <= range_start:
-            return []
-
-        step = timedelta(days=step_days)
-        train_delta = timedelta(days=train_days)
-        test_delta = timedelta(days=test_days)
-
-        cursor = range_start
-        windows: list[WalkForwardWindow] = []
-        while True:
-            train_start = cursor
-            train_end = train_start + train_delta
-            test_start = train_end
-            test_end = test_start + test_delta
-
-            if test_end > range_end:
-                break
-
-            windows.append(
-                WalkForwardWindow(
-                    train_start=train_start.isoformat(),
-                    train_end=train_end.isoformat(),
-                    test_start=test_start.isoformat(),
-                    test_end=test_end.isoformat(),
-                )
-            )
-            cursor += step
-
-        return windows
-
-    @staticmethod
-    def _aggregate_walk_forward_results(
-        *,
-        run_id: int,
-        strategy_name: str,
-        window_results: list[ValidationResult],
-    ) -> ValidationResult:
-        """Aggregate per-window validation results into one persisted result.
-
-        Uses compounded returns (not averaged), trade-weighted averages for
-        ratios, and additive sums for counts/costs.
-        """
-        if not window_results:
-            msg = "Cannot aggregate empty walk-forward result set"
-            raise ValidationRunnerError(msg)
-
-        total_trades = sum(r.total_trades for r in window_results)
-        winning_trades = sum(r.winning_trades for r in window_results)
-        losing_trades = sum(r.losing_trades for r in window_results)
-
-        # Compound returns: prod(1 + r_i) - 1
-        compounded = 1.0
-        for r in window_results:
-            compounded *= 1.0 + r.total_return
-        compounded_return = compounded - 1.0
-
-        # Trade-weighted average for ratios (avoids bias from low-trade windows)
-        def _trade_weighted_avg(attr: str) -> float:
-            if total_trades == 0:
-                return 0.0
-            weighted_sum: float = sum(
-                float(getattr(r, attr)) * r.total_trades for r in window_results
-            )
-            return weighted_sum / total_trades
-
-        # avg_win/avg_loss must weight by winning/losing trade counts, not
-        # total trades — a window with many losses but a big avg_win would
-        # otherwise pull the aggregate avg_win toward itself.
-        def _count_weighted_avg(attr: str, count_attr: str) -> float:
-            counts = [getattr(r, count_attr) for r in window_results]
-            total = sum(counts)
-            if total == 0:
-                return 0.0
-            weighted_sum: float = sum(
-                float(getattr(r, attr)) * c for r, c in zip(window_results, counts, strict=True)
-            )
-            return weighted_sum / float(total)
-
-        # Win rate from actual counts, not averaged percentages
-        win_rate = winning_trades / total_trades if total_trades > 0 else 0.0
-
-        aggregate = ValidationResult(
-            run_id=run_id,
-            strategy_name=strategy_name,
-            total_return=compounded_return,
-            sharpe_ratio=_trade_weighted_avg("sharpe_ratio"),
-            sortino_ratio=_trade_weighted_avg("sortino_ratio"),
-            max_drawdown=max(r.max_drawdown for r in window_results),
-            # Pooled trade PF over every window's trades (same definition
-            # as a single run), not a trade-weighted mean of window PFs.
-            profit_factor=profit_factor(t.net_pnl for r in window_results for t in r.trades),
-            win_rate=win_rate,
-            total_trades=total_trades,
-            total_fees=sum(r.total_fees for r in window_results),
-            total_funding=sum(r.total_funding for r in window_results),
-            total_slippage=sum(r.total_slippage for r in window_results),
-            # cost-free PnL adds across windows like the costs it is measured against
-            gross_pnl=sum(r.gross_pnl for r in window_results),
-            trades=[trade for result in window_results for trade in result.trades],
-            cagr=_trade_weighted_avg("cagr"),
-            calmar_ratio=_trade_weighted_avg("calmar_ratio"),
-            volatility_annual=_trade_weighted_avg("volatility_annual"),
-            max_drawdown_duration_days=max(r.max_drawdown_duration_days for r in window_results),
-            winning_trades=winning_trades,
-            losing_trades=losing_trades,
-            avg_trade_duration_hours=_trade_weighted_avg("avg_trade_duration_hours"),
-            max_consecutive_wins=max(r.max_consecutive_wins for r in window_results),
-            max_consecutive_losses=max(r.max_consecutive_losses for r in window_results),
-            largest_win=max(r.largest_win for r in window_results),
-            largest_loss=min(r.largest_loss for r in window_results),
-            avg_win=_count_weighted_avg("avg_win", "winning_trades"),
-            avg_loss=_count_weighted_avg("avg_loss", "losing_trades"),
-            starting_balance=window_results[0].starting_balance,
-            # field sums over the windows; any unrecorded window leaves it unrecorded
-            cost_edge=CostEdge.total([r.cost_edge for r in window_results]),
-        )
-        aggregate.liquidation_events = [e for r in window_results for e in r.liquidation_events]
-        liquidation_note = ValidationRunner._aggregate_liquidation_notes(
-            window_results, total_trades
-        )
-        if liquidation_note is not None:
-            aggregate.notes["liquidation"] = liquidation_note
-        margin_notes = [
-            cast("dict[str, Any]", r.notes["margin_limit"])
-            for r in window_results
-            if "margin_limit" in r.notes
-        ]
-        if margin_notes:
-            aggregate.notes["margin_limit"] = {
-                "max_margin_pct": margin_notes[0]["max_margin_pct"],
-                "refused_entries": sum(int(n["refused_entries"]) for n in margin_notes),
-            }
-        return aggregate
-
-    @staticmethod
-    def _aggregate_liquidation_notes(
-        window_results: list[ValidationResult], total_trades: int
-    ) -> dict[str, object] | None:
-        """Sum the windows' ``notes["liquidation"]`` (``None`` when no window used the overlay).
-
-        Counts and loss sums add up, ``pct_trades`` is recomputed on the pooled trades,
-        ``bust_ts`` is the first window's bust and ``path_divergence`` any window's; the
-        event list concatenates (capped like a single run's).
-        """
-        notes = [r.notes["liquidation"] for r in window_results if "liquidation" in r.notes]
-        if not notes:
-            return None
-        from vibe_quant.liquidation.scan import _MAX_NOTE_EVENTS  # only a liquidation run gets here
-
-        first = cast("dict[str, Any]", notes[0])
-        windows = cast("list[dict[str, Any]]", notes)
-        count = sum(int(n["count"]) for n in windows)
-        merged: dict[str, Any] = dict(first)
-        merged["count"] = count
-        for name in ("total_forfeited", "total_realized_pnl", "total_insurance_deficit"):
-            merged[name] = float(sum(float(n[name]) for n in windows))
-        merged["dropped"] = sum(int(n["dropped"]) for n in windows)
-        merged["pct_trades"] = (100.0 * count / total_trades) if total_trades > 0 else 0.0
-        merged["bust_ts"] = next((n["bust_ts"] for n in windows if n["bust_ts"] is not None), None)
-        merged["path_divergence"] = any(bool(n["path_divergence"]) for n in windows)
-        merged["events"] = [e for n in windows for e in n["events"]][:_MAX_NOTE_EVENTS]
-        return merged
-
     def _load_run_config(self, run_id: int) -> dict[str, object]:
-        """Load backtest run configuration from database.
-
-        Args:
-            run_id: Run ID to load.
-
-        Returns:
-            Run configuration dict.
-
-        Raises:
-            ValidationRunnerError: If run not found.
-        """
         run_config = self._state.get_backtest_run(run_id)
         if run_config is None:
             msg = f"Backtest run {run_id} not found"
             raise ValidationRunnerError(msg)
 
-        # Validate run mode
         if run_config.get("run_mode") != "validation":
             msg = f"Run {run_id} is not a validation run (mode: {run_config.get('run_mode')})"
             raise ValidationRunnerError(msg)
 
         return run_config
 
-    def _validate_dsl(
-        self, dsl_config: dict[str, object], strategy_name: str = "strategy"
-    ) -> StrategyDSL:
-        """Validate DSL configuration, translating frontend format if needed.
-
-        Args:
-            dsl_config: DSL config dict from database.
-            strategy_name: Strategy name used when translating frontend format.
-
-        Returns:
-            Validated StrategyDSL.
-
-        Raises:
-            ValidationRunnerError: If validation fails.
-        """
+    def _validate_dsl(self, dsl_config: dict[str, object], strategy_name: str) -> StrategyDSL:
+        """Validate DSL configuration, translating frontend format if needed."""
         from vibe_quant.dsl.translator import translate_dsl_config
 
         try:
@@ -1329,15 +860,6 @@ class ValidationRunner:
         run_config: dict[str, object],
         override: LatencyPreset | str | None,
     ) -> LatencyPreset | str | None:
-        """Resolve effective latency preset.
-
-        Args:
-            run_config: Run configuration from database.
-            override: Override latency preset.
-
-        Returns:
-            Effective latency preset.
-        """
         if override is not None:
             return override
 
@@ -1389,6 +911,17 @@ class ValidationRunner:
             notes["execution_delay_override"] = {"requested": requested, "applied": 0.0}
         return notes
 
+    def _add_cost_notes(self, result: ValidationResult, venue_config: VenueConfig) -> None:
+        """Add the fee, cost-edge and funding-fallback notes (``run`` and the variants)."""
+        result.notes["fee_schedule"] = venue_config.fee_schedule.to_notes()
+        if result.cost_edge is not None:
+            result.notes["cost_edge"] = result.cost_edge.to_notes()
+        if result.funding_fallback_settlements:
+            result.notes["funding"] = {
+                "fallback_settlements": result.funding_fallback_settlements,
+                "fallback_rate_per_8h": FundingCalculator(self._funding_archive_path).default_rate,
+            }
+
     def _create_venue_config(
         self,
         run_config: dict[str, object],
@@ -1396,7 +929,7 @@ class ValidationRunner:
         timeframe: str = "4h",
         *,
         has_detail_data: bool = False,
-        pre: Mapping[Field, object] | None = None,
+        pre: Mapping[Field, object],
     ) -> tuple[VenueConfig, LaunchSettings]:
         """Create venue configuration for validation.
 
@@ -1415,9 +948,8 @@ class ValidationRunner:
             latency_preset: Latency preset to use.
             timeframe: Strategy primary timeframe.
             has_detail_data: Whether sub-bar detail data is loaded.
-            pre: The launch fields ``run`` / ``run_walk_forward`` parsed before the
-                detail check (liquidation, sizing, cap). ``None`` for a direct caller,
-                which parses its own balance/liquidation/fee row instead.
+            pre: The launch fields the caller parsed before the detail check
+                (liquidation, sizing, cap).
 
         Returns:
             The configured :class:`VenueConfig` and the run's :class:`LaunchSettings`.
@@ -1428,13 +960,8 @@ class ValidationRunner:
 
         # Balance and fee are the LAST launch fields parsed: ``run`` parses liquidation,
         # sizing and the leverage cap before the detail check (R27a), so a bad balance
-        # beats a bad fee here and the detail-coverage check beats both (R27b). A direct
-        # caller (``pre`` is None) has nothing parsed yet and walks its own row
-        # (balance, liquidation, fee); it never parses the sizing (R27e).
-        if pre is None:
-            fields = _parse_launch_fields(params, PARSE_ORDER["validation_direct_venue"])
-        else:
-            fields = _parse_launch_fields(params, PARSE_ORDER["validation_post_detail"], parsed=pre)
+        # beats a bad fee here and the detail-coverage check beats both (R27b).
+        fields = _parse_launch_fields(params, PARSE_ORDER["validation_post_detail"], parsed=pre)
         launch = LaunchSettings.from_fields(fields)
 
         starting_balance = launch.starting_balance
@@ -1445,6 +972,7 @@ class ValidationRunner:
 
         # Skip latency for sub-5m timeframes ONLY when no detail data
         # provides sub-bar resolution for the matching engine
+        venue_latency: LatencyPreset | str | None = latency_preset or LatencyPreset.CLOUD
         if timeframe in self._SUB_BAR_TIMEFRAMES and not has_detail_data:
             if latency_preset is not None:
                 logger.warning(
@@ -1453,23 +981,13 @@ class ValidationRunner:
                     latency_preset,
                     timeframe,
                 )
-            return (
-                replace(
-                    create_venue_config_for_validation(
-                        starting_balance_usdt=starting_balance,
-                        default_leverage=default_leverage,
-                        latency_preset=None,
-                    ),
-                    fee_schedule=fee_schedule,
-                ),
-                launch,
-            )
+            venue_latency = None
 
         venue_config = replace(
             create_venue_config_for_validation(
                 starting_balance_usdt=starting_balance,
                 default_leverage=default_leverage,
-                latency_preset=latency_preset or LatencyPreset.CLOUD,
+                latency_preset=venue_latency,
             ),
             fee_schedule=fee_schedule,
         )
@@ -1512,16 +1030,15 @@ class ValidationRunner:
             dsl: Validated strategy DSL.
             venue_config: Venue configuration.
             run_config: Run configuration from database.
-            writer: Event writer for logging; ``None`` (a detached variant) only with
-                ``write_trade_events=False``.
+            writer: Event writer for logging; ``None`` (a detached variant, the market
+                twin) only with ``write_trade_events=False``.
             detail_timeframe: Sub-bar timeframe for fill resolution (e.g., '5s').
             entry_order_override: Force entry_order for this run (the market-mode
                 twin of a post_only run); None keeps the run's own parameter.
             write_trade_events: False for the twin, which must not write trade
                 events (it also never reaches result storage).
-            launch: The run's already-parsed launch settings (``run`` /
-                ``run_walk_forward`` parse them once); the venue and the extraction
-                reuse the same settings.
+            launch: The run's already-parsed launch settings (``run`` parses them
+                once); the venue and the extraction reuse the same settings.
             mtm_probe: Keep the drawdown's mark-to-market paths as ``result.mtm_probe``
                 (a bankroll variant); changes no metric.
 
@@ -1546,21 +1063,17 @@ class ValidationRunner:
         )
         from vibe_quant.validation.extraction import maker_entry_stats
 
-        # Parse symbols from run config
-        symbols = self._parse_symbols(run_config)
+        symbols = _parse_symbols(run_config)
 
-        # Parse date range
-        start_date = str(run_config.get("start_date", "2024-01-01"))
-        end_date = str(run_config.get("end_date", "2024-12-31"))
+        start_date = _parse_run_date(run_config.get("start_date"), "start_date").isoformat()
+        end_date = _parse_run_date(run_config.get("end_date"), "end_date").isoformat()
 
-        # Collect all timeframes needed by the strategy
         all_timeframes = {dsl.timeframe}
         all_timeframes.update(dsl.additional_timeframes)
         for ind_config in dsl.indicators.values():
             if ind_config.timeframe:
                 all_timeframes.add(ind_config.timeframe)
 
-        # Ensure instruments exist in catalog
         catalog_path = (
             self._catalog_path if self._catalog_path is not None else DEFAULT_CATALOG_PATH
         )
@@ -1578,10 +1091,9 @@ class ValidationRunner:
 
         # Compile strategy to an importable module (registers in sys.modules)
         module = self._compiler.compile_to_module(dsl)
-        class_name = "".join(word.capitalize() for word in dsl.name.split("_"))
+        class_name = _to_class_name(dsl.name)
         module_path = module.__name__  # content-addressed (vibe-quant-e70tl.1)
 
-        # Verify generated classes exist in the module
         strategy_cls_name = f"{class_name}Strategy"
         config_cls_name = f"{class_name}Config"
         if not hasattr(module, strategy_cls_name) or not hasattr(module, config_cls_name):
@@ -1654,9 +1166,12 @@ class ValidationRunner:
 
         catalog_str = str(catalog_path.resolve())
         data_configs: list[BacktestDataConfig] = []
+        # Detail (sub-bar) data for fill resolution loads after the strategy's own bars.
+        extra_detail = detail_timeframe if detail_timeframe not in all_timeframes else None
+        loaded_timeframes = [*sorted(all_timeframes), *([extra_detail] if extra_detail else [])]
         for symbol in symbols:
             instrument_id = f"{symbol}-PERP.BINANCE"
-            for tf in sorted(all_timeframes):
+            for tf in loaded_timeframes:
                 if tf not in INTERVAL_TO_AGGREGATION:
                     msg = f"Unknown timeframe {tf!r}"
                     raise ValidationRunnerError(msg)
@@ -1671,37 +1186,11 @@ class ValidationRunner:
                 data_configs.append(
                     bar_data_config(catalog_str, bar_type_str, start_date, end_date)
                 )
-
-            # Add detail (sub-bar) data for fill resolution if requested
-            if detail_timeframe and detail_timeframe not in all_timeframes:
-                if detail_timeframe in INTERVAL_TO_AGGREGATION:
-                    detail_step, detail_agg = INTERVAL_TO_AGGREGATION[detail_timeframe]
-                    detail_bar_type_str = (
-                        f"{instrument_id}-{detail_step}-{detail_agg.name}-LAST-EXTERNAL"
-                    )
-                    try:
-                        nt_runner.require_bars_in_window(
-                            catalog_str, detail_bar_type_str, start_date, end_date
-                        )
-                    except MissingBarDataError as exc:
-                        raise ValidationRunnerError(str(exc)) from exc
-                    data_configs.append(
-                        bar_data_config(
-                            catalog_str,
-                            detail_bar_type_str,
-                            start_date,
-                            end_date,
-                        )
-                    )
+                if tf == extra_detail:
                     logger.info(
                         "Loading %s detail bars for sub-bar fill resolution (run %d)",
                         detail_timeframe,
                         run_id,
-                    )
-                else:
-                    logger.warning(
-                        "Unknown detail timeframe %s, skipping sub-bar data",
-                        detail_timeframe,
                     )
 
         if not data_configs:
@@ -1781,19 +1270,15 @@ class ValidationRunner:
                 bt_result.elapsed_time / 86_400,
             )
 
-            # Extract metrics and trades from the engine
             result = self._extract_results(
                 run_id=run_id,
                 strategy_name=strategy_name,
                 bt_result=bt_result,
                 engine=engine,
                 venue_config=venue_config,
-                primary_timeframe=dsl.timeframe,
                 run_start_date=start_date,
                 run_end_date=end_date,
-                execution_timeframe=finest_timeframe(
-                    all_timeframes | ({detail_timeframe} if detail_timeframe else set())
-                ),
+                execution_timeframe=execution_timeframe,
                 catalog_path=catalog_path,
                 liquidation_mode=launch.liquidation.mode,
                 slippage=slippage,
@@ -1811,7 +1296,7 @@ class ValidationRunner:
 
             # Log trade events (the market-mode twin writes none)
             if write_trade_events:
-                assert writer is not None  # only a detached variant passes None (no events)
+                assert writer is not None  # None only comes without trade events
                 for trade in result.trades:
                     self._write_trade_events(writer, run_id, strategy_name, trade)
                 self._write_liquidation_events(writer, run_id, strategy_name, result)
@@ -1825,7 +1310,7 @@ class ValidationRunner:
                 )
                 result.notes["maker_entries"] = maker_entry_stats(
                     engine,
-                    primary_bar_ns=TIMEFRAME_SECONDS.get(dsl.timeframe, 3600) * 1_000_000_000,
+                    primary_bar_ns=TIMEFRAME_SECONDS[dsl.timeframe] * 1_000_000_000,
                     maker_entry_timeout_bars=timeout_bars,
                 )
 
@@ -1869,7 +1354,6 @@ class ValidationRunner:
             FundingCalculator(self._funding_archive_path),
             frozenset(),
             execution_timeframe,
-            TIMEFRAME_SECONDS["1m"] * 1_000_000_000,
             str(catalog_path),
             slippage=slippage,
         )
@@ -1883,7 +1367,6 @@ class ValidationRunner:
         dsl: StrategyDSL,
         venue_config: VenueConfig,
         run_config: dict[str, object],
-        writer: EventWriter,
         detail_timeframe: str | None,
         launch: LaunchSettings,
     ) -> dict[str, object]:
@@ -1899,7 +1382,7 @@ class ValidationRunner:
                 dsl=dsl,
                 venue_config=venue_config,
                 run_config=run_config,
-                writer=writer,
+                writer=None,
                 detail_timeframe=detail_timeframe,
                 entry_order_override="market",
                 write_trade_events=False,
@@ -1958,20 +1441,10 @@ class ValidationRunner:
         If the run was created to validate specific sweep parameters,
         those are stored in run_config['parameters'] and should be
         forwarded to the compiled strategy's config.
-
-        Args:
-            run_config: Run configuration dict from database.
-
-        Returns:
-            Dict of parameter overrides to merge into ImportableStrategyConfig.
         """
         params: dict[str, object] = {}
-        raw_params = run_config.get("parameters")
-        if not isinstance(raw_params, dict):
-            return params
-
         # Direct parameter overrides (e.g., from validated screening results)
-        for key, value in raw_params.items():
+        for key, value in _launch_params(run_config).items():
             # Skip meta-keys that aren't strategy parameters. The fee schedule
             # is venue-level; forwarding it would break the generated config.
             if key in (
@@ -2046,13 +1519,6 @@ class ValidationRunner:
         """
         return clamp_run_window(run_config, fill_timeframe, catalog_path=self._catalog_path)
 
-    def _parse_symbols(self, run_config: dict[str, object]) -> list[str]:
-        """Parse symbol list from run configuration.
-
-        Delegate to :func:`_parse_symbols`.
-        """
-        return _parse_symbols(run_config)
-
     def _extract_results(
         self,
         run_id: int,
@@ -2060,7 +1526,6 @@ class ValidationRunner:
         bt_result: BacktestResult,
         engine: BacktestEngine,
         venue_config: VenueConfig,
-        primary_timeframe: str | None = None,
         run_start_date: str | None = None,
         run_end_date: str | None = None,
         execution_timeframe: str | None = None,
@@ -2082,8 +1547,6 @@ class ValidationRunner:
             bt_result: NautilusTrader BacktestResult.
             engine: BacktestEngine after run for report generation.
             venue_config: Venue config for leverage info.
-            primary_timeframe: Strategy primary timeframe (kept for the callers; the
-                slippage stats now come from the catalog PRIMARY bars).
             run_start_date / run_end_date: Backtest window for CAGR.
             execution_timeframe / catalog_path: Execution bars for the
                 mark-to-market drawdown.
@@ -2105,7 +1568,6 @@ class ValidationRunner:
             bt_result,
             engine,
             venue_config,
-            primary_timeframe=primary_timeframe,
             funding_calculator=FundingCalculator(self._funding_archive_path),
             run_start_date=run_start_date,
             run_end_date=run_end_date,
@@ -2124,24 +1586,20 @@ class ValidationRunner:
         run_id: int,
         strategy_name: str,
         venue_config: VenueConfig,
-        extra: dict[str, object] | None = None,
+        extra: dict[str, object],
     ) -> None:
         """Write backtest start event.
 
         Args:
-            extra: Additional run-setup context (symbols, dates, timeframe,
-                leverage, …) merged into the event payload for analysis.
+            extra: Run-setup context (symbols, dates, timeframe, leverage,
+                latency_preset, …) merged into the event payload for analysis.
         """
         data: dict[str, object] = {
             "event": "BACKTEST_START",
             "venue": venue_config.name,
-            "latency_preset": str(venue_config.latency_preset)
-            if venue_config.latency_preset
-            else None,
             "starting_balance": venue_config.starting_balance_usdt,
+            **extra,
         }
-        if extra:
-            data.update(extra)
         event = create_event(
             event_type=EventType.LIFECYCLE,
             run_id=str(run_id),
@@ -2157,7 +1615,6 @@ class ValidationRunner:
         strategy_name: str,
         result: ValidationResult,
     ) -> None:
-        """Write backtest completion event."""
         event = create_event(
             event_type=EventType.LIFECYCLE,
             run_id=str(run_id),
@@ -2209,8 +1666,6 @@ class ValidationRunner:
         strategy_name: str,
         trade: TradeRecord,
     ) -> None:
-        """Write events for a trade (entry and exit)."""
-        # Position open event
         open_event = create_event(
             event_type=EventType.POSITION_OPEN,
             run_id=str(run_id),
@@ -2225,7 +1680,6 @@ class ValidationRunner:
         )
         writer.write(open_event)
 
-        # Position close event
         if trade.exit_time:
             close_event = create_event(
                 event_type=EventType.POSITION_CLOSE,
@@ -2242,12 +1696,6 @@ class ValidationRunner:
             writer.write(close_event)
 
     def _store_results(self, run_id: int, result: ValidationResult) -> None:
-        """Store validation results in database.
-
-        Args:
-            run_id: Run ID.
-            result: Validation result to store.
-        """
         # Result + trades replace any prior attempt of this run atomically.
         self._state.save_backtest_result(
             run_id, result.to_metrics_dict(), trades=[t.to_dict() for t in result.trades]
@@ -2259,7 +1707,7 @@ class ValidationRunner:
         strategy_id: int,
         strategy_name: str,
         result: ValidationResult,
-        run_config: dict[str, object] | None = None,
+        run_config: dict[str, object],
         sizing: SizingSettings | None = None,
         fee: FeeSchedule | None = None,
     ) -> dict[str, object] | None:
@@ -2284,10 +1732,9 @@ class ValidationRunner:
         )
 
         try:
-            cfg = run_config or {}
-            start, end = cfg.get("start_date"), cfg.get("end_date")
+            start, end = run_config.get("start_date"), run_config.get("end_date")
             val_window = (str(start), str(end)) if start and end else None
-            params = cfg.get("parameters")
+            params = run_config.get("parameters")
             val_sizing = (
                 sizing.to_params()
                 if sizing is not None
@@ -2297,10 +1744,10 @@ class ValidationRunner:
                 self._state,
                 strategy_id,
                 strategy_name,
-                validated_params=self._build_strategy_params(cfg),
+                validated_params=self._build_strategy_params(run_config),
                 val_window=val_window,
                 val_symbols=[str(x) for x in syms]
-                if isinstance(syms := cfg.get("symbols"), list)
+                if isinstance(syms := run_config.get("symbols"), list)
                 else None,
                 val_sizing=val_sizing,
                 val_fee=fee
@@ -2342,24 +1789,13 @@ def list_validation_runs(
     db_path: Path | None = None,
     limit: int = 20,
 ) -> list[dict[str, object]]:
-    """List recent validation runs.
-
-    Args:
-        db_path: Path to state database.
-        limit: Maximum runs to return.
-
-    Returns:
-        List of validation run dicts with status and key metrics.
-    """
+    """Recent validation runs, each with its status and, once stored, its key metrics."""
     state = StateManager(db_path)
     try:
-        # Get validation runs
         runs = state.list_backtest_runs(status=None)
 
-        # Filter to validation mode and limit
         validation_runs = [r for r in runs if r.get("run_mode") == "validation"][:limit]
 
-        # Enrich with results if available
         enriched = []
         for run in validation_runs:
             run_id = run["id"]

@@ -62,13 +62,10 @@ PARSE_ORDER: dict[str, tuple[Field, ...]] = {
     # Real branch only, after resolve_parent_fill_ticks; the mock branch never parses
     # the fee (pipeline.py:610/613).
     "screening_pipeline_post_tick": ("fee",),
-    # validation run 388-440 / run_walk_forward 629-664, before detail/clamp/latency.
+    # validation run 388-440, before detail/clamp/latency.
     "validation_pre_detail": ("liquidation", "sizing", "leverage_cap"),
-    # The same entry points, inside _create_venue_config, after detail/clamp/latency.
+    # The same entry point, inside _create_venue_config, after detail/clamp/latency.
     "validation_post_detail": ("balance", "fee"),
-    # _create_venue_config(run_config, ...) with no already-parsed settings: balance,
-    # liquidation, fee; the sizing is never parsed (runner.py:1118-1133).
-    "validation_direct_venue": ("balance", "liquidation", "fee"),
     # WFA/CV _resolve: the recorded balance is read from the DB first (R28), then the
     # stored parameters in this order.
     "parent_run": ("liquidation", "sizing", "leverage_cap", "fee"),

@@ -134,9 +134,7 @@ class DSRResult:
         p_value: Probability of observing this Sharpe by chance.
         is_significant: True if p_value < significance threshold.
         expected_max_sharpe: Expected max Sharpe under null hypothesis.
-        sharpe_variance: Variance of Sharpe estimator.
         observed_sharpe: Original observed Sharpe ratio.
-        num_trials: Number of parameter combinations tested.
         num_observations: Number of time periods in backtest.
     """
 
@@ -144,9 +142,7 @@ class DSRResult:
     p_value: float
     is_significant: bool
     expected_max_sharpe: float
-    sharpe_variance: float
     observed_sharpe: float
-    num_trials: int
     num_observations: int
 
 
@@ -218,7 +214,7 @@ class DeflatedSharpeRatio:
         Raises:
             ValueError: If inputs are invalid.
         """
-        self._validate_inputs(observed_sharpe, num_trials, num_observations, kurtosis)
+        self._validate_inputs(num_trials, num_observations, kurtosis)
 
         # Compute expected max Sharpe under null using the paper's formula:
         # SR₀ = E[{SR_n}] + sqrt(V[{SR_n}]) × maxZ(N)
@@ -259,30 +255,17 @@ class DeflatedSharpeRatio:
             p_value=p_value,
             is_significant=is_significant,
             expected_max_sharpe=expected_max_sharpe,
-            sharpe_variance=sharpe_variance,
             observed_sharpe=observed_sharpe,
-            num_trials=num_trials,
             num_observations=num_observations,
         )
 
     def _validate_inputs(
         self,
-        observed_sharpe: float,
         num_trials: int,
         num_observations: int,
         kurtosis: float,
     ) -> None:
-        """Validate calculation inputs.
-
-        Args:
-            observed_sharpe: Sharpe ratio (any real number allowed).
-            num_trials: Must be >= 1.
-            num_observations: Must be >= 2.
-            kurtosis: Must be >= 1 (theoretical minimum).
-
-        Raises:
-            ValueError: If any input is invalid.
-        """
+        """Validate calculation inputs."""
         if num_trials < 1:
             msg = f"num_trials must be >= 1, got {num_trials}"
             raise ValueError(msg)
@@ -346,10 +329,6 @@ class DeflatedSharpeRatio:
         Returns:
             Variance of the Sharpe ratio estimator.
         """
-        t_minus_1 = num_observations - 1
-        if t_minus_1 <= 0:
-            return float("inf")
-
         sr_sq = sharpe * sharpe  # Faster than sharpe**2
 
         # Combine SR^2 coefficients: 0.5 + (kurtosis - 3)/4
@@ -358,19 +337,10 @@ class DeflatedSharpeRatio:
         sr_sq_coeff = kurtosis * 0.25 - 0.25
         numerator = 1.0 + sr_sq_coeff * sr_sq - skewness * sharpe
 
-        return numerator / t_minus_1
+        return numerator / (num_observations - 1)
 
     def confidence_level(self, result: DSRResult) -> float:
-        """Return confidence level (1 - p_value) as percentage.
-
-        Convenience method to express DSR result as confidence %.
-
-        Args:
-            result: DSRResult from calculate().
-
-        Returns:
-            Confidence level as decimal (e.g., 0.95 for 95%).
-        """
+        """Confidence ``1 - p_value`` as a decimal fraction (0.95, not 95)."""
         return 1.0 - result.p_value
 
     def passes_threshold(self, result: DSRResult, threshold: float = 0.95) -> bool:
@@ -398,20 +368,7 @@ def calculate_dsr(
     significance_level: float = 0.05,
     trials_sharpe_variance: float | None = None,
 ) -> DSRResult:
-    """Convenience function to calculate DSR without instantiating class.
-
-    Args:
-        observed_sharpe: The Sharpe ratio being tested.
-        num_trials: Number of parameter combinations tested.
-        num_observations: Number of time periods in backtest.
-        skewness: Return distribution skewness (default 0).
-        kurtosis: Return distribution kurtosis (default 3).
-        significance_level: p-value threshold (default 0.05).
-        trials_sharpe_variance: Empirical variance of trial Sharpe ratios.
-
-    Returns:
-        DSRResult with deflated Sharpe, p-value, and significance.
-    """
+    """Convenience function to calculate DSR without instantiating class."""
     dsr = DeflatedSharpeRatio(significance_level=significance_level)
     return dsr.calculate(
         observed_sharpe=observed_sharpe,

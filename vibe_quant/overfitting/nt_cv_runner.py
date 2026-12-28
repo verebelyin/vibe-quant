@@ -19,35 +19,23 @@ from __future__ import annotations
 
 import copy
 import glob
-import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from vibe_quant.db.connection import get_connection
-from vibe_quant.launch_settings import LaunchSettings
-from vibe_quant.overfitting.nt_runner import split_typed_params
+from vibe_quant.overfitting.nt_runner import ParentRunScreener
+from vibe_quant.utils import TIMEFRAME_BAR_SPECS, TIMEFRAME_MINUTES
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from vibe_quant.overfitting.purged_kfold import FoldResult
-    from vibe_quant.screening.pipeline import ParentFillTicks
 
 logger = logging.getLogger(__name__)
 
-# Mirror INTERVAL_TO_AGGREGATION naming used by the parquet catalog
-# (data/catalog/data/bar/<symbol>-PERP.BINANCE-<STEP>-<AGG>-LAST-EXTERNAL).
-_TIMEFRAME_TO_DIR_SUFFIX: dict[str, str] = {
-    "1m": "1-MINUTE",
-    "5m": "5-MINUTE",
-    "15m": "15-MINUTE",
-    "1h": "1-HOUR",
-    "4h": "4-HOUR",
-    "1d": "1-DAY",
-}
 
-
-class NTPurgedKFoldRunner:
+class NTPurgedKFoldRunner(ParentRunScreener):
     """Purged-k-fold BacktestRunner backed by NTScreeningRunner.
 
     Conforms to the ``BacktestRunner`` Protocol in
@@ -68,21 +56,11 @@ class NTPurgedKFoldRunner:
         db_path: str | Path,
         catalog_path: str | Path | None = None,
     ) -> None:
-        self._run_id = run_id
-        self._db_path = Path(db_path)
-        self._catalog_path = Path(catalog_path) if catalog_path else None
-        self._dsl_dict: dict[str, object] = {}
-        self._symbols: list[str] = []
-        self._timeframe: str = ""
+        super().__init__(run_id, db_path, catalog_path)
         self._bar_ts_ns: list[int] = []
         # The candidate's stored combination being CV'd, numeric grid point and
         # typed fixed overrides alike (see bind_params)
         self._params: dict[str, object] = {}
-        # The parent run's own launch settings (R28): its recorded account size, fee
-        # schedule, liquidation and sizing, resolved once from the same row.
-        self._launch: LaunchSettings = LaunchSettings()
-        self._ticks: ParentFillTicks | None = None
-        self._resolve()
         self._load_bar_timestamps()
 
     def bind_params(self, params: dict[str, object]) -> NTPurgedKFoldRunner:
@@ -105,47 +83,19 @@ class NTPurgedKFoldRunner:
     @property
     def bars_per_day(self) -> float | None:
         """Bars per calendar day of the run's timeframe (None if unknown)."""
-        from vibe_quant.utils import TIMEFRAME_MINUTES
-
         minutes = TIMEFRAME_MINUTES.get(self._timeframe)
         return 1440.0 / minutes if minutes else None
 
-    def _resolve(self) -> None:
-        """Look up strategy DSL, symbols, and timeframe for the given run."""
-        conn = get_connection(Path(self._db_path))
-        try:
-            run = conn.execute(
-                "SELECT strategy_id, symbols, timeframe, parameters FROM backtest_runs WHERE id=?",
-                (self._run_id,),
-            ).fetchone()
-            if run is None:
-                msg = f"backtest_runs.id={self._run_id} not found"
-                raise ValueError(msg)
-            # The parent's RECORDED balance first, then its stored settings (R28):
-            # parameters.initial_balance is never read, so a legacy parent whose
-            # params say 10000 but whose sweep rows are NULL reruns at 1000. A corrupt
-            # stored setting raises HERE, before the overfitting pipeline exists.
-            self._launch = LaunchSettings.from_parent_run(conn, self._run_id)
-            strat = conn.execute(
-                "SELECT dsl_config FROM strategies WHERE id=?",
-                (run["strategy_id"],),
-            ).fetchone()
-            if strat is None:
-                msg = f"strategies.id={run['strategy_id']} not found"
-                raise ValueError(msg)
-            self._dsl_dict = json.loads(strat["dsl_config"])
-            self._symbols = json.loads(run["symbols"])
-            from vibe_quant.screening.pipeline import ParentFillTicks
-
-            self._ticks = ParentFillTicks(self._dsl_dict, self._symbols, self._catalog_path)
-            # backtest_runs.timeframe is the source of truth for the run's
-            # primary timeframe; fall back to the DSL's timeframe field.
-            self._timeframe = run["timeframe"] or str(self._dsl_dict.get("timeframe", "")).strip()
-            if not self._timeframe:
-                msg = f"run_id={self._run_id} has no timeframe (DB or DSL)"
-                raise ValueError(msg)
-        finally:
-            conn.close()
+    def _resolve(self) -> sqlite3.Row:
+        """The parent run's strategy and settings, plus its primary timeframe."""
+        run = super()._resolve()
+        # backtest_runs.timeframe is the source of truth for the run's
+        # primary timeframe; fall back to the DSL's timeframe field.
+        self._timeframe: str = run["timeframe"] or str(self._dsl_dict.get("timeframe", "")).strip()
+        if not self._timeframe:
+            msg = f"run_id={self._run_id} has no timeframe (DB or DSL)"
+            raise ValueError(msg)
+        return run
 
     def _load_bar_timestamps(self) -> None:
         """Load ts_event for the primary timeframe of the first symbol.
@@ -155,11 +105,11 @@ class NTPurgedKFoldRunner:
         """
         import pandas as pd
 
-        suffix = _TIMEFRAME_TO_DIR_SUFFIX.get(self._timeframe)
+        suffix = TIMEFRAME_BAR_SPECS.get(self._timeframe)
         if suffix is None:
             msg = (
                 f"Unsupported timeframe '{self._timeframe}' for catalog lookup. "
-                f"Supported: {sorted(_TIMEFRAME_TO_DIR_SUFFIX)}"
+                f"Supported: {sorted(TIMEFRAME_BAR_SPECS)}"
             )
             raise ValueError(msg)
 
@@ -213,35 +163,10 @@ class NTPurgedKFoldRunner:
 
     def _backtest(self, start_date: str, end_date: str) -> tuple[float, float]:
         """Run one NT screening backtest, return (sharpe, total_return)."""
-        from vibe_quant.screening.nt_runner import NTScreeningRunner
-
-        assert self._ticks is not None
         # The bound candidate's sweep params (empty for discovery champions,
         # whose params are baked into the DSL). Running ``{}`` for everyone
         # gave every sweep candidate the same CV verdict.
-        numeric_params, typed_overrides = split_typed_params(self._params)
-        # The row's typed fixed overrides ride the runner's fixed-override channel, so the
-        # fold binds what the sweeper ran. Only when the row carries one: a numeric-only
-        # row builds the exact same runner call it did before (byte-identical binding).
-        overrides_kw: dict[str, Any] = (
-            {"strategy_overrides": typed_overrides} if typed_overrides else {}
-        )
-        runner = NTScreeningRunner(
-            dsl_dict=self._dsl_dict,
-            symbols=self._symbols,
-            start_date=start_date,
-            end_date=end_date,
-            catalog_path=str(self._catalog_path) if self._catalog_path else None,
-            fill_ticks=self._ticks.get(start_date, end_date),
-            # the parent run's own fee schedule (E2), liquidation settings (E14),
-            # recorded account size (R11) and sizing settings (S20)
-            launch=self._launch,
-            **overrides_kw,
-        )
-        metrics = runner(numeric_params)
-        sharpe = float(getattr(metrics, "sharpe_ratio", 0.0) or 0.0)
-        total_return = float(getattr(metrics, "total_return", 0.0) or 0.0)
-        return sharpe, total_return
+        return self._screen(start_date, end_date, self._params)
 
     def run(self, train_indices: list[int], test_indices: list[int]) -> FoldResult:
         """Execute one purged-k-fold split via two NT screening backtests."""

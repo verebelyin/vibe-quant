@@ -115,13 +115,6 @@ TRIALS_FILE = "trials.jsonl"
 
 SUMMARY_FILE = "summary.json"
 RESEARCH_FILE = "research.json"
-PARQUET_FILES = (
-    "daily.parquet",
-    "weekly.parquet",
-    "fills.parquet",
-    "funding.parquet",
-    "decisions.parquet",
-)
 
 # §4: the T4 summary dict split into the headline, the counts and the decomposition.
 _HEADLINE_KEYS = (
@@ -165,7 +158,20 @@ _LIQUIDATION_HELP = (
 
 
 def _add_variant_args(parser: argparse.ArgumentParser) -> None:
-    """The signal/weighting/trend/tier flags ``run`` and ``evaluate`` share (arch-c9-2)."""
+    """The book, signal and tier flags ``run`` and ``evaluate`` share (arch-c9-2)."""
+    cohort = parser.add_mutually_exclusive_group(required=True)
+    cohort.add_argument("--symbols", nargs="+", help="Futures symbols to trade")
+    cohort.add_argument(
+        "--universe",
+        default=None,
+        help="File with one symbol per line (# comments); recorded as {path, sha256}",
+    )
+    parser.add_argument("--start", required=True, help="First day, YYYY-MM-DD UTC 00:00")
+    parser.add_argument("--end", required=True, help="Last day, YYYY-MM-DD UTC 00:00")
+    parser.add_argument("--initial-balance", type=float, default=10_000.0)
+    parser.add_argument("--legs-divisor", type=int, default=3)
+    parser.add_argument("--gross", type=float, default=1.0)
+    parser.add_argument("--band", type=float, default=0.10)
     parser.add_argument(
         "--allow-gross-above-one",
         action="store_true",
@@ -209,6 +215,14 @@ def _add_variant_args(parser: argparse.ArgumentParser) -> None:
         help="1m (catalog bars, default) or 1h (archive bars + the research instrument "
         "snapshot: research only, not a verdict)",
     )
+    parser.add_argument(
+        "--min-quote-volume",
+        type=float,
+        default=None,
+        help="Liquidity filter: exclude a symbol whose mean daily 1m quote volume (USDT) "
+        "over the 7 prior UTC days is below this (off by default)",
+    )
+    parser.add_argument("--liquidation-mode", default="off", help=_LIQUIDATION_HELP)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -219,28 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="backtest one carry book and write its outputs")
-    cohort = run.add_mutually_exclusive_group(required=True)
-    cohort.add_argument("--symbols", nargs="+", help="Futures symbols to trade")
-    cohort.add_argument(
-        "--universe",
-        default=None,
-        help="File with one symbol per line (# comments); recorded as {path, sha256}",
-    )
-    run.add_argument("--start", required=True, help="First day, YYYY-MM-DD UTC 00:00")
-    run.add_argument("--end", required=True, help="Last day, YYYY-MM-DD UTC 00:00")
-    run.add_argument("--initial-balance", type=float, default=10_000.0)
-    run.add_argument("--legs-divisor", type=int, default=3)
-    run.add_argument("--gross", type=float, default=1.0)
-    run.add_argument("--band", type=float, default=0.10)
     _add_variant_args(run)
-    run.add_argument(
-        "--min-quote-volume",
-        type=float,
-        default=None,
-        help="Liquidity filter: exclude a symbol whose mean daily 1m quote volume (USDT) "
-        "over the 7 prior UTC days is below this (off by default)",
-    )
-    run.add_argument("--liquidation-mode", default="off", help=_LIQUIDATION_HELP)
     run.add_argument(
         "--engine",
         choices=("nt", "reference"),
@@ -259,19 +252,6 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser(
         "evaluate", help="research robustness report over the reference (no NT, T8)"
     )
-    evaluate_cohort = evaluate.add_mutually_exclusive_group(required=True)
-    evaluate_cohort.add_argument("--symbols", nargs="+", help="Futures symbols to trade")
-    evaluate_cohort.add_argument(
-        "--universe",
-        default=None,
-        help="File with one symbol per line (# comments); recorded as {path, sha256}",
-    )
-    evaluate.add_argument("--start", required=True, help="First day, YYYY-MM-DD UTC 00:00")
-    evaluate.add_argument("--end", required=True, help="Last day, YYYY-MM-DD UTC 00:00")
-    evaluate.add_argument("--initial-balance", type=float, default=10_000.0)
-    evaluate.add_argument("--legs-divisor", type=int, default=3)
-    evaluate.add_argument("--gross", type=float, default=1.0)
-    evaluate.add_argument("--band", type=float, default=0.10)
     _add_variant_args(evaluate)
     evaluate.add_argument(
         "--family",
@@ -292,14 +272,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="trend (NC1 calibration): lag only the signal by K days; prices and book vol "
         "stay those of the decision",
     )
-    evaluate.add_argument(
-        "--min-quote-volume",
-        type=float,
-        default=None,
-        help="Liquidity filter: exclude a symbol whose mean daily 1m quote volume (USDT) "
-        "over the 7 prior UTC days is below this (off by default)",
-    )
-    evaluate.add_argument("--liquidation-mode", default="off", help=_LIQUIDATION_HELP)
     evaluate.add_argument(
         "--draws", type=int, default=200, help="Null draws (funding: random rank; trend: rotation)"
     )
@@ -683,17 +655,17 @@ def _run_spec(args: argparse.Namespace) -> tuple[CarrySpec, str, dict[str, str] 
         spread=spread,
         allow_gross_above_one=args.allow_gross_above_one,
     )
+    if spec.gross > 1.0:
+        print(
+            f"WARNING: gross {spec.gross!r} > 1.0 and liquidation is not modelled",
+            file=sys.stderr,
+        )
     return spec, source, universe
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
     """One carry run end to end; returns the process exit code."""
     spec, spread_source, universe = _run_spec(args)
-    if spec.gross > 1.0:
-        print(
-            f"WARNING: gross {spec.gross!r} > 1.0 and liquidation is not modelled",
-            file=sys.stderr,
-        )
     out_dir = _resolve(args.out) if args.out is not None else _default_out_dir(args.engine, spec)
     trials = _trials_path(args)
     # R14c/R39/R53 and ledger validation before the load, so a refusal costs nothing
@@ -802,11 +774,6 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     if args.draws < 1:
         raise ValueError(f"--draws must be >= 1, got {args.draws}")
     spec, spread_source, universe = _run_spec(args)
-    if spec.gross > 1.0:
-        print(
-            f"WARNING: gross {spec.gross!r} > 1.0 and liquidation is not modelled",
-            file=sys.stderr,
-        )
     family, criteria = _evaluate_files(args, spec)
     out_dir = _resolve(args.out) if args.out is not None else _default_out_dir("research", spec)
     research_file = out_dir / RESEARCH_FILE

@@ -42,5 +42,4 @@ class InstrumentOutbox:
         return ready
 
     def pending(self) -> int:
-        """The number of orders still queued across every symbol."""
         return sum(len(queued) for queued in self._queued.values())

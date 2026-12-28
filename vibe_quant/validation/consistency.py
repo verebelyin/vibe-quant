@@ -360,29 +360,6 @@ def _normalize_params(
     return normalized
 
 
-def find_screening_reference(
-    state: StateManager,
-    strategy_id: int,
-    strategy_name: str,
-    validated_params: dict[str, object] | None = None,
-    val_window: tuple[str, str] | None = None,
-    val_symbols: list[str] | None = None,
-    val_sizing: Mapping[str, float | int | str] | None = None,
-    val_fee: FeeSchedule | None = None,
-) -> ScreeningReference | None:
-    """The reference of :func:`lookup_screening_reference`, without its refusals."""
-    return lookup_screening_reference(
-        state,
-        strategy_id,
-        strategy_name,
-        validated_params,
-        val_window,
-        val_symbols,
-        val_sizing,
-        val_fee,
-    )[0]
-
-
 def lookup_screening_reference(
     state: StateManager,
     strategy_id: int,

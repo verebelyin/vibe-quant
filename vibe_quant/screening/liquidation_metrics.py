@@ -40,6 +40,7 @@ from vibe_quant.bar_loader import load_bar_windows
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.liquidation.exit_timing import ExitTiming, RestingExit, refine_resting_exits
 from vibe_quant.liquidation.overlay import default_symbol, enum_name
+from vibe_quant.trade_ledger import position_key
 from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
@@ -60,11 +61,6 @@ _ONE_MS = 1_000_000
 _ACTIVE_EVENT_NAMES = frozenset({"OrderAccepted", "OrderUpdated"})
 _MARKET = "MARKET"
 _REFINED_ORDER_TYPES = ("STOP_MARKET", "LIMIT")
-
-
-def position_key(pos: Any) -> str:
-    """The overlay's key of a position (``<position id>@<ts_opened>``)."""
-    return f"{pos.id}@{int(pos.ts_opened)}"
 
 
 def resting_exit_inputs(

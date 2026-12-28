@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from vibe_quant.discovery.backtest_fn import NTBacktestFn, _result_cost_fields
+from vibe_quant.discovery.backtest_fn import NTBacktestFn
 from vibe_quant.discovery.fitness import preserve_global_random
 from vibe_quant.fast_tier import fallbacks
 from vibe_quant.fast_tier.errors import FastTierUnsupported
@@ -218,12 +218,8 @@ class FastBacktestFn(NTBacktestFn):
         fill_cfg = venue.fill_config
         if not isinstance(fill_cfg, ScreeningFillModelConfig):
             raise FastTierUnsupported(f"screening fill config {fill_cfg!r}")
-        raw_indicators = dsl_dict.get("indicators") or {}
-        indicator_types = (
-            {str(k): str(v["type"]) for k, v in raw_indicators.items()}
-            if isinstance(raw_indicators, dict)
-            else {}
-        )
+        raw_indicators = cast("dict[str, dict[str, object]]", dsl_dict["indicators"])
+        indicator_types = {str(k): str(v["type"]) for k, v in raw_indicators.items()}
         replay = Replay(
             strategy=strategy,
             cache=cache,
@@ -257,20 +253,4 @@ class FastBacktestFn(NTBacktestFn):
             starting_balance=starting_balance,
             cost_ledger=replay.ledger,
         )
-        out: dict[str, float | int] = {
-            "sharpe_ratio": result.sharpe_ratio if result.sharpe_ratio != float("-inf") else -1.0,
-            "max_drawdown": result.max_drawdown,
-            "profit_factor": result.profit_factor,
-            "total_trades": result.total_trades,
-            "total_return": getattr(result, "total_return", 0.0),
-            "skewness": getattr(result, "skewness", 0.0),
-            "kurtosis": getattr(result, "kurtosis", 3.0),
-            "trade_returns": getattr(result, "trade_returns", ()),  # type: ignore[arg-type,dict-item]
-        }
-        if self.collect_daily_returns:
-            out["mtm_daily_returns"] = runner.last_mtm_daily_returns  # type: ignore[assignment]
-        out.update(_result_cost_fields(result, runner))
-        if self.liquidation.on:
-            out["liquidation_count"] = int(getattr(result, "liquidation_count", 0))
-            out["liquidation_forfeited"] = float(getattr(result, "liquidation_forfeited", 0.0))
-        return out
+        return self._result_row(result, runner)

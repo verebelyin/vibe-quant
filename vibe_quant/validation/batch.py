@@ -31,7 +31,6 @@ class ValidationBatchResult:
 
 
 def parse_strategy_ids(raw_value: str) -> list[int]:
-    """Parse a comma-separated strategy ID string."""
     strategy_ids: list[int] = []
     seen: set[int] = set()
 
@@ -136,7 +135,6 @@ def run_validation_batch(
     ensure_data: bool = False,
     verbose: bool = True,
 ) -> list[ValidationBatchResult]:
-    """Create and execute validation runs for multiple strategies on one scenario window."""
     ensure_data_window(
         [symbol],
         start_date=start_date,
@@ -194,7 +192,6 @@ def run_validation_batch(
 
 
 def format_batch_results_markdown(results: Sequence[ValidationBatchResult]) -> str:
-    """Render batch validation results as a markdown table."""
     lines = [
         "| Strategy ID | Strategy | Run ID | Sharpe | Return | Max DD | Trades | Win Rate | PF |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",

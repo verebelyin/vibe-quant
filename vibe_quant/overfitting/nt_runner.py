@@ -21,10 +21,9 @@ from vibe_quant.db.connection import get_connection
 from vibe_quant.launch_settings import LaunchSettings
 
 if TYPE_CHECKING:
+    import sqlite3
     from collections.abc import Mapping
     from datetime import date
-
-    from vibe_quant.screening.pipeline import ParentFillTicks
 
 logger = logging.getLogger(__name__)
 
@@ -54,20 +53,9 @@ def split_typed_params(
     return sweep, overrides
 
 
-class NTWFARunner:
-    """WFA BacktestRunner backed by NTScreeningRunner.
-
-    Resolves the strategy DSL + symbols from the overfitting pipeline's
-    ``run_id`` once at construction, then spins up a fresh
-    ``NTScreeningRunner`` per WFA window. Conforms to the ``BacktestRunner``
-    Protocol defined in :mod:`vibe_quant.overfitting.wfa`.
-
-    The WFA caller passes a per-candidate ``strategy_id`` (actually the
-    sweep_result row id) into ``optimize`` / ``backtest``; we ignore it
-    and always use the DSL we resolved up front. WFA's single-combo
-    param_grid (pipeline.py line 224) makes ``optimize`` a trivial
-    backtest of that combo.
-    """
+class ParentRunScreener:
+    """The parent run's strategy, resolved once from the state DB, and one screening
+    backtest of it per call. Shared by the WFA and purged k-fold runners."""
 
     def __init__(
         self,
@@ -77,23 +65,16 @@ class NTWFARunner:
     ) -> None:
         self._run_id = run_id
         self._db_path = Path(db_path)
-        # None = the default catalog; the same catalog the purged k-fold runner is given
+        # None = the default catalog
         self._catalog_path = Path(catalog_path) if catalog_path else None
-        self._dsl_dict: dict[str, object] = {}
-        self._symbols: list[str] = []
-        # The parent run's own launch settings (R28): its recorded account size, fee
-        # schedule, liquidation and sizing, resolved once from the same row.
-        self._launch: LaunchSettings = LaunchSettings()
-        self._ticks: ParentFillTicks | None = None
         self._resolve()
 
-    def _resolve(self) -> None:
-        """Look up strategy DSL + symbols for the given run id."""
-        conn = get_connection(Path(self._db_path))
+    def _resolve(self) -> sqlite3.Row:
+        """Look up strategy DSL, symbols and launch settings; return the run's DB row."""
+        conn = get_connection(self._db_path)
         try:
-            run = conn.execute(
-                "SELECT strategy_id, symbols, parameters FROM backtest_runs WHERE id=?",
-                (self._run_id,),
+            run: sqlite3.Row | None = conn.execute(
+                "SELECT * FROM backtest_runs WHERE id=?", (self._run_id,)
             ).fetchone()
             if run is None:
                 msg = f"backtest_runs.id={self._run_id} not found"
@@ -110,13 +91,62 @@ class NTWFARunner:
             if strat is None:
                 msg = f"strategies.id={run['strategy_id']} not found"
                 raise ValueError(msg)
-            self._dsl_dict = json.loads(strat["dsl_config"])
-            self._symbols = json.loads(run["symbols"])
-            from vibe_quant.screening.pipeline import ParentFillTicks
-
-            self._ticks = ParentFillTicks(self._dsl_dict, self._symbols, self._catalog_path)
         finally:
             conn.close()
+        self._dsl_dict: dict[str, object] = json.loads(strat["dsl_config"])
+        self._symbols: list[str] = json.loads(run["symbols"])
+        from vibe_quant.screening.pipeline import ParentFillTicks
+
+        self._ticks = ParentFillTicks(self._dsl_dict, self._symbols, self._catalog_path)
+        return run
+
+    def _screen(
+        self, start_date: str, end_date: str, params: Mapping[str, object]
+    ) -> tuple[float, float]:
+        """Run one NT screening backtest of ``params``, return (sharpe, total_return)."""
+        from vibe_quant.screening.nt_runner import NTScreeningRunner
+
+        # The stored combination may carry the run's typed fixed overrides beside the
+        # numeric grid point; they ride the runner's fixed-override channel so this
+        # window binds the strategy that was screened (vibe-quant-ger69).
+        numeric_params, typed_overrides = split_typed_params(params)
+        # Only when the row carries one: a numeric-only row builds the exact same runner
+        # call it did before, so its binding stays byte-identical.
+        overrides_kw: dict[str, Any] = (
+            {"strategy_overrides": typed_overrides} if typed_overrides else {}
+        )
+        runner = NTScreeningRunner(
+            dsl_dict=self._dsl_dict,
+            symbols=self._symbols,
+            start_date=start_date,
+            end_date=end_date,
+            catalog_path=str(self._catalog_path) if self._catalog_path else None,
+            # resolved by this (parent) process, once per covered span
+            fill_ticks=self._ticks.get(start_date, end_date),
+            # the parent run's own fee schedule (E2), liquidation settings (E14),
+            # recorded account size (R11) and sizing settings (S20)
+            launch=self._launch,
+            **overrides_kw,
+        )
+        metrics = runner(numeric_params)
+        sharpe = float(getattr(metrics, "sharpe_ratio", 0.0) or 0.0)
+        total_return = float(getattr(metrics, "total_return", 0.0) or 0.0)
+        return sharpe, total_return
+
+
+class NTWFARunner(ParentRunScreener):
+    """WFA BacktestRunner backed by NTScreeningRunner.
+
+    Resolves the strategy DSL + symbols from the overfitting pipeline's
+    ``run_id`` once at construction, then spins up a fresh
+    ``NTScreeningRunner`` per WFA window. Conforms to the ``BacktestRunner``
+    Protocol defined in :mod:`vibe_quant.overfitting.wfa`.
+
+    The WFA caller passes a per-candidate ``strategy_id`` (actually the
+    sweep_result row id) into ``optimize`` / ``backtest``; we ignore it
+    and always use the DSL we resolved up front. WFA's single-combo
+    param_grid makes ``optimize`` a trivial backtest of that combo.
+    """
 
     def optimize(
         self,
@@ -144,32 +174,4 @@ class NTWFARunner:
         params: dict[str, object],
     ) -> tuple[float, float]:
         """Run a single NT screening backtest and return (sharpe, total_return)."""
-        from vibe_quant.screening.nt_runner import NTScreeningRunner
-
-        assert self._ticks is not None
-        # The stored combination may carry the run's typed fixed overrides beside the
-        # numeric grid point; they ride the runner's fixed-override channel so this
-        # window binds the strategy that was screened (vibe-quant-ger69).
-        numeric_params, typed_overrides = split_typed_params(params)
-        # Only when the row carries one: a numeric-only row builds the exact same runner
-        # call it did before, so its binding stays byte-identical.
-        overrides_kw: dict[str, Any] = (
-            {"strategy_overrides": typed_overrides} if typed_overrides else {}
-        )
-        runner = NTScreeningRunner(
-            dsl_dict=self._dsl_dict,
-            symbols=self._symbols,
-            start_date=start_date.isoformat(),
-            end_date=end_date.isoformat(),
-            catalog_path=str(self._catalog_path) if self._catalog_path else None,
-            # resolved by this (parent) process, once per covered span
-            fill_ticks=self._ticks.get(start_date.isoformat(), end_date.isoformat()),
-            # the parent run's own fee schedule (E2), liquidation settings (E14),
-            # recorded account size (R11) and sizing settings (S20)
-            launch=self._launch,
-            **overrides_kw,
-        )
-        metrics = runner(numeric_params)
-        sharpe = float(getattr(metrics, "sharpe_ratio", 0.0) or 0.0)
-        total_return = float(getattr(metrics, "total_return", 0.0) or 0.0)
-        return sharpe, total_return
+        return self._screen(start_date.isoformat(), end_date.isoformat(), params)

@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.launch_settings import PARSE_ORDER
-from vibe_quant.validation.funding import FundingCalculator
 from vibe_quant.validation.runner import (
     ValidationRunner,
     ValidationRunnerError,
@@ -38,7 +37,6 @@ if TYPE_CHECKING:
 
     from vibe_quant.dsl.schema import StrategyDSL
     from vibe_quant.launch_settings import LaunchSettings
-    from vibe_quant.validation.latency import LatencyPreset
     from vibe_quant.validation.results import ValidationResult
     from vibe_quant.validation.venue import VenueConfig
 
@@ -77,7 +75,6 @@ class _Resolved:
     run_config: dict[str, object]
     window_note: dict[str, object] | None
     detail: str | None
-    latency: LatencyPreset | str | None
     venue_config: VenueConfig
     launch: LaunchSettings
     identity: dict[str, object]
@@ -122,7 +119,6 @@ def _resolve(
         run_config=run_config,
         window_note=window_note,
         detail=effective_detail,
-        latency=effective_latency,
         venue_config=venue_config,
         launch=launch,
         identity=identity,
@@ -134,7 +130,6 @@ def _run(
     r: _Resolved,
     *,
     strategy_name: str,
-    archive_path: Path,
     mtm_probe: bool,
 ) -> ValidationResult:
     """run()'s primary backtest plus the notes it adds (no market twin, nothing persisted)."""
@@ -155,41 +150,8 @@ def _run(
         result.notes["data_window"] = r.window_note
     result.notes.update(runner._execution_notes(r.run_config, r.detail))
     result.notes["validation_input"] = r.identity
-    result.notes["fee_schedule"] = r.venue_config.fee_schedule.to_notes()
-    if result.cost_edge is not None:
-        result.notes["cost_edge"] = result.cost_edge.to_notes()
-    if result.funding_fallback_settlements:
-        result.notes["funding"] = {
-            "fallback_settlements": result.funding_fallback_settlements,
-            "fallback_rate_per_8h": FundingCalculator(archive_path).default_rate,
-        }
+    runner._add_cost_notes(result, r.venue_config)
     return result
-
-
-def _run_resolved(
-    runner: ValidationRunner,
-    *,
-    strategy_name: str,
-    dsl_raw: Mapping[str, object],
-    run_config: dict[str, object],
-    archive_path: Path,
-    detail_override: str | None,
-    latency_override: str | None,
-    mtm_probe: bool,
-) -> tuple[ValidationResult, dict[str, object]]:
-    """Resolve, then run: ``(result, identity)``."""
-    r = _resolve(
-        runner,
-        strategy_name=strategy_name,
-        dsl_raw=dsl_raw,
-        run_config=run_config,
-        detail_override=detail_override,
-        latency_override=latency_override,
-    )
-    result = _run(
-        runner, r, strategy_name=strategy_name, archive_path=archive_path, mtm_probe=mtm_probe
-    )
-    return result, r.identity
 
 
 def _frozen_config(run_config: Mapping[str, object]) -> dict[str, object]:
@@ -261,22 +223,11 @@ def _strip_fee_keys(launch: object) -> object:
         return launch
     if not isinstance(payload, dict):
         return launch
-    return json.dumps(
-        {k: v for k, v in payload.items() if k not in _FEE_KEYS},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    return _canonical_json({k: v for k, v in payload.items() if k not in _FEE_KEYS})
 
 
 def normalized_identity(identity: Mapping[str, object]) -> dict[str, object]:
-    """An identity whose ``launch`` carries no fee keys and whose ``venue`` does.
-
-    The fee is venue-level: a stored row that predates the BNB default recorded ``{}``
-    (no-BNB was the default) while the same run written now records
-    ``{"bnb_discount": false}``. Removing the fee keys from both launches makes that
-    representation-only difference invisible, and the fee still shows through ``venue``
-    (which carries ``fee_schedule``), so a real fee change still differs.
-    """
+    """An identity whose ``launch`` carries no fee keys and whose ``venue`` does."""
     normalized = dict(identity)
     normalized["launch"] = _strip_fee_keys(normalized.get("launch"))
     return normalized
@@ -344,16 +295,16 @@ def run_frozen(
     Raises:
         ValidationRunnerError: The same first error ``run()`` raises for these inputs.
     """
-    return _run_resolved(
-        ValidationRunner.detached(catalog_path, archive_path),
+    runner = ValidationRunner.detached(catalog_path, archive_path)
+    r = _resolve(
+        runner,
         strategy_name=strategy_name,
         dsl_raw=json.loads(dsl_json),
         run_config=_frozen_config(run_config),
-        archive_path=archive_path,
         detail_override=detail_override,
         latency_override=latency_override,
-        mtm_probe=mtm_probe,
     )
+    return _run(runner, r, strategy_name=strategy_name, mtm_probe=mtm_probe), r.identity
 
 
 def run_variant(
@@ -385,7 +336,6 @@ def run_variant(
     run_config: dict[str, object] = json.loads(inp.run_config_json)
     parent = inp.parent_identity
     stored = _launch_params(run_config)
-    # The caller's launch parameters: what the identity records as `launch`.
     launch = {**stored, **overrides}
     # A parent that predates the BNB default stored no fee key; its frozen venue says
     # which basis it really ran, so the ENGINE resolves on that one (B4).
@@ -412,9 +362,7 @@ def run_variant(
         )
         if differing:
             raise VariantInputsMismatch(differing)
-    return _run(
-        runner, r, strategy_name=inp.strategy_name, archive_path=archive_path, mtm_probe=mtm_probe
-    )
+    return _run(runner, r, strategy_name=inp.strategy_name, mtm_probe=mtm_probe)
 
 
 __all__ = ["VariantInput", "VariantInputsMismatch", "resolve_frozen", "run_frozen", "run_variant"]

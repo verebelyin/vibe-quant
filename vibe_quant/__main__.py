@@ -4,19 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import TYPE_CHECKING
 
 from vibe_quant.metrics import SHARPE_UNIT, fmt_sharpe
-
-if TYPE_CHECKING:
-    from vibe_quant.validation.latency import LatencyPreset
-
-
-def _latency_presets() -> type[LatencyPreset]:
-    """Lazy import of LatencyPreset enum for CLI choices."""
-    from vibe_quant.validation.latency import LatencyPreset
-
-    return LatencyPreset
 
 
 def _format_fraction_as_percent(value: float | int | None, *, decimals: int = 2) -> str:
@@ -27,14 +16,6 @@ def _format_fraction_as_percent(value: float | int | None, *, decimals: int = 2)
 
 
 def cmd_validation_run(args: argparse.Namespace) -> int:
-    """Run validation backtest for a given run_id.
-
-    Args:
-        args: Parsed CLI arguments.
-
-    Returns:
-        Exit code (0 for success).
-    """
     from pathlib import Path
 
     from vibe_quant.db.connection import DEFAULT_DB_PATH
@@ -94,14 +75,6 @@ def cmd_validation_run(args: argparse.Namespace) -> int:
 
 
 def cmd_validation_list(args: argparse.Namespace) -> int:
-    """List recent validation runs.
-
-    Args:
-        args: Parsed CLI arguments.
-
-    Returns:
-        Exit code (0 for success).
-    """
     from pathlib import Path
 
     from vibe_quant.validation.runner import list_validation_runs
@@ -176,93 +149,50 @@ def cmd_validation_batch(args: argparse.Namespace) -> int:
 
 
 def cmd_data(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to data module CLI.
-
-    Args:
-        _args: Parsed CLI arguments (unused, forwarding via extra).
-        extra: Remaining arguments for submodule.
-
-    Returns:
-        Exit code.
-    """
     from vibe_quant.data.ingest import main as data_main
 
     return data_main(extra or [])
 
 
 def cmd_screening(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to screening module CLI.
-
-    Args:
-        _args: Parsed CLI arguments (unused, forwarding via extra).
-        extra: Remaining arguments for submodule.
-
-    Returns:
-        Exit code.
-    """
     from vibe_quant.screening.__main__ import main as screening_main
 
     return screening_main(extra or [])
 
 
 def cmd_overfitting(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to overfitting module CLI.
-
-    Args:
-        _args: Parsed CLI arguments (unused, forwarding via extra).
-        extra: Remaining arguments for submodule.
-
-    Returns:
-        Exit code.
-    """
     from vibe_quant.overfitting.__main__ import main as overfitting_main
 
     return overfitting_main(extra or [])
 
 
 def cmd_plugin(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to plugin scaffold CLI."""
     from vibe_quant.dsl.plugin_scaffold import main as plugin_main
 
     return plugin_main(extra or [])
 
 
 def cmd_extraction_worker(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to the research extraction-worker CLI."""
     from vibe_quant.research.worker import cli_main
 
     return cli_main(extra or [])
 
 
 def cmd_discovery(_args: argparse.Namespace, extra: list[str] | None = None) -> int:
-    """Forward to discovery module CLI.
-
-    Args:
-        _args: Parsed CLI arguments (unused, forwarding via extra).
-        extra: Remaining arguments for submodule.
-
-    Returns:
-        Exit code.
-    """
-    import sys as _sys
-
     from vibe_quant.discovery.__main__ import main as discovery_main
 
     # Override sys.argv so discovery's argparse picks up the extra args
-    old_argv = _sys.argv
-    _sys.argv = ["vibe-quant discovery", *(extra or [])]
+    old_argv = sys.argv
+    sys.argv = ["vibe-quant discovery", *(extra or [])]
     try:
         return discovery_main()
     finally:
-        _sys.argv = old_argv
+        sys.argv = old_argv
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build CLI argument parser.
+    from vibe_quant.validation.latency import LatencyPreset
 
-    Returns:
-        Configured ArgumentParser.
-    """
     parser = argparse.ArgumentParser(
         prog="vibe-quant",
         description="Algorithmic trading engine for crypto perpetual futures",
@@ -316,7 +246,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     worker_parser.set_defaults(func=cmd_extraction_worker)
 
-    # Validation command
     validation_parser = subparsers.add_parser(
         "validation",
         help="Full-fidelity validation backtesting",
@@ -326,7 +255,6 @@ def build_parser() -> argparse.ArgumentParser:
         dest="validation_command",
     )
 
-    # validation run
     val_run_parser = validation_subparsers.add_parser(
         "run",
         help="Run validation backtest",
@@ -340,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     val_run_parser.add_argument(
         "--latency",
         type=str,
-        choices=[p.value for p in _latency_presets()],
+        choices=[p.value for p in LatencyPreset],
         default=None,
         help="Override latency preset (default: from database or retail)",
     )
@@ -352,7 +280,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     val_run_parser.set_defaults(func=cmd_validation_run)
 
-    # validation list
     val_list_parser = validation_subparsers.add_parser(
         "list",
         help="List validation runs",
@@ -366,7 +293,6 @@ def build_parser() -> argparse.ArgumentParser:
     val_list_parser.add_argument("--db", type=str, default=None, help="Database path")
     val_list_parser.set_defaults(func=cmd_validation_list)
 
-    # validation batch
     val_batch_parser = validation_subparsers.add_parser(
         "batch",
         help="Run validation for multiple strategies on one scenario window",
@@ -404,7 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     val_batch_parser.add_argument(
         "--latency",
         type=str,
-        choices=[p.value for p in _latency_presets()],
+        choices=[p.value for p in LatencyPreset],
         default=None,
         help="Override latency preset (default: from database or validation default)",
     )
@@ -425,11 +351,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    """Main entry point.
-
-    Returns:
-        Exit code.
-    """
     parser = build_parser()
     # parse_known_args so dashed args like --run-id can be forwarded
     args, extra = parser.parse_known_args()
@@ -438,30 +359,21 @@ def main() -> int:
         parser.print_help()
         return 0
 
-    # Handle validation subcommands
-    if args.command == "validation" and (
-        not hasattr(args, "validation_command") or args.validation_command is None
-    ):
+    if args.command == "validation" and args.validation_command is None:
         parser.parse_args(["validation", "--help"])
-        return 0
 
-    if hasattr(args, "func"):
-        # Forward extra args to submodule commands (data, screening)
-        if args.command in (
-            "data",
-            "screening",
-            "overfitting",
-            "discovery",
-            "plugin",
-            "extraction-worker",
-        ):
-            result: int = args.func(args, extra=extra)
-        else:
-            result = args.func(args)
-        return result
-
-    parser.print_help()
-    return 0
+    if args.command in (
+        "data",
+        "screening",
+        "overfitting",
+        "discovery",
+        "plugin",
+        "extraction-worker",
+    ):
+        result: int = args.func(args, extra=extra)
+    else:
+        result = args.func(args)
+    return result
 
 
 if __name__ == "__main__":

@@ -90,7 +90,6 @@ class EngineRun:
 
 
 def bar_data_config(catalog_str: str, bar_type: str, start: str, end: str) -> BacktestDataConfig:
-    """One bar backtest data config over ``[start, end]`` for a single bar type."""
     from nautilus_trader.config import BacktestDataConfig
     from nautilus_trader.model.data import Bar
 
@@ -171,7 +170,6 @@ def run_engine[R](
     )
 
     from vibe_quant.data.catalog import cleanup_epoch_parquet
-    from vibe_quant.nt_compat import retain_log_guard
     from vibe_quant.validation.venue import create_backtest_venue_config
 
     engine_config = BacktestEngineConfig(
@@ -230,7 +228,6 @@ def run_engine[R](
         # Reset engines before dispose to avoid
         # InvalidStateTrigger('RUNNING -> DISPOSE')
         for eng in node.get_engines():
-            retain_log_guard(eng)
             with contextlib.suppress(Exception):
                 eng.reset()
         node.dispose()  # type: ignore[no-untyped-call]

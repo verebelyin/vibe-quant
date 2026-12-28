@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 from vibe_quant.metrics import cost_edge_columns, fmt_sharpe
 
 if TYPE_CHECKING:
+    from vibe_quant.db.state_manager import StateManager
     from vibe_quant.fees import FeeSchedule
     from vibe_quant.liquidation_settings import LiquidationSettings
     from vibe_quant.metrics import CostEdge, DailyReturns
@@ -28,16 +29,14 @@ def _compiler_hash() -> str:
     return compiler_version_hash()
 
 
-def _store_compiler_version(state: object, run_id: int, version: str) -> None:
+def _store_compiler_version(state: StateManager, run_id: int, version: str) -> None:
     """Store compiler version hash in run's notes JSON."""
     import json
 
     from vibe_quant.db.result_notes import dump_notes, parse_notes
 
     try:
-        conn = getattr(state, "conn", None)
-        if conn is None:
-            return
+        conn = state.conn
         row = conn.execute(
             "SELECT notes FROM backtest_results WHERE run_id = ?", (run_id,)
         ).fetchone()
@@ -138,14 +137,6 @@ def _run_pooled_child(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """Run screening pipeline for a given run_id.
-
-    Args:
-        args: Parsed CLI arguments.
-
-    Returns:
-        Exit code (0 for success).
-    """
     from vibe_quant.db.connection import DEFAULT_DB_PATH
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.jobs.manager import run_with_heartbeat
@@ -324,14 +315,6 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    """List screening backtest runs.
-
-    Args:
-        args: Parsed CLI arguments.
-
-    Returns:
-        Exit code (0 for success).
-    """
     from vibe_quant.db.connection import DEFAULT_DB_PATH
     from vibe_quant.db.state_manager import StateManager
 
@@ -371,14 +354,6 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    """Show status of a specific screening run.
-
-    Args:
-        args: Parsed CLI arguments.
-
-    Returns:
-        Exit code (0 for success).
-    """
     from vibe_quant.db.connection import DEFAULT_DB_PATH
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.jobs.manager import BacktestJobManager
@@ -423,16 +398,10 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build CLI argument parser with run/list/status subcommands.
-
-    Returns:
-        Configured ArgumentParser.
-    """
     parser = argparse.ArgumentParser(
         prog="vibe-quant screening",
         description="Screening pipeline parameter sweep",
     )
-    parser.add_argument("--db", type=str, default=None, help="Database path")
 
     subparsers = parser.add_subparsers(
         title="commands",
@@ -440,25 +409,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Available screening commands",
     )
 
-    # run subcommand
     run_parser = subparsers.add_parser("run", help="Run screening pipeline")
     run_parser.add_argument("--run-id", type=int, required=True, help="Backtest run ID")
-    run_parser.add_argument(
-        "--strategy-id", type=int, default=None, help="Strategy ID (uses run's strategy if omitted)"
-    )
-    run_parser.add_argument("--symbols", type=str, nargs="+", default=None, help="Override symbols")
-    run_parser.add_argument("--timeframe", type=str, default=None, help="Override timeframe")
     run_parser.add_argument("--db", type=str, default=None, help="Database path")
     run_parser.set_defaults(func=cmd_run)
 
-    # list subcommand
     list_parser = subparsers.add_parser("list", help="List screening runs")
     list_parser.add_argument("--limit", type=int, default=20, help="Max runs to show (default: 20)")
     list_parser.add_argument("--status", type=str, default=None, help="Filter by status")
     list_parser.add_argument("--db", type=str, default=None, help="Database path")
     list_parser.set_defaults(func=cmd_list)
 
-    # status subcommand
     status_parser = subparsers.add_parser("status", help="Show run status")
     status_parser.add_argument("--run-id", type=int, required=True, help="Backtest run ID")
     status_parser.add_argument("--db", type=str, default=None, help="Database path")
@@ -468,7 +429,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run screening CLI."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -476,12 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    func = getattr(args, "func", None)
-    if callable(func):
-        return int(func(args))
-
-    parser.print_help()
-    return 0
+    return int(args.func(args))
 
 
 if __name__ == "__main__":

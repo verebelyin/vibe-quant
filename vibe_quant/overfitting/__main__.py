@@ -94,8 +94,6 @@ def build_wfa_config(args: argparse.Namespace) -> WFAConfig | None:
         out_of_sample_days=(oos_days if oos_days is not None else defaults.out_of_sample_days),
         step_days=step_days if step_days is not None else defaults.step_days,
         min_windows=(min_windows if min_windows is not None else defaults.min_windows),
-        min_oos_sharpe=defaults.min_oos_sharpe,
-        max_degradation=defaults.max_degradation,
         min_consistency=defaults.min_consistency,
         min_efficiency=defaults.min_efficiency,
     )
@@ -110,7 +108,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     Returns:
         Exit code (0 = success).
     """
-    # Parse filter config
     import dataclasses
 
     config = parse_filters(args.filters)
@@ -118,7 +115,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     if wfa_config is not None:
         config = dataclasses.replace(config, wfa_config=wfa_config)
 
-    # Parse dates if provided
     data_start = None
     data_end = None
     if args.start_date:
@@ -147,7 +143,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     pipeline = OverfittingPipeline(db_path, wfa_runner=wfa_runner, cv_runner=cv_runner)
 
     try:
-        # Run pipeline
         print(f"Running overfitting pipeline on run_id={args.run_id}...")
         print(
             f"  Filters: DSR={config.enable_dsr}, WFA={config.enable_wfa}, CV={config.enable_purged_kfold}"
@@ -190,7 +185,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "shown below but NOT written to sweep_results."
             )
 
-        # Print summary
         print("=" * 60)
         print("OVERFITTING PIPELINE SUMMARY")
         print("=" * 60)
@@ -285,7 +279,6 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         print()
 
-        # Write detailed report if requested
         if args.output:
             report = pipeline.generate_report(result)
             Path(args.output).write_text(report)
@@ -318,7 +311,6 @@ def cmd_report(args: argparse.Namespace) -> int:
     pipeline = OverfittingPipeline(db_path)
 
     try:
-        # Get filtered candidates from database
         candidates = pipeline.get_filtered_candidates(
             args.run_id,
             require_all=not args.any_filter,

@@ -45,6 +45,7 @@ from vibe_quant.screening.types import (
     MetricFilters,
     ScreeningResult,
 )
+from vibe_quant.utils import kill_pool_workers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -122,36 +123,8 @@ def _trial_sharpe_variance(results: list[BacktestMetrics]) -> float | None:
     return sum((s - mean_sr) ** 2 for s in sharpes) / (len(sharpes) - 1)
 
 
-def _kill_pool_workers(executor: ProcessPoolExecutor) -> None:
-    """Force-kill worker processes of a stalled ProcessPoolExecutor.
-
-    Hung NT backtests never return, so ``shutdown(wait=True)`` would block
-    forever. Mirrors ``vibe_quant.discovery.fitness._force_shutdown_pool``.
-    """
-    processes = getattr(executor, "_processes", None)
-    if not processes:
-        return
-    for pid, proc in list(processes.items()):
-        try:
-            if proc.is_alive():
-                logger.warning("Killing stalled screening worker pid=%d", pid)
-                proc.kill()
-                proc.join(timeout=5)
-        except Exception:
-            logger.warning("Could not kill worker pid=%d", pid, exc_info=True)
-
-
 class ScreeningPipeline:
     """Pipeline for parallel parameter sweep screening.
-
-    The pipeline runs NautilusTrader backtests in simplified mode
-    for fast parameter exploration. It:
-
-    1. Compiles the DSL strategy
-    2. Builds parameter grid from sweep section
-    3. Runs backtests in parallel
-    4. Filters and ranks results
-    5. Stores results in database
 
     Example:
         pipeline = ScreeningPipeline(
@@ -218,7 +191,6 @@ class ScreeningPipeline:
         self._starting_balance = validate_starting_balance(starting_balance)
         self._strategy_overrides = dict(strategy_overrides or {})
 
-        # Build parameter grid
         self._param_grid = build_parameter_grid(dsl.sweep)
 
     @property
@@ -228,12 +200,10 @@ class ScreeningPipeline:
 
     @property
     def strategy_name(self) -> str:
-        """Get strategy name from DSL."""
         return self.dsl.name
 
     @property
     def num_combinations(self) -> int:
-        """Get total number of parameter combinations."""
         return len(self._param_grid)
 
     def run(
@@ -241,7 +211,6 @@ class ScreeningPipeline:
         filters: MetricFilters | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
         apply_dsr: bool = True,
-        dsr_significance: float = 0.05,
     ) -> ScreeningResult:
         """Run the screening pipeline.
 
@@ -249,7 +218,6 @@ class ScreeningPipeline:
             filters: Hard metric filters. Uses defaults if None.
             progress_callback: Optional callback(completed, total) for progress.
             apply_dsr: Apply Deflated Sharpe Ratio filter (default True).
-            dsr_significance: DSR p-value threshold (default 0.05).
 
         Returns:
             ScreeningResult with filtered and ranked results
@@ -264,13 +232,11 @@ class ScreeningPipeline:
             self._max_workers,
         )
 
-        # Run backtests: sequential if 1 worker, parallel otherwise
         if self._max_workers == 1:
             all_results = self._run_sequential(progress_callback)
         else:
             all_results = self._run_parallel(progress_callback)
 
-        # Apply hard metric filters
         filtered = filter_by_metrics(all_results, filters)
         logger.info(
             "Filtered %d/%d results pass hard filters",
@@ -282,7 +248,7 @@ class ScreeningPipeline:
         # a lone survivor of a 1000-combo grid is the most selection-biased
         # result there is.
         if apply_dsr and filtered:
-            dsr = DeflatedSharpeRatio(significance_level=dsr_significance)
+            dsr = DeflatedSharpeRatio()
             # Every combo tried counts as a trial, including failed/NaN ones.
             num_trials = len(all_results)
             # DSR tests the MARK-TO-MARKET daily statistics (bd vibe-quant-68630),
@@ -316,7 +282,7 @@ class ScreeningPipeline:
                 "DSR filter: %d/%d pass significance test (p<%.2f, %d trials)",
                 len(dsr_passed),
                 len(filtered),
-                dsr_significance,
+                dsr.significance_level,
                 num_trials,
             )
             filtered = dsr_passed
@@ -350,7 +316,6 @@ class ScreeningPipeline:
         self,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> list[BacktestMetrics]:
-        """Run backtests sequentially (single worker)."""
         results: list[BacktestMetrics] = []
         total = self.num_combinations
         for i, params in enumerate(self._param_grid):
@@ -448,7 +413,7 @@ class ScreeningPipeline:
                         progress_callback(completed, total)
         finally:
             if stalled:
-                _kill_pool_workers(executor)
+                kill_pool_workers(executor)
             # wait=False when stalled: hung workers would block shutdown
             executor.shutdown(wait=not stalled, cancel_futures=True)
 
@@ -470,7 +435,6 @@ class ScreeningPipeline:
             state_manager: StateManager instance
             run_id: Backtest run ID to associate results with
         """
-        # Convert results to dicts for batch insert
         result_dicts: list[dict[str, Any]] = []
         # Use set for O(1) membership test instead of O(k) list scan
         pareto_set = frozenset(result.pareto_optimal_indices)
@@ -561,7 +525,7 @@ def create_screening_pipeline(
     """Factory function to create a screening pipeline.
 
     When use_mock=False, creates a real NautilusTrader BacktestNode-based
-    runner for actual screening. Requires symbols and date range.
+    runner for actual screening.
 
     Args:
         dsl: Parsed StrategyDSL
@@ -666,33 +630,8 @@ def create_screening_pipeline(
 
 
 def _dsl_to_dict(dsl: StrategyDSL) -> dict[str, Any]:
-    """Convert a StrategyDSL to a serializable dict for pickling.
-
-    Handles Pydantic BaseModel (model_dump), dataclasses (asdict),
-    and plain dicts.
-
-    Args:
-        dsl: Parsed StrategyDSL object.
-
-    Returns:
-        Dictionary representation suitable for validate_strategy_dict().
-    """
-    # Pydantic BaseModel — StrategyDSL is a Pydantic v2 model
-    if hasattr(dsl, "model_dump"):
-        return dsl.model_dump()
-
-    import dataclasses
-
-    def _to_dict(obj: Any) -> Any:
-        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            return {k: _to_dict(v) for k, v in dataclasses.asdict(obj).items()}
-        elif isinstance(obj, list):
-            return [_to_dict(item) for item in obj]
-        elif isinstance(obj, dict):
-            return {k: _to_dict(v) for k, v in obj.items()}
-        return obj
-
-    return dict(_to_dict(dsl))  # type: ignore[arg-type]
+    """The DSL as a picklable dict that ``validate_strategy_dict()`` accepts."""
+    return dsl.model_dump()
 
 
 def resolve_fill_ticks_for(
@@ -742,7 +681,7 @@ def resolve_parent_fill_ticks(
 ) -> FillTickSet | None:
     """:func:`resolve_fill_ticks_for` for a DSL dict.
 
-    Loaded timeframes come from the SAME helper ``NTScreeningRunner._compile``
+    Loaded timeframes come from the SAME helper ``NTScreeningRunner._ensure_compiled``
     uses (``loaded_timeframes``), so parent and runner always agree on the
     finest loaded timeframe the tick set is resolved for (vibe-quant-yul7u.12).
     """

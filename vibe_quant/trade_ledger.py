@@ -1,12 +1,6 @@
 """Shared trade-ledger helpers for the screening and validation extractors.
 
-The screening runner (``NTScreeningRunner._extract_metrics``) and the validation
-extractor (``extract_stats`` / ``_extract_return_moments``) used to carry two copies
-of the same NT stat parse, the same return moments and the same closed/open position
-split. Bead vibe-quant-rabmo.2 L4 moves them here as behaviour-preserving pure moves:
-no number, log line, message or error precedence changes.
-
-L5 adds the one cost/accumulate loop both tiers run (``cost_positions`` then
+Both tiers run one cost/accumulate loop (``cost_positions`` then
 ``accumulate``). The per-tier differences that remain are explicit :class:`TierRules`
 values (``SCREENING_RULES`` / ``VALIDATION_RULES``): the fee association (R5) and whether
 per-trade returns are reported, each witnessed by a literal test in
@@ -205,8 +199,7 @@ def parse_nt_stats(bt_result: Any, *, tier: Tier) -> NtStats:
     """Parse ``stats_pnls`` then ``stats_returns`` of an NT result into :class:`NtStats`.
 
     ``stats_pnls`` wins: a field it populated keeps even a legitimate ``0.0``, and
-    only a field it left absent falls back to ``stats_returns``. The per-tier log
-    text and level are unchanged from the two copies this replaces.
+    only a field it left absent falls back to ``stats_returns``.
     """
     validation = tier == "validation"
     known_pnl = _VALIDATION_PNL_KEYS if validation else _SCREENING_PNL_KEYS
@@ -395,24 +388,7 @@ def screening_liquidation_moments(
 def apply_validation_moments(result: ValidationResult, returns: list[float]) -> None:
     """Skewness/kurtosis of per-trade returns (``realized pnl / entry notional``) on result."""
     try:
-        n = len(returns)
-        if n < 4:
-            return
-
-        mean = sum(returns) / n
-        diffs = [r - mean for r in returns]
-        m2 = sum(d * d for d in diffs) / n
-        if m2 == 0:
-            return
-
-        m3 = sum(d**3 for d in diffs) / n
-        m4 = sum(d**4 for d in diffs) / n
-
-        result.skewness = round((math.sqrt(n * (n - 1)) / (n - 2)) * (m3 / m2**1.5), 4)
-        excess = ((n + 1) * (n - 1) * m4) / ((n - 2) * (n - 3) * m2**2) - (3 * (n - 1) ** 2) / (
-            (n - 2) * (n - 3)
-        )
-        result.kurtosis = round(max(1.0, excess + 3.0), 4)
+        result.skewness, result.kurtosis, _ = moments_from_returns(returns)
     except Exception:
         logger.warning("Could not compute return moments", exc_info=True)
 

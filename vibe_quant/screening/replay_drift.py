@@ -121,11 +121,6 @@ def _load_discovery_metrics(
 def _run_symbol_count(state: StateManager, run_id: int) -> int:
     run = state.get_backtest_run(run_id)
     syms = run.get("symbols") if run else None
-    if isinstance(syms, str):
-        try:
-            syms = json.loads(syms)
-        except json.JSONDecodeError:
-            return 2
     return len(syms) if isinstance(syms, list) else 2
 
 
@@ -180,11 +175,6 @@ def _build_drift_payload(
     }
 
 
-def _store_drift_payload(state: StateManager, run_id: int, payload: dict[str, object]) -> None:
-    """Persist drift payload in backtest_results.notes if present, else in parameters."""
-    state.merge_replay_drift_payload(run_id, payload)
-
-
 def check_replay_drift(state: StateManager, run_id: int) -> dict[str, object] | None:
     """If `run_id` is a post-promote screening run, compute & persist drift vs discovery.
 
@@ -227,7 +217,7 @@ def check_replay_drift(state: StateManager, run_id: int) -> dict[str, object] | 
         )
         if drift_note:
             payload["note"] = drift_note
-        _store_drift_payload(state, run_id, payload)
+        state.merge_replay_drift_payload(run_id, payload)
         if payload["flagged"]:
             logger.warning(
                 "replay_drift: run=%d FLAGGED (trade_ratio=%s sharpe_ratio=%s)",

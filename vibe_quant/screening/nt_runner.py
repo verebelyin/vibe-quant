@@ -878,13 +878,12 @@ def config_fields_for(dsl_dict: Mapping[str, Any]) -> tuple[str, ...]:
     if cached is not None:
         return cached
 
-    from vibe_quant.dsl.compiler import StrategyCompiler
+    from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
     from vibe_quant.dsl.parser import validate_strategy_dict
 
     dsl = validate_strategy_dict(dict(dsl_dict))
     module = StrategyCompiler().compile_to_module(dsl)
-    class_name = "".join(word.capitalize() for word in dsl.name.split("_"))
-    config_cls = getattr(module, f"{class_name}Config", None)
+    config_cls = getattr(module, f"{_to_class_name(dsl.name)}Config", None)
     fields = tuple(getattr(config_cls, "__struct_fields__", ()))
     _CONFIG_FIELDS_CACHE[key] = fields
     return fields
@@ -934,8 +933,7 @@ class NTScreeningRunner:
             collect_daily_returns: Opt-in (discovery DSR, bd vibe-quant-yul7u.24;
                 market-valued series, bd vibe-quant-wcn55): keep the run's daily
                 mark-to-market returns in ``last_mtm_daily_returns`` (never put
-                into BacktestMetrics). The realized-balance twin was removed
-                (bd vibe-quant-f9zzq).
+                into BacktestMetrics).
             launch: The run's launch settings, already parsed and validated by the
                 caller (:class:`~vibe_quant.launch_settings.LaunchSettings`): the
                 venue fee schedule (VIP tier + optional BNB discount, bead
@@ -1079,14 +1077,7 @@ class NTScreeningRunner:
         return tuple(getattr(config_cls, "__struct_fields__", ()))
 
     def __call__(self, params: dict[str, float | int]) -> BacktestMetrics:
-        """Run a single screening backtest with the given parameters.
-
-        Args:
-            params: Parameter combination to test.
-
-        Returns:
-            BacktestMetrics from the backtest run.
-        """
+        """Run a single screening backtest with the given parameters."""
         from vibe_quant.screening.types import BacktestMetrics
 
         start_time = time.time()
@@ -1156,14 +1147,10 @@ class NTScreeningRunner:
 
         import json
 
-        from vibe_quant.data.catalog import (
-            DEFAULT_CATALOG_PATH,
-        )
-
         # Catalog path (instruments already written during data ingest/rebuild;
         # writing here from parallel workers causes parquet corruption)
         self._resolved_catalog_path = (
-            Path(self._catalog_path) if self._catalog_path else DEFAULT_CATALOG_PATH
+            Path(self._catalog_path) if self._catalog_path else _default_catalog
         )
         cache_key = json.dumps(self._dsl_dict, sort_keys=True, default=str)
         cached = _COMPILE_CACHE.get(cache_key)
@@ -1174,7 +1161,7 @@ class NTScreeningRunner:
             self._compiled = True
             return
 
-        from vibe_quant.dsl.compiler import StrategyCompiler
+        from vibe_quant.dsl.compiler import StrategyCompiler, _to_class_name
         from vibe_quant.dsl.parser import validate_strategy_dict
 
         dsl = validate_strategy_dict(self._dsl_dict)
@@ -1183,7 +1170,7 @@ class NTScreeningRunner:
         # a name (GA elite + mutant) must never resolve to each other's code.
         module = compiler.compile_to_module(dsl)  # registers in sys.modules
 
-        class_name = "".join(word.capitalize() for word in dsl.name.split("_"))
+        class_name = _to_class_name(dsl.name)
         self._module_path = module.__name__
         self._strategy_cls_name = f"{class_name}Strategy"
         self._config_cls_name = f"{class_name}Config"
@@ -1267,7 +1254,6 @@ class NTScreeningRunner:
 
         from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
 
-        # Compile DSL once per worker process
         self._ensure_compiled()
 
         module_path = self._module_path
@@ -1385,11 +1371,7 @@ class NTScreeningRunner:
             node, str(self._resolved_catalog_path.resolve()), self._start_date, self._end_date
         )
 
-    def _report_pta_precompute(self, installed: list[tuple[str, str, PtaPrecomputed]]) -> None:
-        self.last_pta_precompute = report_pta_precompute(installed)
-
     def _run_backtest(self, params: dict[str, float | int], start_time: float) -> BacktestMetrics:
-        """Execute the NautilusTrader backtest."""
         from vibe_quant.data.fill_ticks import fill_tick_dir_signature
         from vibe_quant.screening.types import BacktestMetrics
 
@@ -1426,7 +1408,7 @@ class NTScreeningRunner:
         def consume(run: EngineRun) -> BacktestMetrics:
             # the engine has read its bars: one generation for them and the PTA arrays
             check_pta_bar_generations(catalog_str, generations)
-            self._report_pta_precompute(installed)
+            self.last_pta_precompute = report_pta_precompute(installed)
             if run.engine is None:
                 return BacktestMetrics(
                     parameters=params,
@@ -1486,7 +1468,7 @@ class NTScreeningRunner:
         from vibe_quant.validation.funding import FundingCalculator
 
         funding_calc = FundingCalculator(self._funding_archive_path)
-        execution_tf = finest_timeframe(getattr(self, "_all_timeframes", ()))
+        execution_tf = finest_timeframe(self._all_timeframes)
         execution_bar_ns = (
             TIMEFRAME_SECONDS[execution_tf] * 1_000_000_000
             if execution_tf in TIMEFRAME_SECONDS
@@ -1503,8 +1485,7 @@ class NTScreeningRunner:
             funding_calc,
             refine,
             execution_tf,
-            execution_bar_ns,
-            getattr(self, "_resolved_catalog_path", None),
+            self._resolved_catalog_path,
             slippage=None,
         )
 
@@ -1549,10 +1530,6 @@ class NTScreeningRunner:
             execution_time_seconds=time.time() - start_time,
         )
 
-        if bt_result is None:
-            logger.warning("bt_result is None for params %s, returning default metrics", params)
-            return metrics
-
         metrics.total_trades = bt_result.total_positions
 
         # Extract from PnL stats first (more comprehensive, includes total return).
@@ -1573,7 +1550,6 @@ class NTScreeningRunner:
         if stats.win_rate is not None:
             metrics.win_rate = stats.win_rate
 
-        # Warn if extraction produced no meaningful metrics
         if (
             metrics.sharpe_ratio == 0.0
             and metrics.total_return == 0.0
@@ -1595,8 +1571,8 @@ class NTScreeningRunner:
         # combine positions() + position_snapshots() to capture all.
         start_ns = date_to_ns(self._start_date)
         end_ns = date_to_ns(self._end_date)
-        execution_tf = finest_timeframe(getattr(self, "_all_timeframes", ()))
-        catalog_path = getattr(self, "_resolved_catalog_path", None)
+        execution_tf = finest_timeframe(self._all_timeframes)
+        catalog_path = self._resolved_catalog_path
         closed, still_open = split_positions(engine)
         funding_calc = FundingCalculator(self._funding_archive_path)
         liquidation_on = self._liquidation_mode != "off"
@@ -1886,8 +1862,6 @@ class NTScreeningRunner:
         tf = str(self._dsl_dict.get("timeframe", ""))
         if start_ns is None or end_ns is None or tf not in INTERVAL_TO_AGGREGATION:
             return None
-        if tf not in TIMEFRAME_SECONDS:
-            return None
         step, agg = INTERVAL_TO_AGGREGATION[tf]
         tf_ns = TIMEFRAME_SECONDS[tf] * 1_000_000_000
         out: dict[str, tuple[WindowTape, list[TradeSpan], int]] = {}
@@ -1927,7 +1901,6 @@ class NTScreeningRunner:
         positions: list[Any],
         execution_bar_ns: int,
         catalog_path: Path | str | None,
-        purpose: str = "liquidation scan",
     ) -> tuple[dict[str, dict[int, int]] | None, dict[str, Any]]:
         """Refined scan timestamps of the run's boundary resting exits, plus their R25b notes.
 
@@ -1941,7 +1914,7 @@ class NTScreeningRunner:
         timing = refined_exit_ts(engine.kernel.cache, positions, execution_bar_ns, catalog_path)
         if timing is None:
             return None, _no_exit_timing()
-        self._warn_kept_bar_close(timing, purpose)
+        self._warn_kept_bar_close(timing, "liquidation scan")
         return scan_fill_ts_map(timing), timing.to_notes()
 
     def _warn_kept_bar_close(self, timing: Any, purpose: str) -> None:
@@ -2172,8 +2145,6 @@ def _last_execution_bar_ts(
     """
     from vibe_quant.data.catalog import INTERVAL_TO_AGGREGATION
 
-    if execution_tf not in INTERVAL_TO_AGGREGATION:
-        return None
     step, agg = INTERVAL_TO_AGGREGATION[execution_tf]
     bar_type = f"{instrument_id}-{step}-{agg.name}-LAST-EXTERNAL"
     series = load_catalog_bars(catalog_path, bar_type)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
+import signal
 from datetime import datetime as _datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +13,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Generator
     from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 # The one table of timeframe lengths: every timeframe the catalog can hold
 # (data.catalog.INTERVAL_TO_AGGREGATION has the same keys), finest first.
@@ -29,25 +34,16 @@ TIMEFRAME_MINUTES: dict[str, int] = {
     tf: seconds // 60 for tf, seconds in TIMEFRAME_SECONDS.items() if seconds >= 60
 }
 
-
-def compute_bar_count(
-    start_date: str | None,
-    end_date: str | None,
-    timeframe: str,
-) -> int | None:
-    """Compute number of bars from date range and timeframe.
-
-    Returns None if dates are missing or timeframe is unknown.
-    """
-    if not start_date or not end_date:
-        return None
-    tf_minutes = TIMEFRAME_MINUTES.get(timeframe)
-    if not tf_minutes:
-        return None
-    start = _datetime.strptime(start_date, "%Y-%m-%d")
-    end = _datetime.strptime(end_date, "%Y-%m-%d")
-    total_minutes = (end - start).total_seconds() / 60
-    return max(int(total_minutes / tf_minutes), 1)
+# NT bar-spec name of each strategy timeframe, as in the catalog's bar directories.
+# 1s/5s stay out: the compiler refuses a timeframe that is missing here.
+TIMEFRAME_BAR_SPECS: dict[str, str] = {
+    "1m": "1-MINUTE",
+    "5m": "5-MINUTE",
+    "15m": "15-MINUTE",
+    "1h": "1-HOUR",
+    "4h": "4-HOUR",
+    "1d": "1-DAY",
+}
 
 
 def compute_day_count(start_date: str | None, end_date: str | None) -> int | None:
@@ -172,3 +168,25 @@ def generate_month_range(start_date: datetime, end_date: datetime) -> Generator[
             current = current.replace(year=current.year + 1, month=1)
         else:
             current = current.replace(month=current.month + 1)
+
+
+def kill_pool_workers(pool: object) -> None:
+    """Kill every worker process of a stuck ``ProcessPoolExecutor``.
+
+    ``shutdown(wait=True)`` would block forever on them: hung NT backtests never
+    return, and macOS spawn workers can spin at 100% CPU after a RuntimeError
+    during ``submit()``.
+    """
+    processes = getattr(pool, "_processes", None)
+    if not processes:
+        return
+    for pid, proc in list(processes.items()):
+        try:
+            if proc.is_alive():
+                logger.warning("Killing stuck pool worker pid=%d", pid)
+                proc.kill()
+                proc.join(timeout=5)
+        except Exception:
+            logger.warning("Could not kill worker pid=%d, retrying", pid, exc_info=True)
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)

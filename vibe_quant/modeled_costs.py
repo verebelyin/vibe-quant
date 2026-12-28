@@ -10,9 +10,8 @@ This module is the ONE rule both sides read: :class:`CostLedger` finalizes a pos
 when NT closes it, answers ``paid_through(now)`` for the positions still open, and
 :func:`reconcile` proves the sizing ledger and the post-hoc trade ledger agree to the float.
 
-Nothing installs a ledger in a run yet (design-costs.md § 2 "Install", T2): the module imports
-without the validation/liquidation packages, which import it back; those imports are lazy, as in
-:mod:`vibe_quant.trade_ledger` (design Risk 3).
+The validation/liquidation packages import this module back, so its imports of them are lazy, as
+in :mod:`vibe_quant.trade_ledger`.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from vibe_quant.errors import DataUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
+    from pathlib import Path
 
     from vibe_quant.trade_ledger import PositionCosts
     from vibe_quant.validation.fill_model import SlippageEstimator
@@ -84,16 +84,14 @@ class CostModel:
 
     Screening: no ``slippage`` (the fill model books it inside the prices) and ``refine`` =
     :func:`~vibe_quant.trade_ledger.funding_refine_instruments`. Validation: 1m execution refines
-    nothing (empty ``refine``) and the SPEC slippage model is set. ``execution_bar_ns`` is the
-    execution bar's length in ns (0 when unknown); ``catalog_path`` is where the refinement loads
-    its 1m LAST windows from (``None`` -> no series -> ``MissingExitBars``).
+    nothing (empty ``refine``) and the SPEC slippage model is set. ``catalog_path`` is where the
+    refinement loads its 1m LAST windows from (``None`` -> no series -> ``MissingExitBars``).
     """
 
     funding: FundingCalculator
     refine: frozenset[str] = frozenset()
     execution_tf: str | None = None
-    execution_bar_ns: int = 0
-    catalog_path: str | None = None
+    catalog_path: Path | str | None = None
     slippage: SlippageLegModel | None = None
 
 

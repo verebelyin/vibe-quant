@@ -30,11 +30,9 @@ def build_parameter_grid(
     if not sweep:
         return [{}]
 
-    # Get param names and values in consistent order
     param_names = list(sweep.keys())
     param_values = [sweep[name] for name in param_names]
 
-    # Generate Cartesian product
     combinations: list[dict[str, float | int]] = []
     for values in itertools.product(*param_values):
         combo = dict(zip(param_names, values, strict=True))
@@ -83,14 +81,6 @@ def _rank_key(value: float) -> float:
 
 
 def rank_by_sharpe(results: list[BacktestMetrics]) -> list[BacktestMetrics]:
-    """Sort results by Sharpe ratio descending.
-
-    Args:
-        results: List of backtest metrics
-
-    Returns:
-        Sorted list with highest Sharpe first
-    """
     # NaN in a sort key breaks ordering for the whole list (NaN < x and
     # NaN > x are both False); NaN rows go last, stable among themselves.
     return sorted(
@@ -112,10 +102,6 @@ def compute_pareto_front(
 
     A result is Pareto-optimal if no other result dominates it
     (i.e., is better in ALL objectives simultaneously).
-
-    Optimized with inlined comparisons and pre-extracted attributes
-    to eliminate function-call overhead and tuple allocation in the
-    inner loop. ~3-4x faster than the original implementation.
 
     Args:
         results: List of backtest metrics

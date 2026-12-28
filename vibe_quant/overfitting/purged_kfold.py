@@ -30,32 +30,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def max_indicator_lookback(dsl_config: dict[str, object]) -> int:
-    """Extract the maximum indicator lookback period from a DSL config dict.
-
-    Inspects all indicators' period, slow_period, and signal_period fields
-    and returns the largest value found. Returns 0 if no lookback is found.
-
-    Args:
-        dsl_config: Strategy DSL as dict (e.g. from StrategyDSL.model_dump()).
-
-    Returns:
-        Maximum lookback in bars across all indicators.
-    """
-    max_lb = 0
-    indicators = dsl_config.get("indicators", {})
-    if not isinstance(indicators, dict):
-        return 0
-    for _name, ind in indicators.items():
-        if not isinstance(ind, dict):
-            continue
-        for key in ("period", "slow_period", "signal_period"):
-            val = ind.get(key)
-            if isinstance(val, int) and val > max_lb:
-                max_lb = val
-    return max_lb
-
-
 class BacktestRunner(Protocol):
     """Protocol for backtest execution.
 
@@ -200,15 +174,7 @@ class PurgedKFold:
         Raises:
             ValueError: If parameters are invalid.
         """
-        if n_splits < 2:
-            msg = f"n_splits must be >= 2, got {n_splits}"
-            raise ValueError(msg)
-        if not 0.0 <= purge_pct < 1.0:
-            msg = f"purge_pct must be in [0, 1), got {purge_pct}"
-            raise ValueError(msg)
-        if not 0.0 <= embargo_pct < 1.0:
-            msg = f"embargo_pct must be in [0, 1), got {embargo_pct}"
-            raise ValueError(msg)
+        CVConfig(n_splits=n_splits, purge_pct=purge_pct, embargo_pct=embargo_pct)  # validates
 
         self.n_splits = n_splits
         self.purge_pct = purge_pct
@@ -281,12 +247,11 @@ class PurgedKFold:
         total_gap = purge_len + embargo_len
 
         # Minimum samples needed per fold after gaps
-        min_samples_per_fold = 10
-        if n_samples < self.n_splits * min_samples_per_fold + total_gap * (self.n_splits - 1):
+        if n_samples < self.n_splits * _MIN_FOLD_SAMPLES + total_gap * (self.n_splits - 1):
             msg = (
                 f"Not enough samples ({n_samples}) for {self.n_splits} folds "
                 f"with purge={purge_len} and embargo={embargo_len}. "
-                f"Need at least {self.n_splits * min_samples_per_fold + total_gap * (self.n_splits - 1)}."
+                f"Need at least {self.n_splits * _MIN_FOLD_SAMPLES + total_gap * (self.n_splits - 1)}."
             )
             raise ValueError(msg)
 
@@ -298,11 +263,8 @@ class PurgedKFold:
         ]
 
         for fold_idx in range(self.n_splits):
-            # Test set is the current fold
             test_indices = list(range(fold_starts[fold_idx], fold_ends[fold_idx]))
 
-            # Build train set from all other folds, applying purge/embargo
-            # Collect ranges first, then build list in one shot
             train_ranges: list[range] = []
 
             # Purge [test_start - purge_len, test_start) and embargo
@@ -326,11 +288,9 @@ class PurgedKFold:
                 else:
                     train_fold_start = max(train_fold_start, min(train_fold_end, embargo_until))
 
-                # Only add if we have samples left after purge/embargo
                 if train_fold_start < train_fold_end:
                     train_ranges.append(range(train_fold_start, train_fold_end))
 
-            # Build train indices from collected ranges
             total_train = sum(len(r) for r in train_ranges)
             train_indices: list[int] = [0] * total_train
             offset = 0
@@ -340,10 +300,6 @@ class PurgedKFold:
                 offset += rlen
 
             yield train_indices, test_indices
-
-    def get_n_splits(self) -> int:
-        """Return number of splits."""
-        return self.n_splits
 
 
 # NT annualizes Sharpe from DAILY returns with sqrt(252)
@@ -404,13 +360,11 @@ class PurgedKFoldCV:
 
     Args:
         config: CV configuration (n_splits, purge_pct, embargo_pct).
-        robustness_threshold: Legacy threshold (kept for backwards compatibility).
         min_oos_sharpe: Minimum mean OOS Sharpe ratio (default 0.5).
         max_oos_sharpe_std: Maximum std of OOS Sharpe ratios (default 1.0).
     """
 
     config: CVConfig
-    robustness_threshold: float = 0.5
     min_oos_sharpe: float = 0.5
     max_oos_sharpe_std: float = 1.0
     dispersion_alpha: float = 0.05
@@ -453,32 +407,8 @@ class PurgedKFoldCV:
 
         return self._aggregate_results(fold_results)
 
-    def run_with_results(self, n_samples: int, fold_results: list[FoldResult]) -> CVResult:
-        """Aggregate pre-computed fold results.
-
-        Use when fold results are computed externally (e.g., parallel execution).
-
-        Args:
-            n_samples: Total number of samples (for validation).
-            fold_results: Pre-computed results for each fold.
-
-        Returns:
-            CVResult with aggregated metrics.
-
-        Raises:
-            ValueError: If number of results doesn't match n_splits.
-        """
-        if len(fold_results) != self.config.n_splits:
-            msg = f"Expected {self.config.n_splits} fold results, got {len(fold_results)}"
-            raise ValueError(msg)
-
-        return self._aggregate_results(fold_results)
-
     def _aggregate_results(self, fold_results: list[FoldResult]) -> CVResult:
         """Aggregate fold results into CVResult.
-
-        Uses single-pass computation (sum and sum-of-squares) for mean and
-        variance to avoid multiple list iterations.
 
         Args:
             fold_results: Results from each fold.
@@ -486,15 +416,6 @@ class PurgedKFoldCV:
         Returns:
             Aggregated CVResult.
         """
-        if not fold_results:
-            return CVResult(
-                fold_results=[],
-                mean_oos_sharpe=0.0,
-                std_oos_sharpe=0.0,
-                mean_oos_return=0.0,
-                is_robust=False,
-            )
-
         n = len(fold_results)
         inv_n = 1.0 / n
 
@@ -550,16 +471,3 @@ class PurgedKFoldCV:
             dispersion_q=q_stat,
             dispersion_q_critical=q_crit,
         )
-
-    def get_splits(self, n_samples: int) -> list[tuple[list[int], list[int]]]:
-        """Get all train/test splits without running backtests.
-
-        Useful for inspecting splits or running backtests in parallel.
-
-        Args:
-            n_samples: Total number of samples.
-
-        Returns:
-            List of (train_indices, test_indices) tuples.
-        """
-        return list(self._kfold.split(n_samples))

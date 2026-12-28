@@ -27,7 +27,6 @@ from nautilus_trader.model.enums import AccountType, BookType, OmsType, OrderSta
 from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Currency, Money
 
-from vibe_quant.nt_compat import retain_log_guard
 from vibe_quant.portfolio.ledger import CarryRun, steps_held
 from vibe_quant.portfolio.spec import VENUE_LEVERAGE, CarryExecutionError
 from vibe_quant.portfolio.strategy import FundingCarryStrategy
@@ -98,7 +97,6 @@ def run_carry_engine(inputs: CarryInputs, *, reverse_data: bool = False) -> Carr
             funding_fallback_charges=strategy.funding.funding_fallback_charges,
         )
     finally:
-        retain_log_guard(engine)
         with contextlib.suppress(Exception):
             engine.reset()
         engine.dispose()  # type: ignore[no-untyped-call]
@@ -115,10 +113,6 @@ def _require_executed(
     if strategy.errors:
         raise CarryExecutionError("; ".join(strategy.errors))
     strategy.require_released(inputs.spec.end_ns)
-    if strategy.outbox.pending():
-        raise CarryExecutionError(
-            f"unreleased orders: {strategy.outbox.pending()} still queued at the end"
-        )
     if strategy.ticks_seen != total_ticks:
         raise CarryExecutionError(
             f"ticks seen {strategy.ticks_seen} != {total_ticks} added to the engine"
@@ -126,11 +120,6 @@ def _require_executed(
     if len(strategy.decisions) != len(inputs.decisions):
         raise CarryExecutionError(
             f"decisions {len(strategy.decisions)} != {len(inputs.decisions)} scheduled"
-        )
-    if len(strategy._submitted) != len(strategy.planned):
-        raise CarryExecutionError(
-            f"submitted {len(strategy._submitted)} of {len(strategy.planned)} planned "
-            "orders (not filled)"
         )
     for client_order_id, intent in strategy.planned.items():
         order = strategy._submitted.get(client_order_id)

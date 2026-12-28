@@ -7,7 +7,7 @@ and consumed by dashboard pages, the CLI, and downstream pipelines.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 from vibe_quant.metrics import DailyReturns, PerformanceMetrics
@@ -85,24 +85,7 @@ class TradeRecord:
 
     def to_dict(self) -> dict[str, object]:
         """Convert to dictionary for database storage."""
-        return {
-            "symbol": self.symbol,
-            "direction": self.direction,
-            "leverage": self.leverage,
-            "entry_time": self.entry_time,
-            "exit_time": self.exit_time,
-            "entry_price": self.entry_price,
-            "exit_price": self.exit_price,
-            "quantity": self.quantity,
-            "entry_fee": self.entry_fee,
-            "exit_fee": self.exit_fee,
-            "funding_fees": self.funding_fees,
-            "slippage_cost": self.slippage_cost,
-            "gross_pnl": self.gross_pnl,
-            "net_pnl": self.net_pnl,
-            "roi_percent": self.roi_percent,
-            "exit_reason": self.exit_reason,
-        }
+        return asdict(self)
 
 
 @dataclass

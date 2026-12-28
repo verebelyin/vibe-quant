@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vibe_quant.data.archive import DEFAULT_ARCHIVE_PATH
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.metrics import SHARPE_DISPLAY_FACTOR, SHARPE_UNIT, fmt_sharpe, profit_factor
 
@@ -39,7 +40,6 @@ logger = logging.getLogger(__name__)
 # Taker fee per side: the default schedule (VIP0 + BNB, the user pays fees in BNB).
 # A comparison against a champion whose recorded schedule differs passes its own rate.
 DEFAULT_TAKER_FEE = float(FeeSchedule().taker_rate)  # 0.00045
-DEFAULT_ARCHIVE_PATH = Path("data/archive/raw_data.db")
 
 
 # ---------------------------------------------------------------------------
@@ -116,8 +116,6 @@ class BaselineConfig:
     tp_pct: float  # Take profit %, e.g. 10.55
     target_trades: int = 50  # Target number of trades per simulation
     taker_fee: float = DEFAULT_TAKER_FEE
-    initial_capital: float = 100_000.0
-    position_size_pct: float = 1.0  # % of capital per trade (notional, not margin)
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +227,6 @@ class SimulationMetrics:
 
 
 _MS_TO_NS = 1_000_000
-_BAR_SPAN_FALLBACK_MS = 60_000
 
 
 def _compute_metrics(
@@ -260,7 +257,7 @@ def _compute_metrics(
 
     # Basic stats
     wins = pnls[pnls > 0]
-    win_rate = len(wins) / n if n > 0 else 0.0
+    win_rate = len(wins) / n
 
     # Total return (compounded)
     equity_curve = np.cumprod(1.0 + pnls / 100.0)
@@ -269,7 +266,7 @@ def _compute_metrics(
     # Max drawdown from equity curve
     running_max = np.maximum.accumulate(equity_curve)
     drawdowns = (running_max - equity_curve) / running_max
-    max_dd = float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+    max_dd = float(np.max(drawdowns))
 
     # Daily-balance Sharpe/Sortino (same statistic as champions): each trade's
     # compounded PnL is booked on its exit bar's day; the series spans all bars.
@@ -280,7 +277,7 @@ def _compute_metrics(
     for trade, eq, pnl in zip(trades, equity_before, pnls, strict=True):
         exit_ts_ms = bars[min(trade.exit_idx, len(bars) - 1)].ts
         cash_events.append((exit_ts_ms * _MS_TO_NS, float(eq) * float(pnl) / 100.0))
-    span_ms = bars[1].ts - bars[0].ts if len(bars) > 1 else _BAR_SPAN_FALLBACK_MS
+    span_ms = bars[1].ts - bars[0].ts
     sharpe, sortino = daily_sharpe_sortino(
         1.0,
         cash_events,

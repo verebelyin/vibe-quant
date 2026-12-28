@@ -774,10 +774,7 @@ def signals_for_runner(
         instrument,
         any_timeframe=True,
     )
-    raw = runner._dsl_dict.get("indicators") or {}
-    indicator_types = (
-        {str(k): str(v["type"]) for k, v in raw.items()} if isinstance(raw, dict) else {}
-    )
+    indicator_types = {str(k): str(v["type"]) for k, v in runner._dsl_dict["indicators"].items()}
     record = level_indicator_names(strategy) if record_levels else ()
     signals = compute_signals(
         strategy,

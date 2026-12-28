@@ -40,7 +40,6 @@ class BootstrapResult:
         n_bootstrap: Number of bootstrap iterations performed.
         passed: Whether ci_lower >= min_sharpe threshold.
         min_sharpe: The threshold used for the pass/fail decision.
-        bootstrap_sharpes: Full array of bootstrap t-stats (for plotting).
     """
 
     observed_sharpe: float
@@ -51,7 +50,6 @@ class BootstrapResult:
     n_bootstrap: int
     passed: bool
     min_sharpe: float
-    bootstrap_sharpes: np.ndarray
 
 
 def _sharpe_from_returns(returns: np.ndarray) -> float:
@@ -107,7 +105,7 @@ def bootstrap_sharpe_ci(
             ``1`` = classic i.i.d. bootstrap.
 
     Returns:
-        BootstrapResult with CI bounds, pass/fail, and full distribution.
+        BootstrapResult with CI bounds and pass/fail.
     """
     returns = np.asarray(trade_returns, dtype=np.float64)
     n = len(returns)
@@ -123,7 +121,6 @@ def bootstrap_sharpe_ci(
             n_bootstrap=0,
             passed=False,
             min_sharpe=min_sharpe,
-            bootstrap_sharpes=np.array([]),
         )
 
     rng = np.random.default_rng(seed)
@@ -173,5 +170,4 @@ def bootstrap_sharpe_ci(
         n_bootstrap=n_bootstrap,
         passed=passed,
         min_sharpe=min_sharpe,
-        bootstrap_sharpes=boot_sharpes,
     )

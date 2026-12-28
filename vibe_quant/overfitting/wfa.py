@@ -18,7 +18,6 @@ Filter criteria:
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -38,8 +37,6 @@ class WFAConfig:
         out_of_sample_days: Number of days for testing.
         step_days: Number of days to roll forward between windows.
         min_windows: Minimum number of windows required.
-        min_oos_sharpe: Informational OOS Sharpe threshold (not used in robustness check).
-        max_degradation: Informational degradation threshold (not used in robustness check).
         min_consistency: Minimum fraction of profitable OOS windows (SPEC criterion).
         min_efficiency: Minimum walk-forward efficiency (SPEC criterion).
     """
@@ -48,8 +45,6 @@ class WFAConfig:
     out_of_sample_days: int
     step_days: int
     min_windows: int = 8
-    min_oos_sharpe: float = 0.5
-    max_degradation: float = 0.5
     min_consistency: float = 0.5
     min_efficiency: float = 0.5
 
@@ -63,8 +58,6 @@ class WFAConfig:
             raise ValueError("step_days must be positive")
         if self.min_windows < 1:
             raise ValueError("min_windows must be at least 1")
-        if not (0 <= self.max_degradation <= 1):
-            raise ValueError("max_degradation must be in [0, 1]")
         if not (0 <= self.min_consistency <= 1):
             raise ValueError("min_consistency must be in [0, 1]")
         if self.min_efficiency < 0:
@@ -78,8 +71,6 @@ class WFAConfig:
             out_of_sample_days=90,  # 3 months
             step_days=30,  # 1 month
             min_windows=8,
-            min_oos_sharpe=0.5,
-            max_degradation=0.5,
             min_consistency=0.5,
             min_efficiency=0.5,
         )
@@ -124,13 +115,6 @@ class WFAWindow:
         if self.is_sharpe == 0:
             return 0.0 if self.oos_sharpe == 0 else -1.0 if self.oos_sharpe > 0 else 1.0
         return (self.is_sharpe - self.oos_sharpe) / abs(self.is_sharpe)
-
-    @property
-    def return_degradation(self) -> float:
-        """Return degradation: (IS - OOS) / |IS|."""
-        if self.is_return == 0:
-            return 0.0 if self.oos_return == 0 else -1.0 if self.oos_return > 0 else 1.0
-        return (self.is_return - self.oos_return) / abs(self.is_return)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,32 +201,6 @@ class BacktestRunner(Protocol):
         ...
 
 
-class BaseBacktestRunner(ABC):
-    """Abstract base for backtest runners."""
-
-    @abstractmethod
-    def optimize(
-        self,
-        strategy_id: str,
-        start_date: date,
-        end_date: date,
-        param_grid: dict[str, list[object]],
-    ) -> tuple[dict[str, object], float, float]:
-        """Optimize strategy on date range."""
-        ...
-
-    @abstractmethod
-    def backtest(
-        self,
-        strategy_id: str,
-        start_date: date,
-        end_date: date,
-        params: dict[str, object],
-    ) -> tuple[float, float]:
-        """Run backtest with fixed parameters."""
-        ...
-
-
 _MIN_IS_RETURN = 0.001
 _MAX_EFFICIENCY = 5.0
 
@@ -302,7 +260,6 @@ class WalkForwardAnalysis:
         """
         windows: list[tuple[date, date, date, date]] = []
 
-        # Window length = IS + OOS
         window_length = self._config.in_sample_days + self._config.out_of_sample_days
         total_days = (data_end - data_start).days + 1
 
@@ -314,7 +271,6 @@ class WalkForwardAnalysis:
             )
             raise ValueError(msg)
 
-        # Generate windows by stepping forward
         current_is_start = data_start
 
         while True:
@@ -322,13 +278,11 @@ class WalkForwardAnalysis:
             oos_start = is_end + timedelta(days=1)
             oos_end = oos_start + timedelta(days=self._config.out_of_sample_days - 1)
 
-            # Stop if OOS would exceed data range
             if oos_end > data_end:
                 break
 
             windows.append((current_is_start, is_end, oos_start, oos_end))
 
-            # Step forward
             current_is_start = current_is_start + timedelta(days=self._config.step_days)
 
         return windows
@@ -357,7 +311,6 @@ class WalkForwardAnalysis:
         if self._runner is None:
             raise ValueError("BacktestRunner must be set before calling run()")
 
-        # Generate windows
         window_dates = self.generate_windows(data_start, data_end)
 
         if len(window_dates) < self._config.min_windows:
@@ -367,15 +320,12 @@ class WalkForwardAnalysis:
             )
             raise ValueError(msg)
 
-        # Execute each window
         windows: list[WFAWindow] = []
         for idx, (is_start, is_end, oos_start, oos_end) in enumerate(window_dates):
-            # Optimize on IS
             best_params, is_sharpe, is_return = self._runner.optimize(
                 strategy_id, is_start, is_end, param_grid
             )
 
-            # Test on OOS with optimized params
             oos_sharpe, oos_return = self._runner.backtest(
                 strategy_id, oos_start, oos_end, best_params
             )
@@ -451,7 +401,6 @@ class WalkForwardAnalysis:
                 config=self._config,
             )
 
-        # Single-pass accumulation of all metrics
         n = len(windows)
         inv_n = 1.0 / n
         sum_oos_sharpe = 0.0
@@ -530,16 +479,6 @@ class WalkForwardAnalysis:
 
         if not result.is_robust:
             lines.append("FAILED CRITERIA:")
-            if result.aggregated_oos_sharpe < self._config.min_oos_sharpe:
-                lines.append(
-                    f"  - OOS Sharpe {fmt_sharpe(result.aggregated_oos_sharpe)} < "
-                    f"{fmt_sharpe(self._config.min_oos_sharpe)} ({SHARPE_UNIT})"
-                )
-            if result.is_vs_oos_degradation > self._config.max_degradation:
-                lines.append(
-                    f"  - Degradation {result.is_vs_oos_degradation:.1%} > "
-                    f"{self._config.max_degradation:.1%}"
-                )
             if result.consistency_ratio < self._config.min_consistency:
                 lines.append(
                     f"  - Consistency {result.consistency_ratio:.1%} < "

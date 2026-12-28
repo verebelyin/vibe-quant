@@ -83,7 +83,7 @@ from vibe_quant.metrics import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from vibe_quant.liquidation.scan import MarkLike, Mode
     from vibe_quant.liquidation.tiers import TierTable
@@ -161,14 +161,12 @@ def _collect(
     nt_positions: Iterable[Any],
     funding_by_position: Mapping[str, Sequence[tuple[int, float]]] | None,
     cash_by_position: Mapping[str, Sequence[tuple[int, float]]] | None,
-    symbol_of: Callable[[str], str] | None,
 ) -> list[_PosData]:
     """Per-position fill events from the same NT fields ``position_ledger_events`` reads.
 
     Positions are ordered by open time (as there). A key is ``<position id>@<ts_opened>``:
     NT netting reuses position ids, the open time separates the incarnations.
     """
-    symbol_fn = symbol_of or default_symbol
     ordered = sorted(
         nt_positions,
         key=lambda p: (int(p.ts_opened), int(p.ts_closed) or 2**63 - 1),
@@ -206,7 +204,9 @@ def _collect(
             ((int(ts), float(a)) for ts, a in (cash_by_position or {}).get(key, ())),
             key=lambda item: item[0],
         )
-        out.append(_PosData(key, symbol_fn(instrument_id), instrument_id, fills, funding, cash))
+        out.append(
+            _PosData(key, default_symbol(instrument_id), instrument_id, fills, funding, cash)
+        )
     for what, given in (("funding", funding_by_position), ("cash", cash_by_position)):
         unknown = set(given or {}) - seen
         if unknown:
@@ -253,8 +253,6 @@ def position_views(
     nt_positions: Iterable[Any],
     funding_by_position: Mapping[str, Sequence[tuple[int, float]]] | None = None,
     cash_by_position: Mapping[str, Sequence[tuple[int, float]]] | None = None,
-    *,
-    symbol_of: Callable[[str], str] | None = None,
 ) -> list[PositionView]:
     """Scanner input from NT positions (duck-typed: no NautilusTrader import needed).
 
@@ -263,10 +261,8 @@ def position_views(
     ``funding_by_position`` maps a position key (``<id>@<ts_opened>``) to its funding
     cash ``(ts, amount)`` in LEDGER sign (negative = paid by us, i.e. ``-payment``);
     ``cash_by_position`` the same for every other modeled cash flow (slippage, ...).
-    ``symbol_of`` maps an instrument id to the mark/tier symbol (default: the part
-    before the first ``-``, ``BTCUSDT-PERP.BINANCE`` -> ``BTCUSDT``).
     """
-    data = _collect(nt_positions, funding_by_position, cash_by_position, symbol_of)
+    data = _collect(nt_positions, funding_by_position, cash_by_position)
     return [_view(d) for d in data]
 
 
@@ -280,7 +276,6 @@ def liquidation_overlay(
     tables: Mapping[str, TierTable],
     funding_by_position: Mapping[str, Sequence[tuple[int, float]]] | None = None,
     cash_by_position: Mapping[str, Sequence[tuple[int, float]]] | None = None,
-    symbol_of: Callable[[str], str] | None = None,
     execution_bar_ns: int,
     scan_fill_ts: Mapping[str, Mapping[int, int]] | None = None,
 ) -> OverlayResult:
@@ -303,7 +298,7 @@ def liquidation_overlay(
         raise ValueError(f"execution_bar_ns must be an int > 0, got {execution_bar_ns!r}")
     if execution_bar_ns <= 0:
         raise ValueError(f"execution_bar_ns must be an int > 0, got {execution_bar_ns!r}")
-    data = _collect(nt_positions, funding_by_position, cash_by_position, symbol_of)
+    data = _collect(nt_positions, funding_by_position, cash_by_position)
     refined = _scan_overrides(data, scan_fill_ts)
     result = scan_liquidations(
         [_view(d, refined.get(d.key)) for d in data],

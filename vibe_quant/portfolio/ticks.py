@@ -272,11 +272,6 @@ def release_tick(
     return first
 
 
-def _settlements(calc: FundingCalculator, symbol: str) -> tuple[tuple[int, ...], tuple[float, ...]]:
-    """The calculator's archived ``(times_ns, rates)`` for a symbol."""
-    return calc.settlements(symbol)
-
-
 def _require_settlement(
     symbol: str, times: Sequence[int], lookback_ns: int, end_ns: int, *, waived: bool = False
 ) -> None:
@@ -385,7 +380,7 @@ def load_carry_inputs(
         bars = load_catalog_bars(catalog, str(get_bar_type(symbol, "1m")))
         if bars is None or len(bars.ts) == 0:
             raise CarryDataError(f"{symbol}: no 1m bars in catalog {catalog}")
-        times, rates = _settlements(calc, symbol)
+        times, rates = calc.settlements(symbol)
         _require_settlement(symbol, times, lookback_ns, spec.end_ns)
         series = load_mark_series(catalog, symbol)
         try:
@@ -486,7 +481,7 @@ def _load_hour_inputs(spec: CarrySpec, archive: Path) -> CarryInputs:
             ticks[symbol], closes[symbol], daily[symbol] = (), {}, {}
             settlements[symbol] = Settlements(times_ns=(), rates=())
             continue
-        times, rates = _settlements(calc, symbol)
+        times, rates = calc.settlements(symbol)
         # listed in the last 8 h: no settlement is due before end yet (ineligible, no_history)
         late = bars.listing_ns >= spec.end_ns - 8 * HOUR_NS
         _require_settlement(symbol, times, lookback_ns, spec.end_ns, waived=late)

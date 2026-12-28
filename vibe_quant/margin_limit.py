@@ -17,7 +17,7 @@ entry, and the rule is:
 * Arithmetic is EXACT. Margins are summed as :class:`~fractions.Fraction` and compared against
   ``Fraction(max_margin_pct) * Fraction(equity)``, so a limit no decimal can represent --
   ``1000/3 + 500/3`` against ``500`` -- still lands exactly on the boundary instead of a
-  rounded one. The :class:`Decimal` values carried on the decision are for display only.
+  rounded one. The :class:`Decimal` values in a refusal reason are for display only.
 
 The same rule serves two very different callers, so it takes plain records and imports
 nothing engine-specific:
@@ -75,12 +75,9 @@ class MarginItem:
 
 @dataclass(frozen=True)
 class MarginDecision:
-    """The verdict plus the numbers behind it (``in_use``/``limit`` for display only)."""
+    """The verdict and, for a refusal, its reason."""
 
     allowed: bool
-    in_use: Decimal
-    new_margin: Decimal
-    limit: Decimal
     reason: str | None
 
 
@@ -96,8 +93,6 @@ def check_entry_margin(
 
     Refusal reasons, in the order they are checked: an unverified leverage (DR1) outranks
     everything, then an unknown equity, then a non-positive equity, then the limit itself.
-    A refusal still reports the margins it could measure; an unmeasurable item (unverified
-    leverage) contributes nothing rather than a guess.
 
     Raises:
         MarginLimitError: ``max_margin_pct`` is not in ``(0, 1]``, a notional is negative, or
@@ -111,32 +106,23 @@ def check_entry_margin(
         _check_notional(item.notional)
         _check_leverage(item.leverage)
 
-    in_use_fraction = _margin_fraction(open_values) + _margin_fraction(pending_values)
-    new_fraction = _item_margin_fraction(new_item)
-    in_use = _display(in_use_fraction)
-    new_margin = _display(new_fraction)
-    limit = Decimal(0) if equity_value is None else pct * equity_value
-
     for item in (*open_values, *pending_values, new_item):
         if item.leverage is None:
-            return MarginDecision(
-                allowed=False,
-                in_use=in_use,
-                new_margin=new_margin,
-                limit=limit,
-                reason=f"leverage unverified for {item.label}",
-            )
+            return MarginDecision(False, f"leverage unverified for {item.label}")
     if equity_value is None:
-        return MarginDecision(False, in_use, new_margin, limit, "equity unknown")
+        return MarginDecision(False, "equity unknown")
     if equity_value <= 0:
-        return MarginDecision(False, in_use, new_margin, limit, f"equity {equity_value} <= 0")
-    if in_use_fraction + new_fraction > Fraction(pct) * Fraction(equity_value):
+        return MarginDecision(False, f"equity {equity_value} <= 0")
+    in_use = _margin_fraction(open_values) + _margin_fraction(pending_values)
+    new_margin = _item_margin_fraction(new_item)
+    if in_use + new_margin > Fraction(pct) * Fraction(equity_value):
         reason = (
-            f"margin in use {in_use} + new {new_margin} > limit {limit} "
+            f"margin in use {_display(in_use)} + new {_display(new_margin)} "
+            f"> limit {pct * equity_value} "
             f"({_percent_display(pct)}% of equity {equity_value})"
         )
-        return MarginDecision(False, in_use, new_margin, limit, reason)
-    return MarginDecision(True, in_use, new_margin, limit, None)
+        return MarginDecision(False, reason)
+    return MarginDecision(True, None)
 
 
 def unique_pending_entries(

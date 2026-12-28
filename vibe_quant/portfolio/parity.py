@@ -116,5 +116,4 @@ def _equal(one: object, other: object) -> bool:
 
 
 def _join(path: str, name: str) -> str:
-    """``path``.``name`` for a nested field, or just ``name`` at the top level."""
     return f"{path}.{name}" if path else name

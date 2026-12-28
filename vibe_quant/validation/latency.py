@@ -128,29 +128,3 @@ def get_latency_model(preset: LatencyPreset | str) -> LatencyModelConfig:
 
     values = LATENCY_PRESETS[preset]
     return values.to_config()
-
-
-def create_custom_latency_model(
-    base_ms: float,
-    insert_ms: float | None = None,
-    update_ms: float | None = None,
-    cancel_ms: float | None = None,
-) -> LatencyModelConfig:
-    """Create custom LatencyModelConfig with specified values.
-
-    Args:
-        base_ms: Base latency in milliseconds.
-        insert_ms: Insert order latency (defaults to 0, added on top of base).
-        update_ms: Update order latency (defaults to 0, added on top of base).
-        cancel_ms: Cancel order latency (defaults to 0, added on top of base).
-
-    Returns:
-        Configured LatencyModelConfig.
-    """
-    values = LatencyValues(
-        base_ms=base_ms,
-        insert_ms=insert_ms if insert_ms is not None else 0.0,
-        update_ms=update_ms if update_ms is not None else 0.0,
-        cancel_ms=cancel_ms if cancel_ms is not None else 0.0,
-    )
-    return values.to_config()

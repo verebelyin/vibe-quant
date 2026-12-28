@@ -37,6 +37,14 @@ SHARPE_DISPLAY_DESCRIPTION: str = (
 )
 
 
+def finite_or_none(value: float | None) -> float | None:
+    """``value`` as a float; None, NaN and the runners' ±inf error sentinels become None."""
+    if value is None:
+        return None
+    as_float = float(value)
+    return as_float if math.isfinite(as_float) else None
+
+
 def sharpe_to_display(stored: float | None) -> float | None:
     """Stored (√252) Sharpe/Sortino in display (√365) units.
 
@@ -282,40 +290,6 @@ class DailyReturns:
     def without_first_day(self) -> DailyReturns:
         """Drop day ``first_day`` (the return vs the starting balance)."""
         return DailyReturns(self.first_day + 1, self.values[1:])
-
-
-def dense_daily_returns(
-    starting_balance: float,
-    cash_events: Iterable[tuple[int, float]],
-    start_ns: int,
-    end_ns: int,
-) -> DailyReturns | None:
-    """Every day's realized-balance return, INCLUDING the first day.
-
-    Same bucketing and arithmetic as :func:`daily_balance_returns`, so
-    ``dense_daily_returns(...).without_first_day()`` holds bit-identical values
-    to the dict NT's Sharpe is computed from -- plus day 0's return against
-    ``starting_balance`` (needed to concatenate sub-windows without losing the
-    boundary day). Returns ``None`` (fail closed) when the balance is ever
-    non-positive or a return is non-finite: such a series has no meaningful
-    Sharpe, and :func:`daily_balance_returns` would silently drop days.
-    """
-    if not starting_balance > 0:
-        return None
-    first_day, per_day = _daily_cash(cash_events, start_ns, end_ns)
-    out = array("d")
-    prev = starting_balance
-    balance = starting_balance
-    for i, delta in enumerate(per_day):
-        balance = starting_balance + delta if i == 0 else balance + delta
-        if not balance > 0:
-            return None
-        ret = balance / prev - 1.0
-        if not math.isfinite(ret):
-            return None
-        out.append(ret)
-        prev = balance
-    return DailyReturns(first_day, out)
 
 
 def concat_daily_returns(parts: Sequence[DailyReturns | None]) -> DailyReturns | None:
@@ -802,17 +776,16 @@ def mark_to_market_daily_returns(
 ) -> DailyReturns | None:
     """Daily account returns with open positions marked at each day's close.
 
-    Same UTC day grid as :func:`dense_daily_returns` (``start_ns // DAY`` to
-    ``(end_ns - 1) // DAY``, INCLUDING day 0), so the two series are directly
-    comparable. Per instrument the ``pnl_close`` of the last execution bar with
-    ``ts // DAY <= d`` is carried forward (0 before its first bar) and summed
-    across instruments; ``equity_d = starting_balance + total_d`` and
-    ``r_d = equity_d / equity_{d-1} - 1`` with ``equity_{-1} = starting_balance``.
+    UTC day grid ``start_ns // DAY`` to ``(end_ns - 1) // DAY``, INCLUDING day 0
+    (its return is against ``starting_balance``). Per instrument the
+    ``pnl_close`` of the last execution bar with ``ts // DAY <= d`` is carried
+    forward (0 before its first bar) and summed across instruments; ``equity_d =
+    starting_balance + total_d`` and ``r_d = equity_d / equity_{d-1} - 1`` with
+    ``equity_{-1} = starting_balance``.
 
     Unlike the realized series, an overnight position contributes its move on
     the day it happens instead of on its exit day. ``None`` (fail closed) when
-    the balance is ever non-positive or a return is non-finite, matching
-    :func:`dense_daily_returns`.
+    the balance is ever non-positive or a return is non-finite.
     """
     if not starting_balance > 0:
         return None
@@ -879,7 +852,7 @@ class PerformanceMetrics:
     sharpe_ratio: float = 0.0
     sortino_ratio: float = 0.0
     max_drawdown: float = 0.0
-    total_return: float = 0.0  # Decimal fraction: 0.15 means 15%
+    total_return: float = 0.0
     profit_factor: float = 0.0
     win_rate: float = 0.0
     total_trades: int = 0

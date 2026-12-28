@@ -170,15 +170,15 @@ def missing_settlements(
     return found
 
 
-def _covered(times: Sequence[int], ts: int, tol_ns: int) -> bool:
-    """Whether an archived row lies within ``tol_ns`` of ``ts`` (inclusive)."""
-    j = bisect_left(times, ts - tol_ns)
-    return j < len(times) and times[j] <= ts + tol_ns
+def _covered(times: Sequence[int], ts: int) -> bool:
+    """Whether an archived row lies within the tolerance of ``ts`` (inclusive)."""
+    j = bisect_left(times, ts - _SETTLEMENT_TOLERANCE_NS)
+    return j < len(times) and times[j] <= ts + _SETTLEMENT_TOLERANCE_NS
 
 
-def _causal_hours(times: Sequence[int], hours: Sequence[int], ts: int, tol_ns: int) -> int:
-    """The interval of the last row at or before ``ts + tol_ns``; 8 before any row."""
-    i = bisect_right(times, ts + tol_ns) - 1
+def _causal_hours(times: Sequence[int], hours: Sequence[int], ts: int) -> int:
+    """The interval of the last row at or before ``ts + tolerance``; 8 before any row."""
+    i = bisect_right(times, ts + _SETTLEMENT_TOLERANCE_NS) - 1
     return int(hours[i]) if i >= 0 else FUNDING_PERIOD_HOURS
 
 
@@ -187,15 +187,14 @@ def missing_settlements_causal(
     hours: Sequence[int],
     lo_ns: int,
     hi_ns: int,
-    tol_ns: int = _SETTLEMENT_TOLERANCE_NS,
 ) -> list[tuple[int, int]]:
     """Causal :func:`missing_settlements` for the trend path (arch-c9-2 R35, C9-12).
 
     Every whole hour ``s`` in ``(lo_ns, hi_ns]`` is a candidate. Its interval
-    ``h(s)`` is that of the LAST archived row with ``time <= s + tol_ns`` (8 before
+    ``h(s)`` is that of the LAST archived row with ``time <= s + tolerance`` (8 before
     any row), so a later row never changes an earlier settlement's grid. ``s`` is
     expected iff it is a multiple of ``h(s)`` hours, and missing iff no row lies
-    within ``tol_ns`` of it (both edges inclusive). A row covering ``s`` posts the
+    within the tolerance of it (both edges inclusive). A row covering ``s`` posts the
     settlement at the ROW's time: a window ending between ``s`` and that row charges
     neither (the next window charges the row), so split windows equal one window.
 
@@ -211,8 +210,8 @@ def missing_settlements_causal(
         raise ValueError(f"hours has {len(hours)} entries for {len(times)} settlements")
     found: list[tuple[int, int]] = []
     for ts in _multiples(_NS_PER_HOUR, lo_ns, hi_ns):
-        h = _causal_hours(times, hours, ts, tol_ns)
-        if ts % (h * _NS_PER_HOUR) == 0 and not _covered(times, ts, tol_ns):
+        h = _causal_hours(times, hours, ts)
+        if ts % (h * _NS_PER_HOUR) == 0 and not _covered(times, ts):
             found.append((ts, h))
     return found
 
@@ -222,7 +221,6 @@ def switch_holes_upper(
     hours: Sequence[int],
     lo_ns: int,
     hi_ns: int,
-    tol_ns: int = _SETTLEMENT_TOLERANCE_NS,
     *,
     horizon_ns: int,
 ) -> list[int]:
@@ -230,7 +228,7 @@ def switch_holes_upper(
 
     Retrospective rule (diagnostic only, never charged): a whole hour ``s`` in
     ``(lo_ns, hi_ns]`` that :func:`missing_settlements_causal` does not expect and no
-    row covers, where the NEXT row (first with ``time > s + tol_ns``) records a finer
+    row covers, where the NEXT row (first with ``time > s + tolerance``) records a finer
     interval ``h_next < h(s)`` and ``s`` is a multiple of ``h_next`` hours. Interval
     labels cannot tell a lost first row of the new interval from a correctly
     lag-labelled switch (rows 00:00 h4, 04:00 h2 flags 02:00), so this over-counts
@@ -247,10 +245,10 @@ def switch_holes_upper(
         raise ValueError(f"hours has {len(hours)} entries for {len(times)} settlements")
     found: list[int] = []
     for ts in _multiples(_NS_PER_HOUR, lo_ns, hi_ns):
-        h = _causal_hours(times, hours, ts, tol_ns)
-        if ts % (h * _NS_PER_HOUR) == 0 or _covered(times, ts, tol_ns):
+        h = _causal_hours(times, hours, ts)
+        if ts % (h * _NS_PER_HOUR) == 0 or _covered(times, ts):
             continue
-        k = bisect_right(times, ts + tol_ns)
+        k = bisect_right(times, ts + _SETTLEMENT_TOLERANCE_NS)
         if k == len(times) or times[k] >= horizon_ns:
             continue
         if int(hours[k]) < h and ts % (int(hours[k]) * _NS_PER_HOUR) == 0:
@@ -571,29 +569,6 @@ class FundingCalculator:
         accrual.payments = payments
         accrual.total = sum(amount for _, amount in payments)
         return accrual
-
-    def compute_funding(
-        self,
-        instrument_id: str,
-        direction: str,
-        entry_notional: float,
-        entry_ns: int,
-        exit_ns: int | None,
-    ) -> float:
-        """Total funding cost for one closed trade (see :meth:`accrue`).
-
-        Args:
-            instrument_id: e.g. "BTCUSDT-PERP.BINANCE".
-            direction: "LONG" or "SHORT".
-            entry_notional: entry_price x quantity (quote currency).
-            entry_ns: Position open timestamp (ns).
-            exit_ns: Position close timestamp (ns); None -> 0.0.
-
-        Returns:
-            Funding cost in quote currency. Positive = paid by the trader,
-            negative = received.
-        """
-        return self.accrue(instrument_id, direction, entry_notional, entry_ns, exit_ns).total
 
     def _warn_missing(self, symbol: str, missing: list[int], *, has_archive: bool) -> None:
         """Warn once per contiguous run of missing settlements per process."""

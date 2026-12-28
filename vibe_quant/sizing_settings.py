@@ -105,17 +105,6 @@ def _is_amount(value: object, upper: float) -> bool:
     return 0.0 < value <= upper
 
 
-def _is_margin(value: object) -> bool:
-    """Whether ``value`` is a finite number in ``(0, 1]`` (the margin limit's domain).
-
-    Same type-first rule as :func:`_is_amount`: a bool is not a number here, ``None`` is not
-    a fraction, and one comparison rejects ``nan``/``inf``/``-inf``.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return 0.0 < value <= 1.0
-
-
 def _invalid_mode(value: object) -> SizingConfigError:
     return SizingConfigError(f"sizing_mode must be 'risk' or 'atr', got {value!r}")
 
@@ -141,7 +130,7 @@ def _is_atr_period(value: object) -> bool:
 
 def _margin_value(value: object) -> float:
     """A present ``max_margin_pct`` as a float, or the error naming the raw value."""
-    if not _is_margin(value):
+    if not _is_amount(value, 1.0):
         raise _invalid_margin(value)
     return float(cast("float", value))
 
@@ -173,7 +162,7 @@ class SizingSettings:
         if not _is_amount(risk, MAX_RISK_PER_TRADE):
             raise _invalid_risk(risk)
         margin = self.max_margin_pct
-        if margin is not None and not _is_margin(margin):
+        if margin is not None and not _is_amount(margin, 1.0):
             raise _invalid_margin(margin)
         object.__setattr__(self, "max_position_pct", float(cap))
         object.__setattr__(self, "risk_per_trade", float(risk))

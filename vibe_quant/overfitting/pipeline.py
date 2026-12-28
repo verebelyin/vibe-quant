@@ -24,7 +24,6 @@ from vibe_quant.db.schema import migrate_add_columns
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.metrics import SHARPE_UNIT, fmt_sharpe
 from vibe_quant.overfitting.dsr import (
-    TRADING_DAYS_PER_YEAR,
     DeflatedSharpeRatio,
     DSRResult,
     mtm_dsr_calculate,
@@ -179,7 +178,6 @@ class OverfittingPipeline:
         n_samples: int = 1000,
         allow_mock: bool = False,
         total_trials: int | None = None,
-        trials_sharpe_variance: float | None = None,
     ) -> PipelineResult:
         """Run overfitting filter chain on sweep results.
 
@@ -195,8 +193,6 @@ class OverfittingPipeline:
             total_trials: Total number of strategies evaluated (DSR N). When
                 ``None``: a discovery candidate uses its run's ``evaluated``
                 count (every GA evaluation is a trial), else len(candidates).
-            trials_sharpe_variance: Empirical variance of Sharpe ratios across
-                all evaluated trials (for DSR).
 
         Returns:
             PipelineResult with all candidate results and filter counts.
@@ -208,7 +204,6 @@ class OverfittingPipeline:
         config = config or FilterConfig.default()
         run_dates = self._run_dates(run_id)
 
-        # Load candidates from database
         candidates = self._load_candidates(run_id)
         if not candidates:
             logger.error("No candidates found for run_id=%d", run_id)
@@ -229,7 +224,6 @@ class OverfittingPipeline:
             config.enable_purged_kfold,
         )
 
-        # Initialize filters
         dsr = DeflatedSharpeRatio(significance_level=config.dsr_significance)
 
         wfa_config = config.wfa_config or WFAConfig.default()
@@ -254,20 +248,18 @@ class OverfittingPipeline:
             wfa.runner = MockBacktestRunner()
 
         cv_config = config.cv_config or CVConfig()
-        cv = PurgedKFoldCV(config=cv_config, robustness_threshold=config.cv_robustness_threshold)
+        cv = PurgedKFoldCV(config=cv_config)
 
         # Promote-time re-check applies the rule the run used (T4, design-dsr-q95).
         # Local import: a module-level one would close the discovery<->overfitting cycle.
         from vibe_quant.discovery.gate_chain import recheck_dsr_verdict
 
-        # Process each candidate
         results: list[CandidateResult] = []
         passed_dsr_count = 0
         passed_wfa_count = 0
         passed_cv_count = 0
 
         for candidate in candidates:
-            # Apply DSR filter
             dsr_result: DSRResult | None = None
             passed_dsr: bool | None = None
             dsr_fail_reason: str | None = None
@@ -284,11 +276,6 @@ class OverfittingPipeline:
                     candidate.get("mtm_kurtosis"),
                     candidate.get("mtm_days"),
                     num_trials,
-                    trials_sharpe_variance=(
-                        trials_sharpe_variance / TRADING_DAYS_PER_YEAR
-                        if trials_sharpe_variance is not None
-                        else None
-                    ),
                 )
                 if dsr_result is None:
                     passed_dsr = False
@@ -320,7 +307,6 @@ class OverfittingPipeline:
                     timing_null_fail_reason,
                 )
 
-            # Apply WFA filter
             wfa_result: WFAResult | None = None
             passed_wfa: bool | None = None
 
@@ -364,7 +350,6 @@ class OverfittingPipeline:
                 if passed_wfa:
                     passed_wfa_count += 1
 
-            # Apply Purged K-Fold filter
             cv_result: CVResult | None = None
             passed_cv: bool | None = None
 
@@ -401,7 +386,6 @@ class OverfittingPipeline:
                 if passed_cv:
                     passed_cv_count += 1
 
-            # Determine if passed all enabled filters
             passed_all = True
             if config.enable_dsr and not passed_dsr:
                 passed_all = False
@@ -421,7 +405,6 @@ class OverfittingPipeline:
             )
             result = CandidateResult(
                 sweep_result_id=candidate["id"],
-                run_id=candidate["run_id"],
                 strategy_name=candidate.get("strategy_name", f"run_{candidate['run_id']}"),
                 parameters=norm_params,
                 sharpe_ratio=float(candidate.get("sharpe_ratio") or 0.0),
@@ -431,7 +414,6 @@ class OverfittingPipeline:
                 passed_cv=passed_cv,
                 passed_all=passed_all,
                 dsr_result=dsr_result,
-                wfa_result=wfa_result,
                 cv_result=cv_result,
                 dsr_fail_reason=dsr_fail_reason,
                 timing_null_fail_reason=timing_null_fail_reason,
@@ -798,11 +780,6 @@ class OverfittingPipeline:
         champion = top[0] if isinstance(top, list) and top and isinstance(top[0], dict) else {}
         return timing_null_recheck(payload, champion.get("timing_null"))
 
-    @staticmethod
-    def _finite(value: object) -> float | None:
-        """``value`` as a finite float, else None (bools and strings rejected)."""
-        return finite_float(value)
-
     def _mtm_columns_from_notes(self, notes_json: str | None) -> dict[str, float | int | None]:
         """Pooled MTM DSR inputs a discovery run persisted for its champion.
 
@@ -824,10 +801,10 @@ class OverfittingPipeline:
         record = self._champion_dsr_record(payload if isinstance(payload, dict) else None)
         if record is None or record.get("input") != _MTM_DSR_INPUT or record.get("missing"):
             return none
-        sharpe = self._finite(record.get("sharpe_daily"))
-        skew = self._finite(record.get("skewness"))
-        kurt = self._finite(record.get("kurtosis"))
-        days = self._finite(record.get("observations"))
+        sharpe = finite_float(record.get("sharpe_daily"))
+        skew = finite_float(record.get("skewness"))
+        kurt = finite_float(record.get("kurtosis"))
+        days = finite_float(record.get("observations"))
         if sharpe is None or skew is None or kurt is None or days is None:
             return none
         return {
@@ -856,12 +833,12 @@ class OverfittingPipeline:
         per_symbol = per_symbol if isinstance(per_symbol, dict) else {}
         from vibe_quant.discovery.guardrails import SYMBOL_PSR_FLOOR
 
-        floor = self._finite(record.get("symbol_psr_floor"))
+        floor = finite_float(record.get("symbol_psr_floor"))
         floor = SYMBOL_PSR_FLOOR if floor is None else floor
         reasons: list[str] = []
         for sym in sorted(str(x) for x in syms):
             entry = per_symbol.get(sym)
-            psr = self._finite(entry.get("psr")) if isinstance(entry, dict) else None
+            psr = finite_float(entry.get("psr")) if isinstance(entry, dict) else None
             if psr is None:
                 reasons.append(f"DSR input missing: no per-symbol PSR for {sym}")
             elif not psr >= floor:
@@ -1012,25 +989,3 @@ def timing_null_report_lines(result: PipelineResult) -> list[str]:
             for c in failed
         ),
     ]
-
-
-def run_overfitting_pipeline(
-    run_id: int,
-    db_path: str | Path | None = None,
-    config: FilterConfig | None = None,
-) -> PipelineResult:
-    """Convenience function to run overfitting pipeline.
-
-    Args:
-        run_id: Backtest run ID to filter candidates for.
-        db_path: Optional database path.
-        config: Filter configuration. Uses default if None.
-
-    Returns:
-        PipelineResult with all candidate results.
-    """
-    pipeline = OverfittingPipeline(db_path)
-    try:
-        return pipeline.run(run_id=run_id, config=config)
-    finally:
-        pipeline.close()

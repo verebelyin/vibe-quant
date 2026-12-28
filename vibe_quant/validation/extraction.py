@@ -32,6 +32,7 @@ from vibe_quant.metrics import (
 from vibe_quant.modeled_costs import CostLedger, SlippageLegModel, reconcile
 from vibe_quant.trade_ledger import (
     VALIDATION_RULES,
+    _cache_positions,
     accumulate,
     apply_validation_moments,
     cost_positions,
@@ -78,8 +79,7 @@ def all_positions(engine: Any) -> list[Any]:
     removed from the main index and kept as a snapshot, so positions() +
     position_snapshots() is needed to see all of them.
     """
-    cache = engine.kernel.cache
-    return list(cache.positions()) + list(cache.position_snapshots())
+    return _cache_positions(engine)
 
 
 def _leg_fees(pos: Any) -> tuple[float, float] | None:
@@ -596,6 +596,7 @@ def extract_results(
     """Extract ValidationResult from NautilusTrader backtest output.
 
     Args:
+        primary_timeframe: Unused; kept so positional and keyword callers still work.
         funding_calculator: When provided, per-trade funding is accrued
             from archived rates and charged into net PnL / headline return.
         run_start_date / run_end_date: Backtest window (YYYY-MM-DD) used
@@ -631,7 +632,6 @@ def extract_results(
         result,
         engine,
         venue_config,
-        primary_timeframe=primary_timeframe,
         funding_calculator=funding_calculator,
         run_start_date=run_start_date,
         run_end_date=run_end_date,
@@ -668,10 +668,6 @@ def extract_stats(
     Profit factor is deliberately NOT taken from NT: its realized-PnL PF is
     unimplemented and its returns PF is a daily-return statistic. The trade
     PF is computed from net trade PnLs in :func:`extract_trades`.
-
-    Args:
-        result: ValidationResult to populate (mutated in place).
-        bt_result: NautilusTrader BacktestResult.
     """
     stats = parse_nt_stats(bt_result, tier="validation")
     if stats.total_return is not None:
@@ -704,40 +700,6 @@ def liquidation_execution_bar_ns(execution_timeframe: str | None) -> int:
             f"(one of {sorted(TIMEFRAME_SECONDS)})"
         )
     return seconds * 1_000_000_000
-
-
-def _scan_liquidation(
-    nt_positions: list[Any],
-    *,
-    mode: str,
-    leverage: float,
-    starting_balance: float,
-    catalog_path: Path | str,
-    start_ns: int,
-    end_ns: int,
-    execution_bar_ns: int,
-    funding_by_position: dict[str, list[tuple[int, float]]],
-    cash_by_position: dict[str, list[tuple[int, float]]],
-) -> Any:
-    """Scan the raw positions of the run on MARK bars; returns the ``OverlayResult``.
-
-    Funding and the other modeled cash arrive untruncated in ledger sign (negative = paid),
-    per position key; the overlay truncates them at a liquidation.
-    """
-    from vibe_quant.liquidation.apply import apply_liquidation
-
-    return apply_liquidation(
-        nt_positions,
-        mode=mode,  # type: ignore[arg-type]
-        leverage=leverage,
-        starting_balance=starting_balance,
-        catalog_path=catalog_path,
-        start_ns=start_ns,
-        end_ns=end_ns,
-        execution_bar_ns=execution_bar_ns,
-        funding_by_position=funding_by_position,
-        cash_by_position=cash_by_position,
-    )
 
 
 def _probe(
@@ -827,7 +789,7 @@ def extract_trades(
         result: ValidationResult to populate trades on (mutated in place).
         engine: BacktestEngine after run.
         venue_config: Venue config for default leverage.
-        primary_timeframe: Strategy timeframe for market-stat selection.
+        primary_timeframe: Unused; kept so positional and keyword callers still work.
         funding_calculator: Optional post-hoc funding accrual.
         run_start_date / run_end_date: Backtest window for CAGR / Sharpe (required
             when ``liquidation_mode`` is on).
@@ -905,6 +867,8 @@ def extract_trades(
     funding_by_key: dict[str, FundingAccrual] = {}  # scan-time accruals (liquidation only)
     overlay: Any = None
     if liquidating and (positions or still_open):
+        from vibe_quant.liquidation.apply import apply_liquidation
+
         assert window_start_ns is not None and window_end_ns is not None
         assert catalog_path is not None
         # ONE scan, on the RAW positions, BEFORE any run-end marking: a liquidated or dropped
@@ -957,9 +921,10 @@ def extract_trades(
                     cash.append((int(pos.ts_closed), -exit_slip))
             if cash:
                 scan_cash[key] = cash
-        overlay = _scan_liquidation(
+        # Untruncated cash in ledger sign (negative = paid): the overlay cuts it at a hit.
+        overlay = apply_liquidation(
             [*positions, *still_open],
-            mode=liquidation_mode,
+            mode=liquidation_mode,  # type: ignore[arg-type]
             leverage=float(venue_config.default_leverage),
             starting_balance=result.starting_balance,
             catalog_path=catalog_path,
@@ -1283,10 +1248,9 @@ def _compute_max_drawdown_from_trades(
         equity += trade.net_pnl
         if equity > peak:
             peak = equity
-        if peak > 0:
-            dd = (peak - equity) / peak
-            if dd > max_dd:
-                max_dd = dd
+        dd = (peak - equity) / peak
+        if dd > max_dd:
+            max_dd = dd
 
     return max_dd
 
@@ -1366,7 +1330,7 @@ def compute_extended_metrics(
     if durations_hours:
         result.avg_trade_duration_hours = sum(durations_hours) / len(durations_hours)
 
-    if result.total_return != 0.0 and result.trades:
+    if result.total_return != 0.0:
         try:
             days: float | None = None
             if run_end_ns is not None and (start_ns := date_to_ns(run_start_date)) is not None:
