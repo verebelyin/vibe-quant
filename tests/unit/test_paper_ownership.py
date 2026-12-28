@@ -40,8 +40,6 @@ _RUNNING = {"state": "running"}
 
 
 def test_ledger_nets_exactly() -> None:
-    """R44: three own BUY fills of 0.003 then an own SELL 0.009 net 0.009 then exactly 0;
-    a repeated sync of the same total counts nothing; a foreign id never moves it."""
     ledger = OwnershipLedger(note=None)
     for n in range(3):
         ledger.admit(f"buy-{n}")
@@ -64,8 +62,6 @@ def test_ledger_nets_exactly() -> None:
 
 
 def test_unreadable_record_logs_the_class_only(caplog: pytest.LogCaptureFixture) -> None:
-    """A non-decimal saved amount or order id is unknown ownership; the log never echoes
-    the value."""
     ledger = OwnershipLedger.restore(
         {"owned_net": {"BTCUSDT": "SECRET-MARKER"}, "own_orders": {"SECRET-ID ": "0"}}
     )
@@ -78,8 +74,6 @@ def test_unreadable_record_logs_the_class_only(caplog: pytest.LogCaptureFixture)
 def test_restore_failure_is_unknown_and_logs_the_class_only(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """B1: anything raising while the record is read (an id NT's own check rejects) is
-    unknown ownership, never a crash; the log names the class only."""
     from nautilus_trader.model import identifiers
 
     def reject(_value: str) -> None:
@@ -130,9 +124,6 @@ _VALID_ORDERS = {_OWN_SL: "0.500"}
     ],
 )
 def test_any_junk_makes_the_whole_record_unknown(owned_net: object, own_orders: object) -> None:
-    """B1/S1/N1 (R45): one junk key or quantity anywhere in the saved record (an invalid
-    order id, an exponent, a negative zero, a value Decimal would round) seeds the WHOLE
-    record unknown: no own order, 0 for every coin. Never raises."""
     ledger = OwnershipLedger.restore({"owned_net": owned_net, "own_orders": own_orders})
 
     assert (ledger.note, ledger.own_ids(), ledger.owned("BTCUSDT")) == (OWNERSHIP_UNKNOWN, [], 0)
@@ -149,9 +140,6 @@ def test_valid_record_restores_exactly() -> None:
 async def test_junk_net_beside_own_orders_cannot_rebuild_a_record(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """S1: junk ``owned_net`` beside a valid ``own_orders``; the bot's own stop filled while
-    it was down and Binance is short 1.000. The stop is not counted as the bot's (the
-    whole record is unknown), so the first check holds."""
     from nautilus_trader.core.uuid import UUID4
     from nautilus_trader.execution.reports import PositionStatusReport
     from nautilus_trader.model.enums import PositionSide
@@ -225,8 +213,6 @@ async def test_unknown_own_orders_hold_any_resting_order(
     seeded: dict[str, Any],  # noqa: F811
     own_orders: object,
 ) -> None:
-    """R45: absent or junk ``own_orders`` seeds no own order (``ownership_unknown``): the
-    bot's restored stop on its coin then counts as foreign and the first check holds."""
     record: dict[str, object] = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}}
     if own_orders is not None:
         record["own_orders"] = own_orders
@@ -471,10 +457,6 @@ async def test_failed_open_order_read_is_inconclusive(
     path: str,
     answer: object,
 ) -> None:
-    """#8022 + R5: a failed or unreadable open-order read (an HTTP 500, a row with no id,
-    a body that is not a list) proves nothing about hand orders: no pass, no record clear,
-    no hold, no write. The restart clear stays available: once the read recovers, the
-    same Binance-flat reading clears the record and passes."""
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         if isinstance(answer, int):
@@ -499,9 +481,6 @@ async def test_failed_open_order_read_is_inconclusive(
 async def test_unverified_symbol_keeps_its_restart_clear(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """R5: BTC's positionRisk row is unreadable on the restart's first reading; its
-    one-time record clear waits for BTC's first verified reading (Binance flat: cleared,
-    pass), instead of latching the stale record."""
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         junk = [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1e3"}]
@@ -517,9 +496,6 @@ async def test_unverified_symbol_keeps_its_restart_clear(
 async def test_unknown_record_is_not_trusted_on_an_unreadable_row(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """N2: no saved record (unknown); BTC's row is unreadable on the first reading. The
-    record stays unknown, so the next reading's drift still says plainly the bot has no
-    saved record."""
     async with owned_restart(seeded, {**_RUNNING}, venue_long("1.000")) as (paper, live):
         junk = [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "x"}]
         await venue_reading(paper, "1.000", junk)
@@ -536,9 +512,6 @@ async def test_foreign_update_or_trigger_latches(
     seeded: dict[str, Any],  # noqa: F811
     event: str,
 ) -> None:
-    """N3: a running, checked session sees an OrderUpdated / OrderTriggered of an order the
-    bot never placed on its coin (published on NT's bus as the exec engine does): the
-    foreign-order hold latches and names it."""
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         assert await first_check(paper, live, "0") is True
@@ -566,8 +539,6 @@ async def test_ownership_save_failure_saves_no_record(
     seeded: dict[str, Any],  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """B1: building the ownership keys raising never breaks the checkpoint save: the keys
-    are left out (the next start is unknown: fail closed); the log names the class only."""
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         assert await first_check(paper, live, "0") is True
@@ -659,9 +630,6 @@ async def test_failing_checks_hold_and_log_the_class_only(
     seeded: dict[str, Any],  # noqa: F811
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A raising admission report still forwards the order (its later events are then
-    foreign: fail closed); a raising ownership check on an order event holds. Logs name
-    the exception class only."""
     prior = {**_RUNNING, "owned_net": {}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0")) as (paper, live):
         assert await first_check(paper, live, "0") is True
@@ -765,10 +733,6 @@ def _stop_close(live: _Live, last_qty: str, *, keep_cache: bool = False) -> Any:
 async def test_graceful_stop_close_fill_is_saved_and_the_next_start_is_quiet(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """R3: a stop with BTC 0.010 long. The strategies' on_stop close is admitted (own) and
-    fills while ``stop_async`` runs, after the guard actor stopped listening. The saved
-    record then matches Binance (owned 0): the next start finds Binance flat, passes with
-    no "record cleared" alert and no notice."""
     from vibe_quant.paper.persistence import StatePersistence
 
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
@@ -845,8 +809,6 @@ async def test_partial_stop_close_checkpoint_still_lists_position_orders_and_bal
 async def test_stop_close_that_never_fills_keeps_the_position_in_the_record(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """R3: when the close does not fill before stop_async returns, the saved record keeps
-    the position (the next start decides from Binance as before) and no second save runs."""
     from vibe_quant.paper.persistence import StatePersistence
 
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
@@ -868,10 +830,6 @@ async def test_stop_close_that_never_fills_keeps_the_position_in_the_record(
 async def test_own_orders_are_saved_when_admitted(
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """R4: the SL and TP legs the guard admits after an entry fill are in the saved
-    checkpoint at once (one save for the pair), so a kill before the periodic save does
-    not leave them unknown: the restart finds the stop resting and passes with no
-    foreign-order hold."""
     from vibe_quant.paper.persistence import StatePersistence
 
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}, "own_orders": {}}

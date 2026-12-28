@@ -1,13 +1,6 @@
 """A missing ``system_state`` row is re-created ENGAGED.
 
-This file used to pin the previous fail-closed read (a missing row raised
-``SystemStateMissingError`` from ``require_row=True`` reads, and the node/API
-texts said "state unavailable"/"unreadable"). Task T1 replaced that rule (design
-20261016-safety-bankroll, "Existing assertions this contract changes"): a deleted
-kill-switch record is now re-created ENGAGED on the spot, so every reader sees an
-engaged switch instead of a failed read.
-
-The row-level coverage of the new rule lives in
+The row-level coverage of this rule lives in
 ``tests/unit/test_kill_switch_row.py`` (rows R1-R8); this file keeps the
 end-to-end coverage: what the paper NODE and the paper API do on a missing row.
 

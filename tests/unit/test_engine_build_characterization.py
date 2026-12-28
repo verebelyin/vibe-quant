@@ -4,9 +4,6 @@ Every cell drives ONE public entry point over the tier/parameter matrix and chec
 venue values that move fills, costs and sizing: ``bar_execution``, the fill model, the
 fee model, the absence of a latency model, the account size and the leverage.
 
-This replaces a golden matrix that pinned every field of the whole config
-dict while a refactor was in flight. That refactor is done, so the pins are gone
-and only these outcomes remain, one row per tier plus the liquidation-leverage row.
 The values they do not repeat live in the owning tests: fees in
 ``test_fee_schedule*.py``, liquidation and the run leverage in
 ``test_validation_liquidation.py``/``test_screening_liquidation.py``, the fill-tick and

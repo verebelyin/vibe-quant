@@ -94,14 +94,6 @@ def compute_natr_hourly(ind_obj: object, close: float, bar_minutes: int) -> floa
     value onto the 1h scale, so one threshold denotes the same volatility
     regime on every timeframe and every symbol (an absolute-price ATR
     threshold cannot: BTC 1m ATR ~40 USD vs SOL ~0.1 USD).
-
-    Args:
-        ind_obj: Object exposing ``.value`` (a live NT ``AverageTrueRange``).
-        close: Latest close price; non-positive -> 0.0.
-        bar_minutes: Bar length of the indicator's timeframe in minutes.
-
-    Returns:
-        1h-equivalent NATR (percent).
     """
     if close <= 0:
         return 0.0

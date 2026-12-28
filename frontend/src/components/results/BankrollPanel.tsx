@@ -338,7 +338,6 @@ export type RecommendationView =
   | { kind: "recommended"; k: number; ceiling: number | null; text: string }
   | { kind: "none"; reason: string; text: string; ceiling: number | null };
 
-/** The recommendation line: a tested row only, masked when the report is stale. */
 export function recommendationView(report: Json, freshness: string): RecommendationView {
   const rec = obj(report.recommendation);
   const ceiling = num(rec.ceiling);

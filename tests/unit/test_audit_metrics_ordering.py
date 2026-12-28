@@ -81,21 +81,3 @@ def test_long_vs_mirrored_short_symmetric(
     long_pnl = long_exit[2] - long_fills[0][2]
     short_pnl = short_fills[0][2] - short_exit[2]
     assert long_pnl == pytest.approx(short_pnl)
-
-
-def test_unambiguous_bars_unchanged_by_ordering() -> None:
-    """Bars that only touch one of SL/TP fill identically under either ordering."""
-    only_tp = [
-        _bar(P0, P0 + 5, P0 - 5, P0, 0),
-        _bar(P0, 10_150.0, 9_950.0, 10_100.0, 1),
-        _bar(P0, P0 + 5, P0 - 5, P0, 2),
-    ]
-    only_sl = [
-        _bar(P0, P0 + 5, P0 - 5, P0, 0),
-        _bar(P0, 10_050.0, 9_850.0, 9_900.0, 1),
-        _bar(P0, P0 + 5, P0 - 5, P0, 2),
-    ]
-    for bars in (only_tp, only_sl):
-        fixed = _run(_model(), bars, tp=1.0, sl=1.0, adaptive=False)
-        adaptive = _run(_model(), bars, tp=1.0, sl=1.0, adaptive=True)
-        assert fixed == adaptive

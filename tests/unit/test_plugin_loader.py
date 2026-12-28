@@ -1,18 +1,4 @@
-"""Tests for the indicator plugin auto-loader.
-
-Covers the four behaviors the P6 loader has to guarantee:
-
-1. It discovers and imports every non-underscore ``.py`` file in the
-   target plugins package.
-2. Files prefixed with an underscore are skipped.
-3. A plugin that raises on import is logged and swallowed, not raised.
-4. A plugin whose spec collides with a built-in triggers a warning
-   (but the overwrite itself is allowed, "last write wins").
-
-The tests use ``tmp_path`` + ``monkeypatch.syspath_prepend`` to mount a
-fake plugins package so the real ``vibe_quant/dsl/plugins/`` directory
-stays untouched.
-"""
+"""The indicator plugin auto-loader, on fake plugin packages under ``tmp_path``."""
 
 from __future__ import annotations
 
@@ -154,12 +140,6 @@ def test_underscore_prefixed_files_are_skipped(tmp_path: Path, monkeypatch: Monk
 def test_plugin_exception_is_logged_and_swallowed(
     tmp_path: Path, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """A plugin that raises on import must not crash the loader.
-
-    One working plugin + one broken plugin in the same directory: the
-    working one must still load, and the loader must return normally
-    with the broken plugin's error logged.
-    """
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_broken", monkeypatch)
     (pkg_dir / "broken.py").write_text("raise RuntimeError('intentional failure from test')\n")
     (pkg_dir / "working.py").write_text("MARKER = 'ok'\n")
@@ -170,8 +150,6 @@ def test_plugin_exception_is_logged_and_swallowed(
 
     assert "vibe_quant.dsl.plugins.working" in loaded
     assert "vibe_quant.dsl.plugins.broken" not in loaded
-    # Error log must mention the broken module so debugging isn't a
-    # guessing game.
     assert any("broken" in record.getMessage() for record in caplog.records), (
         "Expected a log entry referencing the broken plugin"
     )
@@ -197,8 +175,6 @@ def test_failed_plugin_is_recorded_in_load_errors(tmp_path: Path, monkeypatch: M
 
 
 def test_load_errors_are_cleared_between_runs(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """Two consecutive ``load_builtin_plugins()`` calls must not
-    accumulate errors — the second run snapshots the current state."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_clear", monkeypatch)
     (pkg_dir / "broken.py").write_text("raise RuntimeError('first')\n")
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
@@ -223,9 +199,6 @@ def test_strict_mode_reraises_plugin_load_failure(tmp_path: Path, monkeypatch: M
 
 
 def test_reload_plugins_picks_up_edited_spec(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """Edit a plugin file on disk, call ``reload_plugins()``, and the
-    updated spec must replace the previous one without re-raising a
-    collision error."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_reload", monkeypatch)
     _write_indicator_plugin(pkg_dir / "my_ind.py", "RELOAD_TEST", 10)
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
@@ -249,8 +222,6 @@ def test_reload_plugins_picks_up_edited_spec(tmp_path: Path, monkeypatch: Monkey
 
 
 def test_reload_plugins_does_not_touch_builtins(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """Built-in specs must survive a plugin reload — only
-    plugin-registered names get unregistered."""
     _install_fake_plugin_pkg(tmp_path, "_p6test_reload_builtins", monkeypatch)
     monkeypatch.delenv("VQ_PLUGINS_STRICT", raising=False)
 
@@ -403,9 +374,6 @@ def test_entry_points_load_failure_is_recorded(tmp_path: Path, monkeypatch: Monk
 
 
 def test_plugin_cannot_overwrite_builtin_silently(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    """A plugin that calls ``register_spec(spec)`` with a colliding name
-    raises KeyError and is therefore logged as a load failure — not
-    silently shadowed. The error is surfaced via ``get_load_errors()``."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_shadow", monkeypatch)
     (pkg_dir / "shadow_rsi.py").write_text(
         "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"
@@ -430,8 +398,6 @@ def test_plugin_cannot_overwrite_builtin_silently(tmp_path: Path, monkeypatch: M
     assert real_rsi is not None
     plugin_loader.load_builtin_plugins()
 
-    # The shadow plugin should have failed to load and be recorded as an
-    # error. RSI must remain the built-in.
     errors = plugin_loader.get_load_errors()
     assert any(e.module.endswith("shadow_rsi") and e.error_type == "KeyError" for e in errors), (
         f"Expected KeyError on shadow_rsi, got: {errors}"
@@ -442,8 +408,6 @@ def test_plugin_cannot_overwrite_builtin_silently(tmp_path: Path, monkeypatch: M
 def test_plugin_can_override_builtin_with_explicit_flag(
     tmp_path: Path, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """``override=True`` opts into shadowing a built-in; the registry
-    logs the override at INFO so it's auditable."""
     pkg_dir = _install_fake_plugin_pkg(tmp_path, "_p6test_override", monkeypatch)
     (pkg_dir / "override_rsi.py").write_text(
         "from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry\n"

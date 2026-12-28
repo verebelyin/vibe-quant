@@ -97,10 +97,6 @@ class EventWriter:
             self._file.write(line + "\n")
 
     def flush(self) -> None:
-        """Flush buffered writes to disk.
-
-        Thread-safe. Ensures all writes are persisted.
-        """
         with self._lock:
             if self._file is not None:
                 self._file.flush()

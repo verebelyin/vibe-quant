@@ -114,12 +114,6 @@ take_profit:
 
 
 class TestIchimokuVolsma:
-    """ICHIMOKU and VOLSMA must exist in the registry.
-
-    Post-P5 the schema validator queries ``indicator_registry`` directly,
-    so "in schema" and "in registry" collapsed to a single check.
-    """
-
     def test_ichimoku_in_registry(self) -> None:
         spec = indicator_registry.get("ICHIMOKU")
         assert spec is not None

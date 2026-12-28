@@ -457,7 +457,6 @@ def _translate_conditions(
 
     long_exit = _condition_list(conditions, "long_exit", ref_map)
     short_exit = _condition_list(conditions, "short_exit", ref_map)
-    # Generic exit applies to every direction that has entries (was dropped)
     if not long_exit and not short_exit:
         generic_exit = _condition_list(conditions, "exit", ref_map)
         if long_conds:

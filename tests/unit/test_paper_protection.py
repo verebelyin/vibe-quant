@@ -231,9 +231,6 @@ async def _repair(live: _Live, memo: RepairMemo, owned: str) -> Any:
 async def test_unprotected_position_gets_both_legs_once(
     side: OrderSide, qty: str, entry: str, percent: float, legs: list[tuple[str, ...]]
 ) -> None:
-    """R50: an adopted position with no leg gets SL + TP once, sized to it, at the
-    strategy's own levels; the report is pending until Binance accepted both, then
-    protected, and a further repair sends nothing."""
     pct = {"type": "fixed_pct", "percent": percent}
     async with _owned(_compiled(pct, pct), side, qty, entry) as live:
         owned = qty if side == OrderSide.BUY else f"-{qty}"
@@ -279,8 +276,6 @@ async def test_unprotected_position_gets_both_legs_once(
 async def test_missing_leg_is_rearmed_alone(
     resting: str, sent: tuple[str, ...], write: tuple[str, str], legs: list[tuple[str, ...]]
 ) -> None:
-    """R51: one leg rests, the other is missing: only the missing leg is submitted; the
-    resting one is untouched (no cancel, no resize)."""
     async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
         kept = _leg(live, resting, "0.400", "10500.0" if resting == "tp" else "9500.0")
         _healthy_venue(live)
@@ -300,8 +295,6 @@ async def test_missing_leg_is_rearmed_alone(
 
 @pytest.mark.parametrize("state", ["pending_cancel", "submitted"])
 async def test_unanswered_leg_sends_nothing(state: str) -> None:
-    """R52: a leg another path is cancelling (PENDING_CANCEL) or that Binance has not
-    answered (SUBMITTED): nothing is sent, the report is unresolved."""
     async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
         _leg(live, "stop", "0.400", "9500.0", state=state)
         report = await _repair(live, RepairMemo(), "0.400")
@@ -355,9 +348,6 @@ async def test_stop_goes_to_binance_without_a_local_price_check(price: str) -> N
 async def test_stop_binance_says_would_trigger_is_named_and_resent_only_at_a_new_level(
     monkeypatch: pytest.MonkeyPatch, side: OrderSide, stop: str, moved: float
 ) -> None:
-    """R53 (chief REV-B1): Binance refuses the stop with -2021 (it would trigger at
-    once): the report names it with the hand action; repairs at the same level send
-    nothing more; once the strategy's level moves the stop is sent once again."""
     async with _owned(_compiled(), side, "0.400", "10000.0") as live:
         long = side == OrderSide.BUY
         live.accepted(
@@ -395,9 +385,6 @@ async def test_stop_binance_says_would_trigger_is_named_and_resent_only_at_a_new
 
 
 async def test_leg_problem_is_alerted_again_after_the_leg_was_placed_and_lost() -> None:
-    """R4: a stop Binance refuses (-2021) is alerted once. The stop is later placed (it
-    rests) and then lost: the same problem at the same level is a NEW one and alerts again
-    (the memo forgets a leg's texts once the leg rests)."""
     async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
         _leg(live, "tp", "0.400", "10500.0")
         _healthy_venue(live)
@@ -765,8 +752,6 @@ async def test_held_delete_after_the_replacement_worked_leaves_the_old_leg_resti
 
 
 async def test_rejected_repair_leg_is_reported_and_not_resent() -> None:
-    """R56: Binance rejects the repair's stop: the report is unprotected and names the
-    venue's reason; the next repair sends nothing more for it."""
     async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
         _leg(live, "tp", "0.400", "10500.0")
         memo = RepairMemo()
@@ -847,10 +832,6 @@ async def test_restart_adoption_repairs_through_the_node(
     writes: list[tuple[str, str]],
     alert: str | None,
 ) -> None:
-    """R57: a compiled strategy restarts on an owned long 0.400; its start-up re-arm is
-    refused before the first agreeing check, which then runs the repair: both legs
-    (R50), the missing stop only (R51), nothing while a cancel is unresolved (R52), and
-    one critical alert for a stop Binance refuses as already crossed (R53, -2021)."""
     alerts: list[Any] = []
     async with _restarted(seeded, adopted, strategy=_compiled()) as (paper, live):
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
@@ -873,8 +854,6 @@ async def test_restart_adoption_rejected_leg_alerts_once(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R56 via the node: Binance rejects both repair legs: one critical alert names both,
-    nothing is sent again."""
     alerts: list[Any] = []
 
     async def adopted(live: _Live) -> None:
@@ -1000,10 +979,6 @@ async def test_atr_stop_is_still_placed_when_the_take_profit_was_rejected(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ro B1 (chief RO-B1): restart on the bot's long 0.400, ATR stop not ready, fixed TP
-    rejected by Binance. The one alert names BOTH missing legs (the TP to set by hand,
-    the stop the bot still owes); the stop's retry goes on: after the ready bars it is
-    sent (Binance rejects it here too: a second alert names it)."""
     import vibe_quant.paper.node as node_module
 
     monkeypatch.setattr(node_module, "REARM_POLL_S", 0.01)
@@ -1044,9 +1019,6 @@ async def test_refused_stop_is_not_resent_or_realerted_after_a_hold_clears(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """RO-R3 + N2: Binance refuses the repair's stop (-2021) at the first agreement: one
-    alert. An expired hold comes and clears: the repair runs again, but the stop at the
-    same level is neither re-sent nor re-alerted (one per level for the session)."""
     alerts: list[Any] = []
     async with _restarted(seeded, _adopted_with_tp_stop_would_trigger, strategy=_compiled()) as (
         paper,
@@ -1081,10 +1053,6 @@ async def test_repair_runs_once_after_a_recoverable_hold_clears(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
-    """S1 (chief #8047): the long 0.400 rests with both legs at the first agreement. An
-    expired hold begins and Binance cancels the stop: nothing is sent while held. The next
-    pass runs the repair: the bot's own position gets its stop back, once; a hand
-    position gets nothing; a halt owed during the hold closes first and no leg follows."""
     import vibe_quant.paper.node as node_module
     from vibe_quant.paper.guard import HaltReason
 

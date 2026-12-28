@@ -487,7 +487,6 @@ export function BacktestLaunchForm() {
             </div>
           </div>
 
-          {/* Sizing (vibe-quant-2gyk1.2) */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="sizing-mode">Sizing mode</Label>
@@ -598,7 +597,6 @@ export function BacktestLaunchForm() {
             )}
           </div>
 
-          {/* Liquidation (vibe-quant-2gyk1.1.10, E1) */}
           <div className="space-y-2">
             <Label htmlFor="liquidation-mode">Liquidation</Label>
             <Select
@@ -623,14 +621,12 @@ export function BacktestLaunchForm() {
             )}
           </div>
 
-          {/* Validation-only fields */}
           {mode === "validation" && (
             <div className="space-y-4 rounded-lg border border-border bg-card p-4">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-foreground">
                 Validation Settings
               </h3>
 
-              {/* Latency preset */}
               <div className="space-y-2">
                 <Label htmlFor="latency-preset">Latency Preset (tick data only)</Label>
                 <Select value={latencyPreset} onValueChange={setLatencyPreset}>
@@ -714,7 +710,6 @@ export function BacktestLaunchForm() {
             </div>
           )}
 
-          {/* BNB fee discount (screening + validation; vibe-quant-t1ee0) */}
           <div className="flex items-center gap-2">
             <Checkbox
               id="bnb-discount"
@@ -727,9 +722,7 @@ export function BacktestLaunchForm() {
           </div>
         </div>
 
-        {/* Right column */}
         <div className={sectionClass}>
-          {/* Symbol multi-select */}
           <div>
             <div className="mb-2 flex items-center justify-between">
               <Label>Symbols ({selectedSymbols.length} selected)</Label>
@@ -764,7 +757,6 @@ export function BacktestLaunchForm() {
             </div>
           </div>
 
-          {/* Preflight check */}
           <div>
             <Button
               type="button"
@@ -779,7 +771,6 @@ export function BacktestLaunchForm() {
             </Button>
           </div>
 
-          {/* Preflight results */}
           {coverageResult && (
             <PreflightStatus
               coverage={coverageResult}
@@ -788,7 +779,6 @@ export function BacktestLaunchForm() {
             />
           )}
 
-          {/* Launch button */}
           <div>
             <Button
               type="button"
@@ -802,7 +792,6 @@ export function BacktestLaunchForm() {
             </Button>
           </div>
 
-          {/* Launch success */}
           {launchResult && (
             <div className="rounded-md border border-green-600 bg-green-600/10 p-4">
               <p className="text-sm font-medium text-green-600">Backtest launched successfully!</p>

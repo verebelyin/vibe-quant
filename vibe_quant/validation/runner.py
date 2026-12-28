@@ -199,17 +199,6 @@ def _resolve_config_params(
     The split and the resolver live in
     :func:`~vibe_quant.screening.nt_runner.resolve_run_strategy_params`, shared with the
     screening CLI and the API launch precheck.
-
-    Args:
-        params: The run's stored ``parameters``.
-        config_fields: The compiled config's ``__struct_fields__``.
-
-    Returns:
-        The overrides, keyed by compiled config field.
-
-    Raises:
-        ValidationRunnerError: An override matches no compiled config field, or two
-            overrides map to the same one.
     """
     from vibe_quant.screening.nt_runner import (
         UnknownStrategyParamError,

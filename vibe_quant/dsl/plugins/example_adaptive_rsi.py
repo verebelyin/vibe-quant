@@ -164,10 +164,6 @@ def _lookback(params: dict[str, object]) -> int:
     return int_param(params, "period", 14) * 2
 
 
-# ---------------------------------------------------------------------------
-# Register the spec — this is the entire "plugin contract".
-# ---------------------------------------------------------------------------
-
 indicator_registry.register_spec(
     IndicatorSpec(
         name="ADAPTIVE_RSI",

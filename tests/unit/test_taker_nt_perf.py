@@ -1,7 +1,5 @@
 """TAKER_IMBALANCE on the NT path: per-bar scalar lookup, values bit-equal to the vector form.
 
-The generated ``_update_pta_indicators`` used to build a DataFrame and a Series per bar
-(~190 us/bar). A flagged ``asof_context`` spec now reads one scalar, ``compute_fn.asof_scalar``.
 Every value here is compared BITWISE (NaN included) against ``taker_imbalance_asof``, the
 vectorised reference, through the real generated ``_feed_pta_buffer``.
 """

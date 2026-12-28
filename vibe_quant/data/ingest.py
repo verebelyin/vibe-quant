@@ -1166,11 +1166,6 @@ def ingest_funding_intervals(
     A month that 404s (not published) inserts nothing and therefore still has
     no interval rows, so the next run retries it.
 
-    Args:
-        symbol: Trading symbol.
-        archive: Raw data archive.
-        verbose: Print progress messages.
-        now: Reference "today" (defaults to the current UTC time).
 
     Returns:
         Number of interval rows inserted. 0 when the archive holds no funding
@@ -1220,19 +1215,7 @@ def ingest_funding_rates(
     archive: RawDataArchive | None = None,
     verbose: bool = True,
 ) -> int:
-    """Ingest funding rate history for a symbol.
-
-    Args:
-        symbol: Trading symbol.
-        years: Number of years of history (used if start_date not given).
-        start_date: Explicit start date (overrides years).
-        end_date: Explicit end date (defaults to now).
-        archive: Raw data archive.
-        verbose: Print progress messages.
-
-    Returns:
-        Number of funding rates archived.
-    """
+    """Ingest funding rate history for a symbol."""
     if archive is None:
         archive = RawDataArchive()
 
@@ -1281,18 +1264,6 @@ def ingest_detail_data(
     Note: Binance Vision monthly archives don't include sub-minute data,
     so this always uses the REST API. Download times are significantly
     longer than 1m data (12x for 5s, 60x for 1s).
-
-    Args:
-        symbol: Trading symbol (e.g., 'BTCUSDT').
-        interval: Sub-minute interval ('1s' or '5s').
-        start_date: Start date (required).
-        end_date: End date (defaults to now).
-        archive: Raw data archive (created if not provided).
-        catalog: Catalog manager (created if not provided).
-        verbose: Print progress messages.
-
-    Returns:
-        Dict with counts: {'klines_fetched': N, 'klines_inserted': N, 'bars': N}
     """
     if interval not in ("1s", "5s"):
         msg = f"Detail interval must be '1s' or '5s', got '{interval}'"
@@ -1629,16 +1600,6 @@ def rebuild_from_archive(
 
     Deletes existing catalog and recreates it from archived klines, holding
     ``catalog_write_lock`` throughout.
-
-    Args:
-        catalog_path: Path to catalog directory. Uses default if not specified.
-        verbose: Print progress messages.
-
-    Returns:
-        Dict mapping symbol to bar counts.
-
-    Raises:
-        OSError: ``catalog_path`` is a symlink.
     """
     catalog_path = catalog_path or DEFAULT_CATALOG_PATH
     # a worktree's data/catalog links to the shared catalog other agents read unlocked
@@ -3029,7 +2990,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "(their 1m and MARK are not touched)",
     )
 
-    # Accept-gap: record a dated, evidenced exchange outage the probe confirms
     accept_parser = subparsers.add_parser(
         "accept-gap",
         help="Record a dated, evidenced exchange gap (Vision 404 + REST empty) so "

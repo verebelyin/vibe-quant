@@ -259,8 +259,6 @@ async def test_late_initial_checkpoint_keeps_a_channel_block(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Checkpoint and drain both hang: the late save lifts only its own block; entries
-    resume once the command channel answers too."""
     monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
     hold_checkpoint, hold_drain = threading.Event(), threading.Event()
     _slow_checkpoint(monkeypatch, hold_checkpoint)

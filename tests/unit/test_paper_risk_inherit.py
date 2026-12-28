@@ -722,8 +722,6 @@ async def test_inherited_streak_halts_with_hint_and_own_streak_does_not(
     fake_tradingnode: type[_FakeTradingNode],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P-R8: a losing-streak halt on inherited risk names the source; on the node's own
-    risk it does not."""
     streak = _full_risk(
         high_water_mark="10000",
         day="2026-01-01",
@@ -786,8 +784,6 @@ async def test_same_trader_other_environment_carries_nothing(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """P-R7: trader X on testnet, then trader X on live (same key): no risk, no halt,
-    and the ignored row is named for the operator."""
     _put(seeded["db"], "PAPER-007", risk=_risk(), halt="manual", message="M", state="halted")
     node, events = _node(seeded, testnet=False)
     with caplog.at_level(logging.WARNING):

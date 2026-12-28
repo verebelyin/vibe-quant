@@ -411,17 +411,7 @@ def compute_overtrade_penalty(total_trades: int, timeframe: str | None = None) -
 
 
 def compute_complexity_penalty(num_genes: int) -> float:
-    """Compute Occam's razor complexity penalty.
-
-    Penalty = 0.02 * (num_genes - 2) for num_genes > 2.
-    Clamped to [0, 0.1].
-
-    Args:
-        num_genes: Total number of genes (entry + exit).
-
-    Returns:
-        Penalty value in [0, 0.1].
-    """
+    """Compute Occam's razor complexity penalty."""
     if num_genes <= COMPLEXITY_FREE_GENES:
         return 0.0
     penalty = COMPLEXITY_PENALTY_PER_GENE * (num_genes - COMPLEXITY_FREE_GENES)

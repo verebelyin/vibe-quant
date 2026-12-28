@@ -146,14 +146,6 @@ def create_venue_config_for_validation(
     because NT defers orders to the next bar regardless of actual delay.
     Instead we use a probabilistic synthetic order book plus stricter
     limit-touch fills to introduce moderate degradation without full-bar lag.
-
-    Args:
-        starting_balance_usdt: Starting balance.
-        default_leverage: Default leverage.
-        latency_preset: Latency preset for execution delays. None = no latency.
-
-    Returns:
-        VenueConfig for validation.
     """
     # With a latency model, keep market fills optimistic and let the latency path
     # plus post-fill SPEC slippage provide degradation. Without latency (sub-5m),
@@ -262,8 +254,6 @@ def _create_importable_fill_model_config(
         if not isinstance(fill_cfg, ScreeningFillModelConfig):
             fill_cfg = ScreeningFillModelConfig()
 
-        # For standard FillModel, use the built-in FillModelConfig
-        # BacktestVenueConfig will handle this internally
         return ImportableFillModelConfig(
             fill_model_path="nautilus_trader.backtest.models:FillModel",
             config_path="nautilus_trader.config:FillModelConfig",

@@ -218,9 +218,6 @@ class TestWindowGeneration:
         )
         wfa = WalkForwardAnalysis(config=cfg)
 
-        # 360 days = 12 months
-        # Window = 90 IS + 30 OOS = 120 days
-        # Starting positions: 0, 30, 60, 90, 120, 150, 180, 210 (240 would exceed)
         # Each needs 120 days from start
         # Position 0: needs days 0-119 -> OOS ends at 119
         # Position 210: needs days 210-329 -> OOS ends at 329 (within 359)

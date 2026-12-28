@@ -43,7 +43,6 @@ def _daily_bars(n: int, price: float = 100.0) -> list[OHLCBar]:
 
 class TestSimulateSingleRun:
     def test_tp_hit(self):
-        """SHORT trade hits TP when price drops enough."""
         # Entry at 100, TP at 5% → exit at 95
         prices = [100.0, 99.0, 97.0, 94.0, 93.0]
         bars = _make_bars(prices, spread=0.5)
@@ -55,7 +54,6 @@ class TestSimulateSingleRun:
         assert trades[0].exit_price == pytest.approx(95.0, abs=0.01)
 
     def test_sl_hit(self):
-        """SHORT trade hits SL when price rises enough."""
         # Entry at 100, SL at 2% → exit at 102
         prices = [100.0, 101.0, 102.5, 103.0]
         bars = _make_bars(prices, spread=0.1)
@@ -66,7 +64,6 @@ class TestSimulateSingleRun:
         assert trades[0].hit_tp is False
 
     def test_non_overlapping(self):
-        """Trades should not overlap — next entry must be after previous exit."""
         # Two entries at idx 0 and 1, but trade from idx 0 takes multiple bars
         prices = [100.0, 99.0, 98.0, 97.0, 96.0, 94.0]
         bars = _make_bars(prices, spread=0.1)
@@ -76,7 +73,6 @@ class TestSimulateSingleRun:
         assert len(trades) == 1
 
     def test_fees_reduce_pnl(self):
-        """Fees should reduce trade PnL."""
         prices = [100.0, 94.0]  # TP hit instantly
         bars = _make_bars(prices, spread=0.1)
         entries = np.array([0])

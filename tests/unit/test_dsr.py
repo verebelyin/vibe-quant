@@ -140,10 +140,7 @@ class TestSharpeVariance:
 
 
 class TestDSRCalculation:
-    """Tests for full DSR calculation."""
-
     def test_high_sharpe_single_trial_significant(self, dsr: DeflatedSharpeRatio) -> None:
-        """High Sharpe with single trial should be significant."""
         result = dsr.calculate(
             observed_sharpe=3.0,  # Very high
             num_trials=1,  # No multiple testing
@@ -155,7 +152,6 @@ class TestDSRCalculation:
         assert result.p_value < 0.01
 
     def test_low_sharpe_many_trials_not_significant(self, dsr: DeflatedSharpeRatio) -> None:
-        """Low Sharpe from many trials with few observations -> not significant."""
         result = dsr.calculate(
             observed_sharpe=0.15,
             num_trials=10000,
@@ -167,7 +163,6 @@ class TestDSRCalculation:
         assert result.p_value > 0.05
 
     def test_negative_sharpe_not_significant(self, dsr: DeflatedSharpeRatio) -> None:
-        """Negative Sharpe is never significant."""
         result = dsr.calculate(
             observed_sharpe=-0.5,
             num_trials=10,
@@ -179,7 +174,6 @@ class TestDSRCalculation:
     def test_deflated_sharpe_below_zero_when_sr_below_expected(
         self, dsr: DeflatedSharpeRatio
     ) -> None:
-        """Deflated Sharpe < 0 when observed < expected max."""
         result = dsr.calculate(
             observed_sharpe=0.05,
             num_trials=10000,

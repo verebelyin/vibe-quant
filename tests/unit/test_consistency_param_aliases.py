@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.unit.test_consistency_dsl_identity import _stored_dsl
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.translator import translate_dsl_config
 from vibe_quant.validation.consistency import assess_consistency, lookup_screening_reference
@@ -35,15 +36,7 @@ DSL_NAME = "consistency_alias_probe"
 
 
 def _dsl() -> dict[str, object]:
-    return {
-        "name": DSL_NAME,
-        "timeframe": "1m",
-        "indicators": {"rsi": {"type": "RSI", "period": 14}},
-        "entry_conditions": {"long": ["rsi < 30"]},
-        "exit_conditions": {"long": ["rsi > 70"]},
-        "stop_loss": {"type": "fixed_pct", "percent": 2.0},
-        "take_profit": {"type": "risk_reward", "risk_reward_ratio": 2.5},
-    }
+    return {**_stored_dsl(), "name": DSL_NAME}
 
 
 @pytest.fixture

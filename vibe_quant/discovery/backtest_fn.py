@@ -591,14 +591,10 @@ class NTBacktestFn:
                 }
                 for sym, r in zip(symbols, results, strict=True)
             },
-            # Fee-drag flows are SUMMED over symbols (bd vibe-quant-2gyk1.4);
-            # days is the shared window span, never summed across symbols.
             **_sum_fee_fields(results),
             # Report-only: summed over symbols, with each symbol's own count kept
             # in ``symbol_results`` (R3).
             **_sum_liquidation_fields(results),
-            # Each symbol is its own account, so the summed fees are annualized
-            # against the SUMMED equity (bd vibe-quant-2gyk1.4).
             "starting_balance": sum(float(r.get("starting_balance", 0.0)) for r in results),
             "days": max(int(r.get("days", 0)) for r in results),
         }
