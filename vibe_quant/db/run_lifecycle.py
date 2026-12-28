@@ -22,8 +22,6 @@ logger = logging.getLogger(__name__)
 
 
 class JobStatus(StrEnum):
-    """Job status enum."""
-
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -43,10 +41,6 @@ _OPEN = ("pending", "running")
 _FAIL_JOB_SQL = (
     "UPDATE background_jobs SET status = 'failed', completed_at = datetime('now'), "
     "error_message = ? WHERE run_id = ?"
-)
-_FAIL_RUN_SQL = (
-    "UPDATE backtest_runs SET status = 'failed', completed_at = datetime('now'), "
-    "error_message = ? WHERE id = ?"
 )
 
 
@@ -176,20 +170,15 @@ def claim(conn: sqlite3.Connection, run_id: int, pid: int, identity: str | None)
                 "Refusing to trade: cannot read this process's start time "
                 f"(pid {pid}), so stop/kill could not verify it"
             )
-            for sql in (_FAIL_JOB_SQL, _FAIL_RUN_SQL):
-                conn.execute(sql, (refusal, run_id))
+            conn.execute(_FAIL_JOB_SQL, (refusal, run_id))
+            fail_orphan_run(conn, run_id, refusal)
             conn.commit()
             return refusal
         if refusal is not None:
             conn.rollback()
             return refusal
-        conn.execute(
-            """UPDATE background_jobs
-                       SET pid = ?, pid_start_time = ?, status = 'running',
-                           heartbeat_at = datetime('now')
-                       WHERE run_id = ?""",
-            (pid, identity, run_id),
-        )
+        assert identity is not None
+        claim_job_row(conn, run_id, pid, identity)
         conn.execute(
             "UPDATE backtest_runs SET pid = ?, heartbeat_at = datetime('now') WHERE id = ?",
             (pid, run_id),
@@ -341,13 +330,7 @@ def heartbeat(conn: sqlite3.Connection, run_id: int, *, job: bool, run: bool) ->
                    WHERE run_id = ?""",
             (run_id,),
         )
-    if run and job:
-        conn.execute(
-            """UPDATE backtest_runs SET heartbeat_at = datetime('now')
-                   WHERE id = ?""",
-            (run_id,),
-        )
-    elif run:
+    if run:
         conn.execute(
             "UPDATE backtest_runs SET heartbeat_at = datetime('now') WHERE id = ?",
             (run_id,),
@@ -363,12 +346,6 @@ def set_run_status(
     error_message: str | None,
 ) -> None:
     """Update backtest run status (caller holds the lock).
-
-    Args:
-        run_id: Run ID.
-        status: New status (pending, running, completed, failed).
-        pid: Process ID if running.
-        error_message: Error message if failed.
 
     ``running`` is monotonic: it only opens a pending/running run. A terminal
     run (failed/completed/cancelled/killed) keeps its status, pid and error —

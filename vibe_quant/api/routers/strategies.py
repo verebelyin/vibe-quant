@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,8 +18,6 @@ from vibe_quant.api.schemas.strategy import (
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.schema import check_strategy_indicator_params
 from vibe_quant.strategies.templates._metadata import list_template_payloads
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 

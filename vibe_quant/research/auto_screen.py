@@ -14,6 +14,8 @@ import signal
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from vibe_quant.metrics import finite_or_none
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -41,10 +43,9 @@ def _default_window(timeframe: str) -> tuple[str, str] | None:
 
     A wall-clock window silently runs past the end of downloaded data
     (0 trades, reported as success). Clamp the end to the last catalog bar;
-    return None when there is no data at all so the caller can fail loudly.
+    return None when there is no data at all, or the catalog cannot be read, so
+    the caller can fail loudly.
     """
-    today = datetime.now(tz=UTC).date()
-    end = today
     try:
         from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH, CatalogManager
 
@@ -53,15 +54,27 @@ def _default_window(timeframe: str) -> tuple[str, str] | None:
         )
         if date_range is None:
             return None
-        end = min(today, date_range[1].date())
-    except Exception:  # noqa: BLE001 — clamping is best-effort
-        logger.warning("auto_screen: could not read catalog coverage, using today")
+        end = min(datetime.now(tz=UTC).date(), date_range[1].date())
+    except Exception:  # noqa: BLE001 — a raise would abort the scrape
+        logger.warning("auto_screen: could not read catalog coverage")
+        return None
     start = end - timedelta(days=DEFAULT_LOOKBACK_DAYS)
     return start.isoformat(), end.isoformat()
 
 
 def _now_iso() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="seconds")
+
+
+def _record_failure(sm: StateManager, extraction_id: int, run_id: int | None, error: str) -> None:
+    sm.update_extraction_screen_results(
+        extraction_id,
+        screen_sharpe=None,
+        screen_status="failed",
+        screen_run_id=run_id,
+        screen_error=error,
+        screen_completed_at=_now_iso(),
+    )
 
 
 def auto_screen_extraction(
@@ -83,14 +96,7 @@ def auto_screen_extraction(
     except Exception as e:  # noqa: BLE001
         msg = f"DSL invalid: {type(e).__name__}: {e}"
         logger.warning("auto_screen: %s (extraction %s)", msg, extraction_id)
-        sm.update_extraction_screen_results(
-            extraction_id,
-            screen_sharpe=None,
-            screen_status="failed",
-            screen_run_id=None,
-            screen_error=msg,
-            screen_completed_at=_now_iso(),
-        )
+        _record_failure(sm, extraction_id, None, msg)
         return
 
     tf_value = dsl_dict.get("timeframe", DEFAULT_TIMEFRAME)
@@ -100,14 +106,7 @@ def auto_screen_extraction(
     if window is None:
         msg = f"no {timeframe} catalog data for {DEFAULT_SYMBOLS[0]}"
         logger.warning("auto_screen: %s (extraction %s)", msg, extraction_id)
-        sm.update_extraction_screen_results(
-            extraction_id,
-            screen_sharpe=None,
-            screen_status="failed",
-            screen_run_id=None,
-            screen_error=msg,
-            screen_completed_at=_now_iso(),
-        )
+        _record_failure(sm, extraction_id, None, msg)
         return
     start_date, end_date = window
 
@@ -126,14 +125,7 @@ def auto_screen_extraction(
     except _ScreenTimeout:
         logger.warning("auto_screen: timeout for extraction %s (run %d)", extraction_id, run_id)
         sm.update_backtest_run_status(run_id, "failed", error_message="auto-screen timeout")
-        sm.update_extraction_screen_results(
-            extraction_id,
-            screen_sharpe=None,
-            screen_status="failed",
-            screen_run_id=run_id,
-            screen_error="timeout",
-            screen_completed_at=_now_iso(),
-        )
+        _record_failure(sm, extraction_id, run_id, "timeout")
         return
     except Exception as e:  # noqa: BLE001
         msg = f"{type(e).__name__}: {e}"
@@ -144,14 +136,7 @@ def auto_screen_extraction(
             msg,
         )
         sm.update_backtest_run_status(run_id, "failed", error_message=msg)
-        sm.update_extraction_screen_results(
-            extraction_id,
-            screen_sharpe=None,
-            screen_status="failed",
-            screen_run_id=run_id,
-            screen_error=msg,
-            screen_completed_at=_now_iso(),
-        )
+        _record_failure(sm, extraction_id, run_id, msg)
         return
 
     # Close out the run row — auto-screen previously left these 'pending'
@@ -159,12 +144,12 @@ def auto_screen_extraction(
     sm.update_backtest_run_status(run_id, "completed")
     sm.update_extraction_screen_results(
         extraction_id,
-        screen_sharpe=_finite_or_none(metrics.sharpe_ratio),
+        screen_sharpe=finite_or_none(metrics.sharpe_ratio),
         screen_status="done",
         screen_run_id=run_id,
-        screen_pf=_finite_or_none(metrics.profit_factor),
-        screen_max_dd=_finite_or_none(metrics.max_drawdown),
-        screen_return=_finite_or_none(metrics.total_return),
+        screen_pf=finite_or_none(metrics.profit_factor),
+        screen_max_dd=finite_or_none(metrics.max_drawdown),
+        screen_return=finite_or_none(metrics.total_return),
         screen_trades=int(metrics.total_trades) if metrics.total_trades is not None else None,
         screen_completed_at=_now_iso(),
     )
@@ -234,18 +219,3 @@ def _alarm(seconds: int) -> Iterator[None]:
         signal.alarm(0)
         with contextlib.suppress(ValueError, TypeError):
             signal.signal(signal.SIGALRM, prev)
-
-
-def _finite_or_none(value: float | int | None) -> float | None:
-    """NTScreeningRunner uses ±inf as sentinels for runner errors; surface as None."""
-    if value is None:
-        return None
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return None
-    if v != v:  # NaN
-        return None
-    if v in (float("inf"), float("-inf")):
-        return None
-    return v

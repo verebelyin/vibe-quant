@@ -41,6 +41,27 @@ router = APIRouter(prefix="/api/data", tags=["data"])
 _INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
 
 
+def _parse_date_ms(value: str, label: str) -> int:
+    """UTC midnight of a ``YYYY-MM-DD`` query date, in epoch milliseconds."""
+    try:
+        return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {label} date: {exc}") from exc
+
+
+def _kline_where(symbol: str, start: str | None, end: str | None) -> tuple[str, list[object]]:
+    """WHERE clause and params for *symbol*'s 1m klines, bounded by optional dates."""
+    conditions = ["symbol = ?", "interval = '1m'"]
+    params: list[object] = [symbol]
+    if start:
+        conditions.append("open_time >= ?")
+        params.append(_parse_date_ms(start, "start"))
+    if end:
+        conditions.append("open_time < ?")
+        params.append(_parse_date_ms(end, "end"))
+    return " AND ".join(conditions), params
+
+
 def _next_data_run_id() -> int:
     """Generate a unique negative run_id for data jobs.
 
@@ -49,13 +70,6 @@ def _next_data_run_id() -> int:
     normal concurrency.
     """
     return -int(time.time() * 1_000_000)
-
-
-def _parse_interval_minutes(interval: str) -> int:
-    """Convert interval string to minutes."""
-    if interval in _INTERVAL_MINUTES:
-        return _INTERVAL_MINUTES[interval]
-    return 1
 
 
 CatMgr = Annotated[CatalogManager, Depends(get_catalog_manager)]
@@ -78,9 +92,6 @@ def _dir_size(path: str) -> int:
     return total
 
 
-# --- Storage status ---
-
-
 @router.get("/status", response_model=DataStatusResponse)
 def data_status() -> DataStatusResponse:
     from vibe_quant.data.archive import DEFAULT_ARCHIVE_PATH
@@ -99,9 +110,6 @@ def data_status() -> DataStatusResponse:
     )
 
 
-# --- Coverage ---
-
-
 @router.get("/coverage", response_model=DataCoverageResponse)
 def data_coverage(catalog: CatMgr) -> DataCoverageResponse:
     archive = _get_archive()
@@ -114,7 +122,7 @@ def data_coverage(catalog: CatMgr) -> DataCoverageResponse:
             min_time,
             max_time,
             funding_rate_count,
-        ) in archive.get_coverage_rows("1m"):
+        ) in archive.get_coverage_rows():
             start_date = ""
             end_date = ""
             if min_time is not None and max_time is not None:
@@ -168,18 +176,12 @@ def list_supported_symbols() -> list[str]:
     return list(SUPPORTED_SYMBOLS)
 
 
-# --- Ingest preview ---
-
-
 @router.post("/ingest/preview", response_model=IngestPreviewResponse)
 def ingest_preview(body: IngestRequest) -> IngestPreviewResponse:
     from vibe_quant.data.ingest import get_download_preview
 
-    try:
-        start_dt = datetime.strptime(body.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
-        end_dt = datetime.strptime(body.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {exc}") from exc
+    start_dt = datetime.strptime(body.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
+    end_dt = datetime.strptime(body.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
 
     preview = get_download_preview(body.symbols, start_dt, end_dt)
     total = len(preview)
@@ -252,9 +254,6 @@ async def start_ingest(body: IngestRequest, jobs: JobMgr) -> dict[str, object]:
     }
 
 
-# --- Update (background job) ---
-
-
 @router.post("/update", status_code=202)
 async def start_update(jobs: JobMgr) -> dict[str, object]:
     # the hook advances the shadow rows of THIS state DB, never the CLI default (R40)
@@ -265,17 +264,11 @@ async def start_update(jobs: JobMgr) -> dict[str, object]:
     return {"status": "started", "job_id": job_id, "pid": pid}
 
 
-# --- Rebuild catalog ---
-
-
 @router.post("/rebuild", status_code=202)
 async def rebuild_catalog(jobs: JobMgr) -> dict[str, object]:
     job_id, pid = _start_data_job(jobs, "catalog_rebuild", "rebuild", ["rebuild", "--from-archive"])
     logger.info("catalog rebuild started job_id=%d pid=%d", job_id, pid)
     return {"status": "started", "job_id": job_id, "pid": pid}
-
-
-# --- Browse OHLCV data ---
 
 
 @router.get("/browse/{symbol}", response_model=BrowseDataResponse)
@@ -287,23 +280,7 @@ def browse_data(
 ) -> BrowseDataResponse:
     archive = _get_archive()
     try:
-        start_ts: int | None = None
-        end_ts: int | None = None
-
-        if start:
-            try:
-                start_ts = int(
-                    datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid start date: {exc}") from exc
-        if end:
-            try:
-                end_ts = int(
-                    datetime.strptime(end, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid end date: {exc}") from exc
+        where, params = _kline_where(symbol, start, end)
 
         if interval not in _INTERVAL_MINUTES:
             raise HTTPException(
@@ -312,17 +289,6 @@ def browse_data(
             )
         interval_minutes = _INTERVAL_MINUTES[interval]
         bucket_ms = interval_minutes * 60 * 1000
-
-        # Build WHERE clause
-        conditions = ["symbol = ?", "interval = '1m'"]
-        params: list[object] = [symbol]
-        if start_ts is not None:
-            conditions.append("open_time >= ?")
-            params.append(start_ts)
-        if end_ts is not None:
-            conditions.append("open_time < ?")
-            params.append(end_ts)
-        where = " AND ".join(conditions)
 
         # Single ordered scan, resample in Python (cursor streaming avoids full materialization)
         sql = f"""
@@ -379,9 +345,6 @@ def browse_data(
         archive.close()
 
 
-# --- Indicator computation ---
-
-
 @router.get("/indicators/{symbol}", response_model=IndicatorsResponse)
 def compute_indicators_endpoint(
     symbol: str,
@@ -396,7 +359,6 @@ def compute_indicators_endpoint(
 
     from vibe_quant.data.indicator_compute import compute_indicators
 
-    # Parse indicators JSON
     try:
         indicator_configs: list[dict[str, object]] = json.loads(indicators)
     except json.JSONDecodeError as exc:
@@ -413,37 +375,12 @@ def compute_indicators_endpoint(
 
     archive = _get_archive()
     try:
-        start_ts: int | None = None
-        end_ts: int | None = None
-        if start:
-            try:
-                start_ts = int(
-                    datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid start date: {exc}") from exc
-        if end:
-            try:
-                end_ts = int(
-                    datetime.strptime(end, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid end date: {exc}") from exc
+        where, params = _kline_where(symbol, start, end)
 
         interval_minutes = _INTERVAL_MINUTES[interval]
         bucket_ms = interval_minutes * 60 * 1000
 
         # Fetch 1m candles
-        conditions = ["symbol = ?", "interval = '1m'"]
-        params: list[object] = [symbol]
-        if start_ts is not None:
-            conditions.append("open_time >= ?")
-            params.append(start_ts)
-        if end_ts is not None:
-            conditions.append("open_time < ?")
-            params.append(end_ts)
-        where = " AND ".join(conditions)
-
         sql = f"""
             SELECT open_time, open, high, low, close, volume
             FROM raw_klines
@@ -455,10 +392,8 @@ def compute_indicators_endpoint(
         if not rows:
             return IndicatorsResponse(symbol=symbol, interval=interval, series=[])
 
-        # Build DataFrame
         raw_df = pd.DataFrame(rows, columns=["open_time", "open", "high", "low", "close", "volume"])
 
-        # Aggregate to requested interval if > 1m
         if interval_minutes > 1:
             raw_df["bucket"] = (raw_df["open_time"] // bucket_ms) * bucket_ms
             df = (
@@ -485,9 +420,6 @@ def compute_indicators_endpoint(
         )
     finally:
         archive.close()
-
-
-# --- Data quality ---
 
 
 def _iso_ms(ts: int) -> str:
@@ -553,9 +485,6 @@ def data_quality(symbol: str) -> DataQualityResponse:
     )
 
 
-# --- Download history ---
-
-
 @router.get("/history")
 def download_history(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, object]]:
     archive = _get_archive()
@@ -580,16 +509,8 @@ def download_history(limit: int = Query(default=50, ge=1, le=200)) -> list[dict[
         for r in rows:
             min_ts = r[2]
             max_ts = r[3]
-            start_date = (
-                datetime.fromtimestamp(min_ts / 1000, tz=UTC).strftime("%Y-%m-%d")
-                if min_ts
-                else None
-            )
-            end_date = (
-                datetime.fromtimestamp(max_ts / 1000, tz=UTC).strftime("%Y-%m-%d")
-                if max_ts
-                else None
-            )
+            start_date = datetime.fromtimestamp(min_ts / 1000, tz=UTC).strftime("%Y-%m-%d")
+            end_date = datetime.fromtimestamp(max_ts / 1000, tz=UTC).strftime("%Y-%m-%d")
             result.append(
                 {
                     "symbol": r[0],

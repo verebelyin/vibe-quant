@@ -28,9 +28,7 @@ Each checker mirrors the window its own runtime resolves:
   ``dsl_config`` (``screening/__main__.py`` picks the override the same way).
 
 The data layer is imported lazily: a launch that needs neither ticks nor context
-aux data imports nothing new. A screening DSL the runner itself cannot parse is
-not a data problem — the check is skipped (logged at INFO) and the run fails at
-runtime exactly as today (M14).
+aux data imports nothing new.
 
 :func:`precheck_screening_params` / :func:`precheck_validation_params` answer the
 same way (422 before the run row) for the other launch problem: a top-level strategy
@@ -42,7 +40,7 @@ runs). A DSL that does not parse/compile skips the check the same way.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from fastapi import HTTPException
 
@@ -82,8 +80,9 @@ def precheck_screening_data(
     symbols: Sequence[str],
     start_date: str,
     end_date: str,
-    strategy_name: str = "strategy",
-    parameters: dict[str, object] | None = None,
+    *,
+    strategy_name: str,
+    parameters: dict[str, object],
 ) -> None:
     """422 unless a screening launch's fill ticks and context aux data cover the window.
 
@@ -227,10 +226,8 @@ def _pool_names(indicator_pool: Sequence[str] | None) -> list[str]:
 
 def _dsl_indicator_types(dsl_dict: dict[str, object]) -> list[str]:
     """The indicator types a strategy uses, as the screening runner preflights them."""
-    indicators = dsl_dict.get("indicators")
-    if not isinstance(indicators, dict):
-        return []
-    return [str(spec.get("type", "")) for spec in indicators.values() if isinstance(spec, dict)]
+    indicators = cast("dict[str, dict[str, object]]", dsl_dict["indicators"])
+    return [str(spec["type"]) for spec in indicators.values()]
 
 
 def _check_fill_ticks(

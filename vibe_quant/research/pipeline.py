@@ -49,14 +49,13 @@ class ScrapeSummary:
 def _build_source(
     source_name: str,
     sm: StateManager,
-    source_kwargs: dict[str, object] | None = None,
 ) -> object:
     load_builtin_sources()
     cls = get_source(source_name)
-    kwargs: dict[str, object] = dict(source_kwargs or {})
+    kwargs: dict[str, object] = {}
     if source_name == "reddit":
         saved = sm.get_research_subreddits("reddit")
-        if saved and "subreddits" not in kwargs:
+        if saved:
             kwargs["subreddits"] = saved
     return cls(**kwargs)  # each source supplies its own env-driven defaults
 
@@ -68,7 +67,6 @@ def run_scrape(
     limit: int,
     extract_fn: ExtractFn | None = None,
     scrape_run_id: int | None = None,
-    source_kwargs: dict[str, object] | None = None,
 ) -> ScrapeSummary:
     """Run one scrape pass and return a summary.
 
@@ -78,17 +76,14 @@ def run_scrape(
     optionally invokes `extract_fn` per archived item, and finalizes the run row.
 
     Args:
-        sm: A `StateManager` already pointed at the right DB.
-        source_name: Registered source name (e.g., `"reddit"`).
-        limit: Per-source cap on items to scrape.
-        extract_fn: Optional callable `(item: RawItem, item_id: int) -> ExtractionResult`.
+        extract_fn: Optional extractor called per archived item.
             If `None`, items land at `extraction_status='pending'`.
         scrape_run_id: When set, adopt this existing row instead of creating
             a new one. The caller is responsible for the row's existence.
     """
     # Build the source up-front so unknown name / missing creds / config
     # errors don't leave an orphan scrape_run row in the DB.
-    source = _build_source(source_name, sm, source_kwargs)
+    source = _build_source(source_name, sm)
 
     pid = os.getpid()
     if scrape_run_id is None:
@@ -97,8 +92,6 @@ def run_scrape(
             "limit": limit,
             "extract": extract_fn is not None,
         }
-        if source_kwargs:
-            config["source_kwargs"] = source_kwargs
         scrape_run_id = sm.create_scrape_run(
             source=source_name,
             pid=pid,
@@ -196,7 +189,6 @@ def run_scrape(
     finally:
         stop_event.set()
         hb_thread.join(timeout=HEARTBEAT_INTERVAL_SECONDS + 1)
-        # restore signal handlers
         for sig, prev in prev_handlers.items():
             with contextlib.suppress(ValueError, TypeError):
                 signal.signal(sig, prev)  # type: ignore[arg-type]
@@ -263,10 +255,5 @@ def persist_extractions(
         if result.status == "parsed" and result.parsed_dsl_json:
             _auto_screen.auto_screen_extraction(sm, extraction_id, result.parsed_dsl_json)
     item_statuses = [_ITEM_STATUS_MAP.get(r.status, "failed") for r in results]
-    rolled = min(item_statuses, key=lambda s: _ITEM_STATUS_PRIORITY.get(s, 99))
+    rolled = min(item_statuses, key=lambda s: _ITEM_STATUS_PRIORITY[s])
     sm.update_research_item_status(item_id, rolled)
-
-
-def persist_extraction(sm: StateManager, item_id: int, result: ExtractionResult) -> None:
-    """Back-compat single-result wrapper. Prefer ``persist_extractions``."""
-    persist_extractions(sm, item_id, [result])

@@ -165,22 +165,6 @@ class JobStatusResponse(BaseModel):
     is_stale: bool
 
 
-class HeartbeatRequest(BaseModel):
-    run_id: int
-
-
-class TradesBatchRequest(BaseModel):
-    trades: list[dict[str, object]]
-
-
-class SweepResultsBatchRequest(BaseModel):
-    results: list[dict[str, object]]
-
-
-class ParetoMarkRequest(BaseModel):
-    result_ids: list[int]
-
-
 class CoverageCheckRequest(BaseModel):
     symbols: list[str]
     timeframe: str

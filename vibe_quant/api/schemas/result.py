@@ -262,9 +262,6 @@ class FrozenDslResponse(BaseModel):
     dsl_sha256: str
 
 
-# --- Bankroll sizing report (bead vibe-quant-2gyk1.3) ---
-
-
 class BankrollReportRequest(BaseModel):
     """Launch a bankroll sizing report on a completed validation run.
 

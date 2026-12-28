@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_S: float = 2.0
-DEFAULT_GRACE_PERIOD_S: float = 5.0
 DEFAULT_LOG_ROOT: Path = Path("data/logs")
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 30.0
 DEFAULT_SWEEP_INTERVAL_S: float = 60.0
@@ -55,18 +54,8 @@ DEFAULT_CANCEL_POLL_INTERVAL_S: float = 1.0
 # step -- vibe-quant-2qgd6: a leaked daemon racing close() derefs the module.
 HEARTBEAT_STOP_JOIN_TIMEOUT_S: float = 6.0
 MAX_CONCURRENCY: int = 4
-
-
-def _stuck_threshold_seconds() -> int:
-    """Read the stuck-job threshold from env (default 240s = 4×heartbeat)."""
-    raw = os.environ.get("VQ_EXTRACTION_STUCK_THRESHOLD_SECONDS")
-    if not raw:
-        return 240
-    try:
-        v = int(raw)
-        return v if v > 0 else 240
-    except ValueError:
-        return 240
+# 8x the 30 s heartbeat: a live job beats while it extracts, so a silent row this old is stuck.
+STUCK_THRESHOLD_SECONDS: int = 240
 
 
 class _HeartbeatThread(threading.Thread):
@@ -163,49 +152,18 @@ class _JsonlSink:
             self._fh.close()
 
 
-def process_one_job(sm: StateManager) -> dict[str, Any] | None:
-    """Claim and process exactly one queued job.
-
-    Returns the (post-update) job row, or None if the queue was empty.
-    Exceptions inside extraction are routed through `fail_extraction_job`
-    which decides retry vs final failure based on attempts/max_attempts.
-    """
-    job = sm.claim_next_extraction_job()
-    if job is None:
-        return None
-
-    job_id = int(job["id"])
-    item_id = int(job["research_item_id"])
-    heartbeat = _HeartbeatThread(sm, job_id)
-    heartbeat.start()
-    try:
-        _run_extraction(sm, item_id)
-    except Exception as e:  # noqa: BLE001
-        msg = f"{type(e).__name__}: {e}"
-        logger.exception("extraction-worker: job %s failed", job_id)
-        return sm.fail_extraction_job(job_id, msg)
-    finally:
-        heartbeat.stop()
-
-    sm.complete_extraction_job(job_id, status="done")
-    return {**job, "status": "done"}
-
-
 def _run_extraction(
     sm: StateManager,
     item_id: int,
     *,
-    cancel_event: threading.Event | None = None,
+    cancel_event: threading.Event,
 ) -> None:
     """Synchronously extract one item using the default extractor.
 
-    Mirrors the previous `_run_extraction_background` in the router but
-    raises on failure so the caller (process_one_job) can mark the job
-    failed and log uniformly.
+    Raises on failure so the drain loop can mark the job failed and log uniformly.
 
-    ``cancel_event`` (when provided) is bound to this thread so the extractor's
-    cancellable subprocess path can interrupt just this job's `claude` child;
-    ``None`` keeps the legacy, non-cancellable subprocess.run call.
+    ``cancel_event`` is bound to this thread so the extractor's cancellable
+    subprocess path can interrupt just this job's `claude` child.
     """
     from vibe_quant.research.archive import row_to_raw_item
     from vibe_quant.research.extraction_log import (
@@ -375,8 +333,6 @@ def run_forever(
         concurrency,
     )
 
-    stuck_threshold = _stuck_threshold_seconds()
-
     in_flight: set[int] = set()
     in_flight_lock = threading.Lock()
 
@@ -410,7 +366,9 @@ def run_forever(
             try:
                 with in_flight_lock:
                     excluded = set(in_flight)
-                swept = sm.sweep_stuck_extraction_jobs(stuck_threshold, exclude_job_ids=excluded)
+                swept = sm.sweep_stuck_extraction_jobs(
+                    STUCK_THRESHOLD_SECONDS, exclude_job_ids=excluded
+                )
                 for j in swept:
                     sink.emit(
                         "job_swept",
@@ -492,9 +450,6 @@ def cli_main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    # Grace period: after stop is set, give run_forever up to GRACE_PERIOD_S
-    # to finalize. Workers spend most time inside extractor calls; the
-    # heuristic here is best-effort and matches the bead AC.
     start = time.monotonic()
     try:
         run_forever(

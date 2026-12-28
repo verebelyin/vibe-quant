@@ -8,7 +8,7 @@ import sqlite3
 
 logger = logging.getLogger(__name__)
 
-# Bump when adding new migrations to _migrate_add_columns. One-time data
+# Bump when adding new migrations to migrate_add_columns. One-time data
 # migrations are additionally gated by ``PRAGMA user_version`` markers.
 SCHEMA_VERSION: int = 23
 
@@ -442,7 +442,7 @@ CREATE INDEX IF NOT EXISTS idx_research_indicator_scaffolds_extraction
 """
 
 
-def _migrate_add_columns(conn: sqlite3.Connection) -> None:
+def migrate_add_columns(conn: sqlite3.Connection) -> None:
     """Add columns that may be missing from older databases.
 
     Each migration is idempotent: the columns a table already has are read once
@@ -551,11 +551,6 @@ def _migrate_add_columns(conn: sqlite3.Connection) -> None:
         logger.info("Applied migration: %s.%s (%s)", table, column, col_type)
     if applied:
         logger.info("Applied %d schema migration(s) (current version: %d)", applied, SCHEMA_VERSION)
-
-
-def migrate_add_columns(conn: sqlite3.Connection) -> None:
-    """Add columns that may be missing from older databases."""
-    _migrate_add_columns(conn)
 
 
 def _migrate_research_items_allow_queued(conn: sqlite3.Connection) -> None:
@@ -908,9 +903,6 @@ def init_schema(conn: sqlite3.Connection) -> None:
     The ``system_state`` row is (re-)created here, not in ``SCHEMA_SQL``: an
     existing database whose singleton row went missing gets it back ENGAGED
     (fail closed), while a brand-new database is seeded disengaged.
-
-    Args:
-        conn: SQLite connection with WAL mode enabled.
     """
     existed = (
         conn.execute(
@@ -936,7 +928,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             ):
                 raise
             raise SystemStateMissingError(SYSTEM_STATE_UNRESEEDABLE_MSG) from exc
-    _migrate_add_columns(conn)
+    migrate_add_columns(conn)
     _migrate_research_items_allow_queued(conn)
     conn.commit()
     _migrate_v16_dedupe_results(conn)

@@ -45,7 +45,7 @@ from vibe_quant.db.state_manager import (
     BankrollAdmissionError,
     StateManager,
 )
-from vibe_quant.jobs.manager import BacktestJobManager, process_start_time
+from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.utils import log_dir
 from vibe_quant.validation.venue import DEFAULT_STARTING_BALANCE_USDT
 
@@ -422,15 +422,7 @@ async def get_sweeps(
 
 @router.get("/runs/{run_id}/equity-curve", response_model=list[EquityCurvePoint])
 async def get_equity_curve(run_id: int, mgr: StateMgr) -> list[EquityCurvePoint]:
-    _ensure_run_exists(mgr, run_id)
-    rows = mgr.get_trades(run_id)
-    if not rows:
-        return []
-    # Sort by exit_time, skip open trades
-    closed = sorted(
-        (r for r in rows if r.get("exit_time")),
-        key=lambda r: r["exit_time"],
-    )
+    closed = _closed_trades(mgr, run_id)
     if not closed:
         return []
     equity = _get_starting_balance(mgr, run_id)
@@ -443,14 +435,7 @@ async def get_equity_curve(run_id: int, mgr: StateMgr) -> list[EquityCurvePoint]
 
 @router.get("/runs/{run_id}/drawdown", response_model=list[DrawdownPoint])
 async def get_drawdown(run_id: int, mgr: StateMgr) -> list[DrawdownPoint]:
-    _ensure_run_exists(mgr, run_id)
-    rows = mgr.get_trades(run_id)
-    if not rows:
-        return []
-    closed = sorted(
-        (r for r in rows if r.get("exit_time")),
-        key=lambda r: r["exit_time"],
-    )
+    closed = _closed_trades(mgr, run_id)
     if not closed:
         return []
     equity = _get_starting_balance(mgr, run_id)
@@ -467,14 +452,7 @@ async def get_drawdown(run_id: int, mgr: StateMgr) -> list[DrawdownPoint]:
 
 @router.get("/runs/{run_id}/monthly-returns", response_model=list[MonthlyReturn])
 async def get_monthly_returns(run_id: int, mgr: StateMgr) -> list[MonthlyReturn]:
-    _ensure_run_exists(mgr, run_id)
-    rows = mgr.get_trades(run_id)
-    if not rows:
-        return []
-    closed = sorted(
-        (r for r in rows if r.get("exit_time")),
-        key=lambda r: r["exit_time"],
-    )
+    closed = _closed_trades(mgr, run_id)
     if not closed:
         return []
     monthly: dict[tuple[int, int], float] = {}
@@ -524,10 +502,7 @@ async def export_csv(run_id: int, mgr: StateMgr) -> StreamingResponse:
         writer = csv.DictWriter(buf, fieldnames=list(trades[0].keys()))
         writer.writeheader()
         writer.writerows(trades)
-    else:
-        buf.write("")
 
-    buf.seek(0)
     filename = f"run_{run_id}_trades_{datetime.now().strftime('%Y%m%d')}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
@@ -571,17 +546,10 @@ def _strategy_name(mgr: StateManager, run_id: int) -> str:
     return str(strategy["name"]) if strategy else ""
 
 
-def _job_alive(jobs: BacktestJobManager, pid: int, identity: str | None) -> bool:
-    """The job's process is alive and, when recorded, still the same process."""
-    if not jobs.is_process_alive(pid):
-        return False
-    return identity is None or process_start_time(pid) == identity
-
-
 def _reconcile_bankroll(mgr: StateManager, jobs: BacktestJobManager) -> None:
     """Fail dead, stale or cancelled report jobs; reclaim scratch roots they left."""
     flipped = mgr.reconcile_bankroll_reports(
-        job_alive=lambda pid, identity: _job_alive(jobs, pid, identity),
+        job_alive=jobs._job_alive,
         terminate=lambda job_id: jobs.signal_job(job_id, signal.SIGTERM),
     )
     if flipped:
@@ -624,7 +592,7 @@ def launch_bankroll_report(
             run_id,
             body.model_dump(mode="json"),
             dsl_hash=dsl_hasher(_strategy_name(mgr, run_id)),
-            job_alive=lambda pid, identity: _job_alive(jobs, pid, identity),
+            job_alive=jobs._job_alive,
             terminate=lambda j: jobs.signal_job(j, signal.SIGTERM),
         )
     except BankrollAdmissionError as exc:
@@ -689,6 +657,18 @@ def _ensure_run_exists(mgr: StateManager, run_id: int) -> None:
         run = None
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
+
+
+def _closed_trades(mgr: StateManager, run_id: int) -> list[dict[str, Any]]:
+    """The run's closed trades sorted by exit_time, skipping open trades."""
+    _ensure_run_exists(mgr, run_id)
+    rows = mgr.get_trades(run_id)
+    if not rows:
+        return []
+    return sorted(
+        (r for r in rows if r.get("exit_time")),
+        key=lambda r: r["exit_time"],
+    )
 
 
 def _best_sweep_row(mgr: StateManager, run_id: int) -> dict[str, Any] | None:

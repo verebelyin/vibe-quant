@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from vibe_quant.db import run_lifecycle
 from vibe_quant.db.connection import get_connection
-from vibe_quant.db.result_notes import dump_notes, notes_mapping, parse_notes
+from vibe_quant.db.result_notes import dump_notes, notes_mapping
 from vibe_quant.db.schema import (
     SYSTEM_STATE_RESEEDED_BY,
     SYSTEM_STATE_RESEEDED_REASON,
@@ -591,6 +591,39 @@ def _trade_insert(run_id: int, trades: Sequence[JsonDict]) -> tuple[str, list[li
     return f"INSERT INTO trades ({', '.join(columns)}) VALUES ({placeholders})", rows
 
 
+def _research_items_filter(
+    *,
+    source: str | None,
+    status: str | None,
+    hide_low_trade: bool,
+    q: str | None,
+) -> tuple[str, list[Any]]:
+    """The WHERE clause and bound params shared by list_research_items and its count."""
+    where = " WHERE 1=1"
+    params: list[Any] = []
+    if source is not None:
+        where += " AND i.source = ?"
+        params.append(source)
+    if status is not None:
+        where += " AND i.extraction_status = ?"
+        params.append(status)
+    if hide_low_trade:
+        # Hide items where ≥1 extraction has trade-count data AND no extraction reached MIN_TRADES.
+        # Items with no extractions, or no extraction with screen_trades populated, are NOT hidden.
+        where += (
+            " AND NOT ("
+            "  EXISTS (SELECT 1 FROM research_extractions e"
+            "    WHERE e.research_item_id = i.id AND e.screen_trades IS NOT NULL)"
+            "  AND NOT EXISTS (SELECT 1 FROM research_extractions e"
+            "    WHERE e.research_item_id = i.id AND e.screen_trades >= 50)"
+            " )"
+        )
+    if q:
+        where += " AND LOWER(i.title) LIKE ?"
+        params.append(f"%{q.lower()}%")
+    return where, params
+
+
 class StateManager:
     """Manager for vibe-quant SQLite state database.
 
@@ -599,11 +632,6 @@ class StateManager:
     """
 
     def __init__(self, db_path: Path | None = None) -> None:
-        """Initialize StateManager.
-
-        Args:
-            db_path: Path to database file. Uses default if not specified.
-        """
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
@@ -653,17 +681,6 @@ class StateManager:
         description: str | None = None,
         strategy_type: str | None = None,
     ) -> int:
-        """Create a new strategy.
-
-        Args:
-            name: Unique strategy name.
-            dsl_config: Strategy DSL configuration as dict.
-            description: Optional description.
-            strategy_type: Optional type (technical, statistical, composite).
-
-        Returns:
-            ID of created strategy.
-        """
         with self._write_lock:
             cursor = self.conn.execute(
                 """INSERT INTO strategies (name, dsl_config, description, strategy_type)
@@ -674,14 +691,6 @@ class StateManager:
             return cursor.lastrowid or 0
 
     def get_strategy(self, strategy_id: int) -> JsonDict | None:
-        """Get strategy by ID.
-
-        Args:
-            strategy_id: Strategy ID.
-
-        Returns:
-            Strategy dict or None if not found.
-        """
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT * FROM strategies WHERE id = ?", (strategy_id,)
@@ -693,14 +702,6 @@ class StateManager:
         return result
 
     def get_strategy_by_name(self, name: str) -> JsonDict | None:
-        """Get strategy by name.
-
-        Args:
-            name: Strategy name.
-
-        Returns:
-            Strategy dict or None if not found.
-        """
         with self._write_lock:
             row = self.conn.execute("SELECT * FROM strategies WHERE name = ?", (name,)).fetchone()
         if row is None:
@@ -710,14 +711,6 @@ class StateManager:
         return result
 
     def list_strategies(self, active_only: bool = True) -> list[JsonDict]:
-        """List all strategies.
-
-        Args:
-            active_only: If True, only return active strategies.
-
-        Returns:
-            List of strategy dicts.
-        """
         query = "SELECT * FROM strategies"
         if active_only:
             query += " WHERE is_active = 1"
@@ -740,15 +733,6 @@ class StateManager:
         description: str | None = None,
         is_active: bool | None = None,
     ) -> None:
-        """Update strategy fields.
-
-        Args:
-            strategy_id: Strategy ID.
-            name: New name (optional).
-            dsl_config: New DSL config (optional).
-            description: New description (optional).
-            is_active: New active status (optional).
-        """
         updates = ["updated_at = datetime('now')"]
         params: list[Any] = []
 
@@ -777,16 +761,6 @@ class StateManager:
     # --- Sizing Config CRUD ---
 
     def create_sizing_config(self, name: str, method: str, config: JsonDict) -> int:
-        """Create a sizing configuration.
-
-        Args:
-            name: Unique config name.
-            method: Sizing method (fixed_fractional, kelly, atr).
-            config: Method-specific parameters.
-
-        Returns:
-            ID of created config.
-        """
         with self._write_lock:
             cursor = self.conn.execute(
                 "INSERT INTO sizing_configs (name, method, config) VALUES (?, ?, ?)",
@@ -796,7 +770,6 @@ class StateManager:
             return cursor.lastrowid or 0
 
     def get_sizing_config(self, config_id: int) -> JsonDict | None:
-        """Get sizing config by ID."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT * FROM sizing_configs WHERE id = ?", (config_id,)
@@ -808,7 +781,6 @@ class StateManager:
         return result
 
     def list_sizing_configs(self) -> list[JsonDict]:
-        """List all sizing configs."""
         with self._write_lock:
             rows = self.conn.execute("SELECT * FROM sizing_configs ORDER BY name").fetchall()
         results = []
@@ -821,7 +793,6 @@ class StateManager:
     def update_sizing_config(
         self, config_id: int, name: str, method: str, config: JsonDict
     ) -> None:
-        """Update an existing sizing configuration."""
         with self._write_lock:
             self.conn.execute(
                 "UPDATE sizing_configs SET name = ?, method = ?, config = ? WHERE id = ?",
@@ -830,7 +801,6 @@ class StateManager:
             self.conn.commit()
 
     def delete_sizing_config(self, config_id: int) -> None:
-        """Delete a sizing configuration by ID."""
         with self._write_lock:
             self.conn.execute("DELETE FROM sizing_configs WHERE id = ?", (config_id,))
             self.conn.commit()
@@ -840,16 +810,6 @@ class StateManager:
     def create_risk_config(
         self, name: str, strategy_level: JsonDict, portfolio_level: JsonDict
     ) -> int:
-        """Create a risk configuration.
-
-        Args:
-            name: Unique config name.
-            strategy_level: Strategy-level risk parameters.
-            portfolio_level: Portfolio-level risk parameters.
-
-        Returns:
-            ID of created config.
-        """
         with self._write_lock:
             cursor = self.conn.execute(
                 """INSERT INTO risk_configs (name, strategy_level, portfolio_level)
@@ -860,7 +820,6 @@ class StateManager:
             return cursor.lastrowid or 0
 
     def get_risk_config(self, config_id: int) -> JsonDict | None:
-        """Get risk config by ID."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT * FROM risk_configs WHERE id = ?", (config_id,)
@@ -873,7 +832,6 @@ class StateManager:
         return result
 
     def list_risk_configs(self) -> list[JsonDict]:
-        """List all risk configs."""
         with self._write_lock:
             rows = self.conn.execute("SELECT * FROM risk_configs ORDER BY name").fetchall()
         results = []
@@ -887,7 +845,6 @@ class StateManager:
     def update_risk_config(
         self, config_id: int, name: str, strategy_level: JsonDict, portfolio_level: JsonDict
     ) -> None:
-        """Update an existing risk configuration."""
         with self._write_lock:
             self.conn.execute(
                 "UPDATE risk_configs SET name = ?, strategy_level = ?, portfolio_level = ? WHERE id = ?",
@@ -896,7 +853,6 @@ class StateManager:
             self.conn.commit()
 
     def delete_risk_config(self, config_id: int) -> None:
-        """Delete a risk configuration by ID."""
         with self._write_lock:
             self.conn.execute("DELETE FROM risk_configs WHERE id = ?", (config_id,))
             self.conn.commit()
@@ -1061,37 +1017,16 @@ class StateManager:
         start_date: str,
         end_date: str,
         parameters: JsonDict,
-        sizing_config_id: int | None = None,
-        risk_config_id: int | None = None,
         latency_preset: str | None = None,
     ) -> int:
-        """Create a backtest run record.
-
-        Args:
-            strategy_id: Strategy ID (None for discovery runs).
-            run_mode: 'screening' or 'validation'.
-            symbols: List of symbols to backtest.
-            timeframe: Primary timeframe.
-            start_date: Start date (ISO format).
-            end_date: End date (ISO format).
-            parameters: Strategy parameters for this run.
-            sizing_config_id: Optional sizing config ID.
-            risk_config_id: Optional risk config ID.
-            latency_preset: Optional latency preset name.
-
-        Returns:
-            ID of created run.
-        """
         with self._write_lock:
             cursor = self.conn.execute(
                 """INSERT INTO backtest_runs
-                   (strategy_id, sizing_config_id, risk_config_id, run_mode, symbols,
+                   (strategy_id, run_mode, symbols,
                     timeframe, start_date, end_date, parameters, latency_preset)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     strategy_id,
-                    sizing_config_id,
-                    risk_config_id,
                     run_mode,
                     json.dumps(list(symbols)),
                     timeframe,
@@ -1105,7 +1040,6 @@ class StateManager:
             return cursor.lastrowid or 0
 
     def get_backtest_run(self, run_id: int) -> JsonDict | None:
-        """Get backtest run by ID."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT * FROM backtest_runs WHERE id = ?", (run_id,)
@@ -1126,12 +1060,6 @@ class StateManager:
     ) -> None:
         """Update backtest run status.
 
-        Args:
-            run_id: Run ID.
-            status: New status (pending, running, completed, failed).
-            pid: Process ID if running.
-            error_message: Error message if failed.
-
         ``running`` is monotonic: it only opens a pending/running run. A terminal
         run (failed/completed/cancelled/killed) keeps its status, pid and error —
         a launch that resumes after the child already reported must not erase the
@@ -1140,15 +1068,9 @@ class StateManager:
         with self._write_lock:
             run_lifecycle.set_run_status(self.conn, run_id, status, pid, error_message)
 
-    def update_heartbeat(self, run_id: int) -> None:
-        """Update heartbeat timestamp for a running backtest."""
-        with self._write_lock:
-            run_lifecycle.heartbeat(self.conn, run_id, job=False, run=True)
-
     def list_backtest_runs(
         self, strategy_id: int | None = None, status: str | None = None
     ) -> list[JsonDict]:
-        """List backtest runs with optional filters."""
         query = "SELECT * FROM backtest_runs WHERE 1=1"
         params: list[Any] = []
 
@@ -1185,14 +1107,6 @@ class StateManager:
         new attempt: its previous result row AND all its trades are deleted and
         the new row (+ ``trades``) inserted in one transaction. User notes
         (``user_notes``) survive re-runs.
-
-        Args:
-            run_id: Backtest run ID.
-            metrics: Dict of metric names to values.
-            trades: This attempt's trades (None/empty → the run has no trades).
-
-        Returns:
-            ID of created result.
         """
         columns = ["run_id"] + list(metrics.keys())
         _validate_columns(columns, _BACKTEST_RESULTS_COLUMNS, "backtest_results")
@@ -1245,12 +1159,7 @@ class StateManager:
                 "SELECT notes FROM backtest_results WHERE run_id = ?", (run_id,)
             ).fetchone()
             if row is not None and row[0]:
-                try:
-                    notes = parse_notes(row[0])
-                except (json.JSONDecodeError, TypeError):
-                    notes = {}
-                if not isinstance(notes, dict):
-                    notes = {}
+                notes = notes_mapping(row[0])
                 notes["replay_drift"] = payload
                 self.conn.execute(
                     "UPDATE backtest_results SET notes = ? WHERE run_id = ?",
@@ -1262,14 +1171,7 @@ class StateManager:
             row2 = self.conn.execute(
                 "SELECT parameters FROM backtest_runs WHERE id = ?", (run_id,)
             ).fetchone()
-            params: JsonDict = {}
-            if row2 and row2[0]:
-                try:
-                    parsed = json.loads(row2[0])
-                except (json.JSONDecodeError, TypeError):
-                    parsed = {}
-                if isinstance(parsed, dict):
-                    params = parsed
+            params: JsonDict = notes_mapping(row2[0] if row2 else None)
             params["replay_drift"] = payload
             self.conn.execute(
                 "UPDATE backtest_runs SET parameters = ? WHERE id = ?",
@@ -1380,51 +1282,6 @@ class StateManager:
             rows = self.conn.execute(sql + " ORDER BY br.id DESC", params).fetchall()
             return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
 
-    def list_backtest_results(
-        self, strategy_id: int | None = None, limit: int | None = None
-    ) -> list[JsonDict]:
-        """List backtest results with optional filters.
-
-        Joins backtest_results with backtest_runs to allow filtering by
-        strategy_id and to include run metadata in results.
-
-        Args:
-            strategy_id: Filter by strategy ID (optional).
-            limit: Maximum number of results to return (optional).
-
-        Returns:
-            List of backtest result dicts, ordered by run creation time descending.
-        """
-        query = """
-            SELECT br.*, r.strategy_id, r.run_mode, r.symbols, r.timeframe,
-                   r.start_date, r.end_date, r.status, r.created_at AS run_created_at
-            FROM backtest_results br
-            JOIN backtest_runs r ON br.run_id = r.id
-            WHERE br.id = (SELECT MAX(id) FROM backtest_results WHERE run_id = r.id)
-        """
-        params: list[Any] = []
-
-        if strategy_id is not None:
-            query += " AND r.strategy_id = ?"
-            params.append(strategy_id)
-
-        query += " ORDER BY r.created_at DESC"
-
-        if limit is not None:
-            query += " LIMIT ?"
-            params.append(limit)
-
-        with self._write_lock:
-            rows = self.conn.execute(query, params).fetchall()
-        results = []
-        for row in rows:
-            result = dict(row)
-            # Parse JSON fields from the joined run data
-            if "symbols" in result and result["symbols"] is not None:
-                result["symbols"] = json.loads(result["symbols"])
-            results.append(result)
-        return results
-
     def update_result_notes(self, run_id: int, notes: str) -> None:
         """Overwrite the machine ``notes`` JSON of a run's result.
 
@@ -1454,38 +1311,12 @@ class StateManager:
 
     # --- Trade CRUD ---
 
-    def save_trade(self, run_id: int, trade: JsonDict) -> int:
-        """Save a single trade record.
-
-        Args:
-            run_id: Backtest run ID.
-            trade: Trade data dict.
-
-        Returns:
-            ID of created trade.
-        """
-        trade_data = {"run_id": run_id, **trade}
-        columns = list(trade_data.keys())
-        _validate_columns(columns, _TRADES_COLUMNS, "trades")
-        placeholders = ", ".join(["?"] * len(columns))
-
-        with self._write_lock:
-            cursor = self.conn.execute(
-                f"INSERT INTO trades ({', '.join(columns)}) VALUES ({placeholders})",
-                list(trade_data.values()),
-            )
-            self.conn.commit()
-            return cursor.lastrowid or 0
-
     def save_trades_batch(self, run_id: int, trades: Sequence[JsonDict]) -> None:
         """Replace all trades of a run with ``trades`` (one transaction).
 
         A batch is the complete trade list of one attempt; saving again
         (re-run) must replace, never append duplicates.
 
-        Args:
-            run_id: Backtest run ID.
-            trades: List of trade data dicts.
         """
         sql, rows = _trade_insert(run_id, trades)
         with self._write_lock:
@@ -1500,7 +1331,6 @@ class StateManager:
                 raise
 
     def get_trades(self, run_id: int) -> list[JsonDict]:
-        """Get all trades for a backtest run."""
         with self._write_lock:
             rows = self.conn.execute(
                 "SELECT * FROM trades WHERE run_id = ? ORDER BY entry_time", (run_id,)
@@ -1508,32 +1338,6 @@ class StateManager:
         return [dict(row) for row in rows]
 
     # --- Sweep Results CRUD ---
-
-    def save_sweep_result(self, run_id: int, result: JsonDict) -> int:
-        """Save a single sweep result.
-
-        Args:
-            run_id: Backtest run ID.
-            result: Sweep result dict including parameters and metrics.
-
-        Returns:
-            ID of created result.
-        """
-        result_data = {"run_id": run_id, **result}
-        if "parameters" in result_data:
-            result_data["parameters"] = json.dumps(result_data["parameters"])
-
-        columns = list(result_data.keys())
-        _validate_columns(columns, _SWEEP_RESULTS_COLUMNS, "sweep_results")
-        placeholders = ", ".join(["?"] * len(columns))
-
-        with self._write_lock:
-            cursor = self.conn.execute(
-                f"INSERT INTO sweep_results ({', '.join(columns)}) VALUES ({placeholders})",
-                list(result_data.values()),
-            )
-            self.conn.commit()
-            return cursor.lastrowid or 0
 
     def save_sweep_results_batch(self, run_id: int, results: Sequence[JsonDict]) -> None:
         """Save multiple sweep results in a batch.
@@ -1564,15 +1368,6 @@ class StateManager:
             self.conn.commit()
 
     def get_sweep_results(self, run_id: int, pareto_only: bool = False) -> list[JsonDict]:
-        """Get sweep results for a backtest run.
-
-        Args:
-            run_id: Backtest run ID.
-            pareto_only: If True, only return Pareto-optimal results.
-
-        Returns:
-            List of sweep result dicts.
-        """
         query = "SELECT * FROM sweep_results WHERE run_id = ?"
         if pareto_only:
             query += " AND is_pareto_optimal = 1"
@@ -1590,29 +1385,12 @@ class StateManager:
             results.append(result)
         return results
 
-    def mark_pareto_optimal(self, result_ids: Sequence[int]) -> None:
-        """Mark sweep results as Pareto optimal.
-
-        Args:
-            result_ids: IDs of results to mark as Pareto optimal.
-        """
-        if not result_ids:
-            return
-        placeholders = ", ".join(["?"] * len(result_ids))
-        with self._write_lock:
-            self.conn.execute(
-                f"UPDATE sweep_results SET is_pareto_optimal = 1 WHERE id IN ({placeholders})",
-                list(result_ids),
-            )
-            self.conn.commit()
-
     # --- Background Jobs CRUD ---
     # NOTE: The run/job lifecycle writes (registration, status, heartbeat) live in
     # db/run_lifecycle.py; BacktestJobManager adds subprocess lifecycle and process
     # management on top. get_job stays here as a plain read of the same table.
 
     def get_job(self, run_id: int) -> JsonDict | None:
-        """Get job by run ID."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT * FROM background_jobs WHERE run_id = ?", (run_id,)
@@ -1687,11 +1465,6 @@ class StateManager:
                 result["symbols"] = json.loads(result["symbols"])
             results.append(result)
         return results
-
-    def update_job_heartbeat(self, run_id: int) -> None:
-        """Update job heartbeat timestamp."""
-        with self._write_lock:
-            run_lifecycle.heartbeat(self.conn, run_id, job=True, run=False)
 
     # --- Research pipeline ---
 
@@ -1769,6 +1542,9 @@ class StateManager:
             "screen_sharpe": "max_screen_sharpe IS NULL, max_screen_sharpe DESC, i.id DESC",
         }
         order_by = order_clauses.get(sort, order_clauses["newest_scraped"])
+        where, params = _research_items_filter(
+            source=source, status=status, hide_low_trade=hide_low_trade, q=q
+        )
         # Project only list-view columns. body and extras_json (which holds
         # the comments array) can be MBs per row — fetch them in get_research_item only.
         query = (
@@ -1788,29 +1564,8 @@ class StateManager:
             ") AS credibility_score, ("
             " SELECT MAX(screen_sharpe) FROM research_extractions e"
             " WHERE e.research_item_id = i.id"
-            ") AS max_screen_sharpe FROM research_items i WHERE 1=1"
+            ") AS max_screen_sharpe FROM research_items i" + where
         )
-        params: list[Any] = []
-        if source is not None:
-            query += " AND i.source = ?"
-            params.append(source)
-        if status is not None:
-            query += " AND i.extraction_status = ?"
-            params.append(status)
-        if hide_low_trade:
-            # Hide items where ≥1 extraction has trade-count data AND no extraction reached MIN_TRADES.
-            # Items with no extractions, or no extraction with screen_trades populated, are NOT hidden.
-            query += (
-                " AND NOT ("
-                "  EXISTS (SELECT 1 FROM research_extractions e"
-                "    WHERE e.research_item_id = i.id AND e.screen_trades IS NOT NULL)"
-                "  AND NOT EXISTS (SELECT 1 FROM research_extractions e"
-                "    WHERE e.research_item_id = i.id AND e.screen_trades >= 50)"
-                " )"
-            )
-        if q:
-            query += " AND LOWER(i.title) LIKE ?"
-            params.append(f"%{q.lower()}%")
         query += f" ORDER BY {order_by} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         with self._write_lock:
@@ -1982,7 +1737,6 @@ class StateManager:
         error: str | None = None,
         test_output: str | None = None,
     ) -> JsonDict:
-        """Insert or replace the scaffold row for (extraction_id, idx)."""
         with self._write_lock:
             self.conn.execute(
                 """INSERT INTO research_indicator_scaffolds
@@ -2127,29 +1881,13 @@ class StateManager:
         hide_low_trade: bool = False,
         q: str | None = None,
     ) -> int:
-        query = "SELECT COUNT(*) AS c FROM research_items i WHERE 1=1"
-        params: list[Any] = []
-        if source is not None:
-            query += " AND i.source = ?"
-            params.append(source)
-        if status is not None:
-            query += " AND i.extraction_status = ?"
-            params.append(status)
-        if hide_low_trade:
-            query += (
-                " AND NOT ("
-                "  EXISTS (SELECT 1 FROM research_extractions e"
-                "    WHERE e.research_item_id = i.id AND e.screen_trades IS NOT NULL)"
-                "  AND NOT EXISTS (SELECT 1 FROM research_extractions e"
-                "    WHERE e.research_item_id = i.id AND e.screen_trades >= 50)"
-                " )"
-            )
-        if q:
-            query += " AND LOWER(i.title) LIKE ?"
-            params.append(f"%{q.lower()}%")
+        where, params = _research_items_filter(
+            source=source, status=status, hide_low_trade=hide_low_trade, q=q
+        )
+        query = "SELECT COUNT(*) AS c FROM research_items i" + where
         with self._write_lock:
             row = self.conn.execute(query, params).fetchone()
-        return int(row["c"]) if row else 0
+        return int(row["c"])
 
     def update_scrape_run_heartbeat(self, run_id: int) -> bool:
         with self._write_lock:
@@ -2329,41 +2067,6 @@ class StateManager:
                 final_status = "failed"
             self.conn.commit()
             job["status"] = final_status
-            return job
-
-    def cancel_queued_extraction_job(
-        self,
-        job_id: int,
-    ) -> JsonDict | None:
-        """Cancel a queued extraction job and restore the parent item's status.
-
-        Only acts on jobs in status='queued'. Returns the updated job row on
-        success, None if the job doesn't exist, or raises ValueError if the
-        job is in a state that cannot be cancelled (running/done/failed).
-
-        Item status is reset to the latest non-running snapshot we can
-        compute: if a previous extraction exists, mirror its rolled-up
-        status; otherwise 'pending'.
-        """
-        with self._write_lock:
-            row = self.conn.execute(
-                "SELECT * FROM research_extraction_jobs WHERE id = ?", (job_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            job = dict(row)
-            status = str(job["status"])
-            if status == "cancelled":
-                return job  # idempotent
-            if status != "queued":
-                raise ValueError(f"job {job_id} cannot be cancelled from status={status!r}")
-            if not self._mark_cancelled_locked(
-                job_id, int(job["research_item_id"]), error_message=None
-            ):
-                # Cross-process race: the job left 'queued' under us.
-                raise ValueError(f"job {job_id} cannot be cancelled from status != 'queued'")
-            self.conn.commit()
-            job["status"] = "cancelled"
             return job
 
     def request_cancel_extraction_job(self, job_id: int) -> JsonDict | None:
@@ -2555,13 +2258,12 @@ class StateManager:
         return [dict(r) for r in rows]
 
     def count_active_extraction_jobs(self) -> int:
-        """Number of jobs currently in status IN ('queued', 'running')."""
         with self._write_lock:
             row = self.conn.execute(
                 """SELECT COUNT(*) AS c FROM research_extraction_jobs
-               WHERE status IN ('queued', 'running')"""
+                WHERE status IN ('queued', 'running')"""
             ).fetchone()
-        return int(row["c"]) if row else 0
+        return int(row["c"])
 
     def sweep_stuck_extraction_jobs(
         self,
@@ -2671,25 +2373,6 @@ class StateManager:
             ).fetchone()
         return bool(row and row["cancel_requested_at"])
 
-    def list_extraction_jobs(
-        self,
-        *,
-        status: str | None = None,
-        limit: int = 100,
-    ) -> list[JsonDict]:
-        with self._write_lock:
-            if status is None:
-                rows = self.conn.execute(
-                    "SELECT * FROM research_extraction_jobs ORDER BY id DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            else:
-                rows = self.conn.execute(
-                    "SELECT * FROM research_extraction_jobs WHERE status = ? ORDER BY id DESC LIMIT ?",
-                    (status, limit),
-                ).fetchall()
-        return [dict(r) for r in rows]
-
     # --- Locked queries for API routers / discovery (bd vibe-quant-w55cl) ---
     # These used to be inline ``state.conn.execute(...)`` calls outside
     # ``_write_lock``; rows are materialised inside the lock.
@@ -2698,7 +2381,7 @@ class StateManager:
         """Filesystem path of the main database (``""`` for in-memory)."""
         with self._write_lock:
             row = self.conn.execute("PRAGMA database_list").fetchone()
-            return str(row["file"]) if row is not None else ""
+            return str(row["file"])
 
     def list_table_names(self) -> list[str]:
         """Names of all tables in ``sqlite_master`` (storage order)."""
@@ -2752,13 +2435,11 @@ class StateManager:
             return row is not None
 
     def get_strategy_id_by_name(self, name: str) -> int | None:
-        """Id of the strategy named ``name``, else None."""
         with self._write_lock:
             row = self.conn.execute("SELECT id FROM strategies WHERE name = ?", (name,)).fetchone()
             return None if row is None else int(row[0])
 
     def get_latest_extraction_job_for_item(self, item_id: int) -> JsonDict | None:
-        """Most recent ``research_extraction_jobs`` row for a research item."""
         with self._write_lock:
             row = self.conn.execute(
                 """SELECT * FROM research_extraction_jobs
@@ -2769,7 +2450,6 @@ class StateManager:
             return dict(row) if row else None
 
     def get_result_notes_raw(self, run_id: int) -> str | None:
-        """Raw ``backtest_results.notes`` of a run; None if no result row."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT notes FROM backtest_results WHERE run_id = ?", (run_id,)
@@ -2777,7 +2457,6 @@ class StateManager:
             return None if row is None else row[0]
 
     def get_backtest_run_status(self, run_id: int) -> str | None:
-        """``backtest_runs.status`` of a run; None if no such run."""
         with self._write_lock:
             row = self.conn.execute(
                 "SELECT status FROM backtest_runs WHERE id = ?", (run_id,)
@@ -3144,16 +2823,13 @@ class StateManager:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def mark_shadow_alert_sent(self, event_ids: Sequence[int]) -> int:
-        """Stamp delivered alerts once; returns how many were newly stamped."""
-        ids = list(event_ids)
-        if not ids:
-            return 0
+    def mark_shadow_alert_sent(self, event_id: int) -> int:
+        """Stamp a delivered alert once; returns how many rows were newly stamped."""
         with self._write_lock, _transaction(self.conn, "IMMEDIATE"):
             cursor = self.conn.execute(
-                f"""UPDATE shadow_events SET alert_sent_at = datetime('now')
-                    WHERE alert_sent_at IS NULL AND id IN ({", ".join("?" * len(ids))})""",
-                ids,
+                """UPDATE shadow_events SET alert_sent_at = datetime('now')
+                    WHERE alert_sent_at IS NULL AND id = ?""",
+                (event_id,),
             )
             return cursor.rowcount
 

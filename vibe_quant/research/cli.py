@@ -7,7 +7,6 @@ import logging
 import sys
 from pathlib import Path
 
-from vibe_quant.alerts.telegram import ConfigurationError
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.research.pipeline import run_scrape
 from vibe_quant.research.sources import get_source, list_sources, load_builtin_sources
@@ -74,25 +73,18 @@ def main(argv: list[str] | None = None) -> int:
                         "extractor module not available; running with --no-extract semantics"
                     )
                     extract_fn = None
-                except ConfigurationError as e:
-                    print(f"error: {e}", file=sys.stderr)
-                    return 1
                 except FileNotFoundError as e:
                     logger.warning(
                         "extractor unavailable: %s; items will land at extraction_status=pending", e
                     )
                     extract_fn = None
-            try:
-                summary = run_scrape(
-                    sm=sm,
-                    source_name=args.source,
-                    limit=args.limit,
-                    extract_fn=extract_fn,
-                    scrape_run_id=args.scrape_run_id,
-                )
-            except ConfigurationError as e:
-                print(f"error: {e}", file=sys.stderr)
-                return 1
+            summary = run_scrape(
+                sm=sm,
+                source_name=args.source,
+                limit=args.limit,
+                extract_fn=extract_fn,
+                scrape_run_id=args.scrape_run_id,
+            )
         finally:
             sm.close()
 

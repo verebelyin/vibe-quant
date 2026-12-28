@@ -69,8 +69,6 @@ def archive_item_images(
     the item has no image URLs or every download failed).
     """
     extras = item.extras
-    if not isinstance(extras, dict):
-        return []
     raw_urls = extras.get("image_urls")
     if not isinstance(raw_urls, list) or not raw_urls:
         return []

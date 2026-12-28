@@ -78,7 +78,9 @@ def precheck_screening(
     """422 unless MARK 1m bars cover the screening window ``[start, end)``.
 
     The window is exactly what ``nt_runner`` hands ``apply_liquidation``; the
-    end is exclusive, so the last required bar opens at ``end - 60 s``.
+    end is exclusive, so the last required bar opens at ``end - 60 s``. A
+    discovery launch checks its full resolved span the same way: every stage
+    (train/holdout/eval/cross/WFA) scans a sub-window of it.
     """
     if mode == "off":
         return
@@ -139,30 +141,12 @@ def precheck_validation(
     except ValidationRunnerError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    clamped_start = clamped.get("start_date")
-    clamped_end = clamped.get("end_date")
     _precheck_window(
         mode,
         symbols,
-        date_to_ns(clamped_start if isinstance(clamped_start, str) else None),
-        date_to_ns(clamped_end if isinstance(clamped_end, str) else None),
+        date_to_ns(str(clamped["start_date"])),
+        date_to_ns(str(clamped["end_date"])),
     )
-
-
-def precheck_discovery(
-    mode: str,
-    symbols: Sequence[str],
-    start_date: str,
-    end_date: str,
-) -> None:
-    """422 unless MARK 1m bars cover the full discovery span ``[start, end)``.
-
-    Every stage (train/holdout/eval/cross/WFA) scans a sub-window of the
-    resolved request dates, so the whole span is the union the run touches.
-    """
-    if mode == "off":
-        return
-    _precheck_window(mode, symbols, date_to_ns(start_date), date_to_ns(end_date))
 
 
 def _precheck_window(

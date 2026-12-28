@@ -27,25 +27,17 @@ import html
 import logging
 import time
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
 import httpx
 
 from vibe_quant.research.config import RedditConfig, subreddits_from_env
 from vibe_quant.research.schema import RawItem
-from vibe_quant.research.sources import register_source
+from vibe_quant.research.sources import _HttpGetter, register_source
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
-
-
-class _HttpGetter(Protocol):
-    """The subset of ``httpx.Client`` this source relies on."""
-
-    def get(self, url: str, *, params: Mapping[str, str] | None = None) -> httpx.Response: ...
-
-    def close(self) -> None: ...
 
 
 class ArcticShiftError(httpx.HTTPError):
@@ -55,7 +47,6 @@ class ArcticShiftError(httpx.HTTPError):
 logger = logging.getLogger(__name__)
 
 API_BASE_URL = "https://arctic-shift.photon-reddit.com"
-API_HOST = "arctic-shift.photon-reddit.com"
 POSTS_PATH = "/api/posts/search"
 COMMENTS_PATH = "/api/comments/search"
 #: Permalinks in ``RawItem.url`` always point at the canonical Reddit post.

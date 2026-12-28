@@ -29,7 +29,7 @@ async def _tail_log(
     run_id: int,
     job_mgr: BacktestJobManager,
     state_mgr: StateManager,
-    last_event_id: int = 0,
+    last_event_id: int,
 ) -> AsyncIterator[dict[str, str]]:
     job = state_mgr.get_job(run_id)
     if not job or not job.get("log_file"):
@@ -43,9 +43,8 @@ async def _tail_log(
         status = job_mgr.get_status(run_id)
 
         if log_path.exists():
-            async with asyncio.Lock():
-                with log_path.open() as f:
-                    lines = f.readlines()
+            with log_path.open() as f:
+                lines = f.readlines()
 
             for i, line in enumerate(lines[line_num:], start=line_num):
                 yield {"event": "log", "data": line.rstrip(), "id": str(i)}
@@ -56,19 +55,6 @@ async def _tail_log(
             return
 
         await asyncio.sleep(_POLL_INTERVAL)
-
-
-@router.get("/api/backtest/jobs/{run_id}/progress")
-async def backtest_progress(
-    run_id: int,
-    request: Request,
-    job_mgr: JobMgr,
-    state_mgr: StateMgr,
-) -> EventSourceResponse:
-    last_id = int(request.headers.get("Last-Event-ID", "0"))
-    return EventSourceResponse(
-        _tail_log(run_id, job_mgr, state_mgr, last_event_id=last_id),
-    )
 
 
 @router.get("/api/data/ingest/{job_id}/progress")

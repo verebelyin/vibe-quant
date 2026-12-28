@@ -59,6 +59,13 @@ router = APIRouter(prefix="/api/research", tags=["research"])
 StateMgr = Annotated[StateManager, Depends(get_state_manager)]
 
 
+def _rel(p: Path) -> str:
+    try:
+        return str(p.relative_to(Path.cwd()))
+    except ValueError:
+        return str(p)
+
+
 def _run_to_response(row: dict[str, Any]) -> ScrapeRunResponse:
     return ScrapeRunResponse(
         id=int(row["id"]),
@@ -424,17 +431,7 @@ _CANCEL_POLL_INTERVAL_S: float = 0.25
 
 def _queue_job_to_response(row: dict[str, Any]) -> ExtractionQueueJobResponse:
     return ExtractionQueueJobResponse(
-        id=int(row["id"]),
-        research_item_id=int(row["research_item_id"]),
-        status=str(row["status"]),
-        queued_at=row.get("queued_at"),
-        started_at=row.get("started_at"),
-        completed_at=row.get("completed_at"),
-        attempts=int(row.get("attempts") or 0),
-        max_attempts=int(row.get("max_attempts") or 0),
-        last_error=row.get("last_error"),
-        error_message=row.get("error_message"),
-        heartbeat_at=row.get("heartbeat_at"),
+        **_job_to_response(row).model_dump(),
         item_title=row.get("item_title"),
         item_url=str(row.get("item_url") or ""),
         item_source=str(row.get("item_source") or ""),
@@ -799,12 +796,6 @@ def scaffold_proposed_indicator(
 
     reload_plugins()
 
-    def _rel(p: Path) -> str:
-        try:
-            return str(p.relative_to(Path.cwd()))
-        except ValueError:
-            return str(p)
-
     rel_plugin = _rel(result.plugin_path)
     rel_test = _rel(result.test_path)
     row = sm.upsert_indicator_scaffold(
@@ -895,12 +886,6 @@ def promote_proposed_indicator(name: str, sm: StateMgr) -> PromoteIndicatorRespo
     from vibe_quant.dsl.plugin_loader import reload_plugins
 
     reload_plugins()
-
-    def _rel(p: Path) -> str:
-        try:
-            return str(p.relative_to(Path.cwd()))
-        except ValueError:
-            return str(p)
 
     return PromoteIndicatorResponse(
         status="ok",

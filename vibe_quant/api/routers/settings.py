@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import sys
 from pathlib import Path
@@ -25,8 +24,6 @@ from vibe_quant.api.schemas.settings import (
 )
 from vibe_quant.db.connection import DEFAULT_DB_PATH
 from vibe_quant.db.state_manager import StateManager
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -214,10 +211,6 @@ _KNOWN_TABLES: frozenset[str] = frozenset(
 )
 
 
-def _get_table_counts(mgr: StateManager) -> dict[str, int]:
-    return mgr.count_table_rows(_KNOWN_TABLES)
-
-
 def _file_size(path: str | Path) -> int:
     try:
         return os.path.getsize(path)
@@ -241,7 +234,7 @@ async def get_system_info(mgr: StateMgr) -> SystemInfoResponse:
         python_version=sys.version,
         catalog_size_bytes=catalog_size,
         db_size_bytes=_file_size(db_path),
-        table_counts=_get_table_counts(mgr),
+        table_counts=mgr.count_table_rows(_KNOWN_TABLES),
     )
 
 

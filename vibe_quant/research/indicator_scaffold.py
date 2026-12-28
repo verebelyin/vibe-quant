@@ -29,6 +29,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from vibe_quant.research.extractor import _strip_code_fence
+
 logger = logging.getLogger(__name__)
 
 # Names must survive being used as a YAML ``type:`` value AND as a Python
@@ -118,8 +120,6 @@ def _map_output_range(raw: Any) -> tuple[float, float] | None:
         return (20.0, 80.0)
     if s == "fraction" or s == "0..1" or s == "0-1":
         return (0.2, 0.8)
-    if s == "unbounded":
-        return None
     return None
 
 
@@ -418,20 +418,6 @@ def _run_claude_codegen(prompt: str, *, timeout_seconds: int = CODEGEN_TIMEOUT_S
     return _strip_code_fence(result).strip()
 
 
-def _strip_code_fence(text: str) -> str:
-    """Remove a leading ```python``` fence if the model emitted one anyway."""
-    s = text.strip()
-    if not s.startswith("```"):
-        return text
-    first_nl = s.find("\n")
-    if first_nl == -1:
-        return text
-    body = s[first_nl + 1 :]
-    if body.endswith("```"):
-        body = body[:-3]
-    return body.strip()
-
-
 def _ast_safety_check(body: str, expected_fn_name: str) -> None:
     """Parse ``body`` and raise ``CodegenError`` if it's unsafe or wrong shape.
 
@@ -517,22 +503,6 @@ def _strip_inner_imports_and_detect_np(body: str) -> tuple[str, bool]:
     return ast.unparse(tree), uses_np
 
 
-def _indent(body: str, spaces: int = 0) -> str:
-    if spaces == 0:
-        return body
-    pad = " " * spaces
-    return "\n".join(pad + line if line else line for line in body.splitlines())
-
-
-def _format_literal(value: Any) -> str:
-    """Format a default-param value for inclusion in generated source."""
-    if isinstance(value, bool):
-        return "True" if value else "False"
-    if isinstance(value, (int, float)):
-        return repr(value)
-    return repr(value)
-
-
 def _format_type(t: type) -> str:
     return {bool: "bool", int: "int", float: "float", str: "str"}.get(t, "object")
 
@@ -560,9 +530,7 @@ def render_plugin_file(
     )
 
     defaults_src = (
-        "{"
-        + ", ".join(f"{k!r}: {_format_literal(v)}" for k, v in spec.default_params.items())
-        + "}"
+        "{" + ", ".join(f"{k!r}: {repr(v)}" for k, v in spec.default_params.items()) + "}"
     )
     schema_src = (
         "{" + ", ".join(f"{k!r}: {_format_type(t)}" for k, t in spec.param_schema.items()) + "}"
@@ -911,9 +879,6 @@ def run_contract_test(
     keeps the plugin dir free of ``__pycache__`` clutter so the auto-
     commit step doesn't include stray byproducts in ``git status``.
     """
-    import os
-    import sys
-
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
@@ -942,6 +907,33 @@ def _git(*args: str, cwd: Path | None = None) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
+def _git_commit_paths(
+    first: Path,
+    second: Path,
+    *,
+    full_message: str,
+    error_cls: type[ScaffoldError] | type[PromoteError],
+    add_args: tuple[str, ...],
+    repo_root: Path | None,
+) -> str:
+    rc, _, err = _git(*add_args, str(first), str(second), cwd=repo_root)
+    if rc != 0:
+        raise error_cls("commit_failed", f"git add failed: {err}")
+
+    rc, _, err = _git("commit", "-m", full_message, cwd=repo_root)
+    if rc != 0:
+        # Pre-commit hook (or anything else) rejected the commit.
+        # Unstage so the working tree is clean again for the caller's
+        # cleanup pass.
+        _git("restore", "--staged", str(first), str(second), cwd=repo_root)
+        raise error_cls("commit_failed", err or "git commit failed")
+
+    rc, out, err = _git("rev-parse", "HEAD", cwd=repo_root)
+    if rc != 0:
+        raise error_cls("commit_failed", f"rev-parse failed: {err}")
+    return out.strip()
+
+
 def git_commit_scaffold(
     plugin_path: Path,
     test_path: Path,
@@ -956,30 +948,19 @@ def git_commit_scaffold(
     (delete both files, surface the output). NEVER pushes; the user
     decides when to publish.
     """
-    rc, _, err = _git("add", str(plugin_path), str(test_path), cwd=repo_root)
-    if rc != 0:
-        raise ScaffoldError("commit_failed", f"git add failed: {err}")
-
-    message = COMMIT_MESSAGE_TEMPLATE.format(name=name)
-    full_message = f"{message}\n\n{CO_AUTHOR_TRAILER}\n"
-    rc, _, err = _git("commit", "-m", full_message, cwd=repo_root)
-    if rc != 0:
-        # Pre-commit hook (or anything else) rejected the commit.
-        # Unstage so the working tree is clean again for the caller's
-        # cleanup pass.
-        _git("restore", "--staged", str(plugin_path), str(test_path), cwd=repo_root)
-        raise ScaffoldError("commit_failed", err or "git commit failed")
-
-    rc, out, err = _git("rev-parse", "HEAD", cwd=repo_root)
-    if rc != 0:
-        raise ScaffoldError("commit_failed", f"rev-parse failed: {err}")
-    return out.strip()
+    full_message = f"{COMMIT_MESSAGE_TEMPLATE.format(name=name)}\n\n{CO_AUTHOR_TRAILER}\n"
+    return _git_commit_paths(
+        plugin_path,
+        test_path,
+        full_message=full_message,
+        error_cls=ScaffoldError,
+        add_args=("add",),
+        repo_root=repo_root,
+    )
 
 
 @dataclass
 class ScaffoldResult:
-    """Successful end-to-end scaffold outcome (plugin + test + commit)."""
-
     plugin_path: Path
     test_path: Path
     commit_sha: str
@@ -997,7 +978,7 @@ class PromoteError(Exception):
     """Promotion failed. ``code`` is the machine vocabulary the endpoint surfaces.
 
     Codes: ``invalid_name``, ``not_found``, ``collision``, ``write_failed``,
-    ``commit_failed``, ``bd_failed``.
+    ``commit_failed``.
     """
 
     def __init__(self, code: str, detail: str = "") -> None:
@@ -1006,13 +987,7 @@ class PromoteError(Exception):
         self.detail = detail
 
 
-def proposed_path_for(name: str) -> Path:
-    """Resolve where the ``proposed_<name>.py`` plugin lives on disk."""
-    return PLUGINS_DIR / f"proposed_{name.lower()}.py"
-
-
 def promoted_path_for(name: str) -> Path:
-    """Resolve where the promoted ``<name>.py`` plugin would live."""
     return PLUGINS_DIR / f"{name.lower()}.py"
 
 
@@ -1021,8 +996,7 @@ def strip_auto_generated_header(source: str) -> str:
 
     The scaffolder always emits the file with the docstring as the very
     first triple-quoted block (``\"\"\"AUTO-GENERATED FROM EXTRACTION ...``).
-    We find the opening ``\"\"\"`` and the next closing ``\"\"\"`` after it,
-    and slice that span out. If the file doesn't start with such a header,
+    If the file doesn't start with such a header,
     return the source unchanged — a hand-edited plugin should round-trip.
     """
     s = source.lstrip("\n")
@@ -1050,7 +1024,7 @@ def write_promoted_plugin(*, name: str, force: bool = False) -> tuple[Path, Path
     """
     if not _NAME_RE.match(name):
         raise PromoteError("invalid_name", f"{name!r} not a valid uppercase identifier")
-    old = proposed_path_for(name)
+    old = plugin_path_for(name)
     new = promoted_path_for(name)
     if not old.exists():
         raise PromoteError("not_found", f"{old.name} does not exist")
@@ -1079,8 +1053,6 @@ def bd_remember_indicator(
     name: str,
     extraction_id: int | None,
     source_url: str | None,
-    bd_bin: str = "bd",
-    timeout_seconds: int = 10,
 ) -> tuple[bool, str]:
     """Record indicator provenance in beads memory. Returns (ok, stderr/output).
 
@@ -1095,16 +1067,16 @@ def bd_remember_indicator(
         parts.append(f"source {source_url}")
     fact = " — ".join(parts)
     key = f"indicator:{name.lower()}"
-    bd_path = shutil.which(bd_bin)
+    bd_path = shutil.which("bd")
     if bd_path is None:
-        return False, f"{bd_bin!r} CLI not on PATH"
+        return False, "'bd' CLI not on PATH"
     try:
         proc = subprocess.run(  # noqa: S603
             [bd_path, "remember", fact, "--key", key],
             check=False,
             capture_output=True,
             text=True,
-            timeout=timeout_seconds,
+            timeout=10,
         )
     except subprocess.TimeoutExpired as e:
         return False, f"bd remember timed out: {e}"
@@ -1125,28 +1097,19 @@ def git_commit_promotion(
     ``git add -A`` on both paths captures both the deletion of the proposed
     file and the addition of the promoted one in a single index update.
     """
-    rc, _, err = _git("add", "-A", str(old_path), str(new_path), cwd=repo_root)
-    if rc != 0:
-        raise PromoteError("commit_failed", f"git add failed: {err}")
-
-    message = PROMOTE_COMMIT_TEMPLATE.format(name=name)
-    full_message = f"{message}\n\n{CO_AUTHOR_TRAILER}\n"
-    rc, _, err = _git("commit", "-m", full_message, cwd=repo_root)
-    if rc != 0:
-        # Best-effort unstage so the index is clean for the caller's recovery.
-        _git("restore", "--staged", str(old_path), str(new_path), cwd=repo_root)
-        raise PromoteError("commit_failed", err or "git commit failed")
-
-    rc, out, err = _git("rev-parse", "HEAD", cwd=repo_root)
-    if rc != 0:
-        raise PromoteError("commit_failed", f"rev-parse failed: {err}")
-    return out.strip()
+    full_message = f"{PROMOTE_COMMIT_TEMPLATE.format(name=name)}\n\n{CO_AUTHOR_TRAILER}\n"
+    return _git_commit_paths(
+        old_path,
+        new_path,
+        full_message=full_message,
+        error_cls=PromoteError,
+        add_args=("add", "-A"),
+        repo_root=repo_root,
+    )
 
 
 @dataclass
 class PromoteResult:
-    """Successful outcome of ``promote_indicator``."""
-
     old_path: Path
     new_path: Path
     commit_sha: str
@@ -1159,8 +1122,6 @@ def promote_indicator(
     *,
     extraction_id: int | None,
     source_url: str | None,
-    repo_root: Path | None = None,
-    force: bool = False,
 ) -> PromoteResult:
     """End-to-end: rename + strip header + git commit + bd remember.
 
@@ -1173,9 +1134,9 @@ def promote_indicator(
     Raises ``PromoteError`` on stages 1-2. Stage 3 (bd) failures are
     surfaced in the returned ``bd_remember_ok`` flag instead.
     """
-    old, new = write_promoted_plugin(name=name, force=force)
+    old, new = write_promoted_plugin(name=name)
     try:
-        sha = git_commit_promotion(old, new, name=name, repo_root=repo_root)
+        sha = git_commit_promotion(old, new, name=name)
     except PromoteError:
         # Roll back the rename so the user is in a consistent state and
         # can retry. Best-effort — if the unlink itself fails, the
@@ -1203,8 +1164,6 @@ def scaffold_full(
     formula: str,
     extraction_id: int,
     source_quote: str | None,
-    runner: Any = None,
-    repo_root: Path | None = None,
 ) -> ScaffoldResult:
     """End-to-end scaffold: codegen → file → contract test → pytest → commit.
 
@@ -1214,16 +1173,12 @@ def scaffold_full(
     test fails or the git commit fails — in that case BOTH the plugin
     file AND the test file are deleted so a broken pair never lingers
     on disk.
-
-    ``runner`` and ``repo_root`` are injection points for tests; in
-    production both are ``None`` and the module defaults apply.
     """
     plugin_path = synthesize_and_write(
         spec,
         formula=formula,
         extraction_id=extraction_id,
         source_quote=source_quote,
-        runner=runner,
     )
 
     test_path = test_path_for(spec.name)
@@ -1234,7 +1189,7 @@ def scaffold_full(
         ok, output = run_contract_test(test_path)
         if not ok:
             raise ScaffoldError("test_failed", output)
-        sha = git_commit_scaffold(plugin_path, test_path, name=spec.name, repo_root=repo_root)
+        sha = git_commit_scaffold(plugin_path, test_path, name=spec.name)
     except ScaffoldError:
         plugin_path.unlink(missing_ok=True)
         test_path.unlink(missing_ok=True)

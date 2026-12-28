@@ -92,8 +92,7 @@ class ArxivSource:
 ## Discovery rules
 
 - Files starting with `_` are skipped (treat them as private helpers).
-- A failing import is logged + recorded in `get_load_errors()` — other
-  sources still load. Set `VQ_PLUGINS_STRICT=1` if you want CI to re-raise.
+- A failing import is logged and skipped — other sources still load.
 - Duplicate `register_source(name=...)` raises `ValueError` at import time.
 - A class without a `fetch` method raises `TypeError` at registration time.
 

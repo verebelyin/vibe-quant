@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from vibe_quant.api import data_precheck, mark_precheck
 from vibe_quant.api.deps import get_job_manager, get_state_manager, get_ws_manager
+from vibe_quant.api.job_launch import launch_backtest_job
 from vibe_quant.api.schemas.discovery import (
     DiscoveryJobResponse,
     DiscoveryLaunchRequest,
@@ -59,7 +60,6 @@ WsMgr = Annotated[ConnectionManager, Depends(get_ws_manager)]
 
 
 def _read_progress_file(run_id: int) -> dict[str, object] | None:
-    """Read progress JSON written by the discovery pipeline subprocess."""
     import json
 
     path = log_dir(create=False) / f"discovery_{run_id}_progress.json"
@@ -74,9 +74,7 @@ def _read_progress_file(run_id: int) -> dict[str, object] | None:
         return None
 
 
-def _job_info_to_discovery_response(
-    info: JobInfo, state: StateManager | None = None
-) -> DiscoveryJobResponse:
+def _job_info_to_discovery_response(info: JobInfo, state: StateManager) -> DiscoveryJobResponse:
     progress = _read_progress_file(info.run_id)
     resp = DiscoveryJobResponse(
         run_id=info.run_id,
@@ -85,35 +83,31 @@ def _job_info_to_discovery_response(
         completed_at=info.completed_at.isoformat() if info.completed_at else None,
         progress=progress,
     )
-    if state is not None:
-        run = state.get_backtest_run(info.run_id)
-        if run:
-            resp.symbols = run.get("symbols")
-            resp.timeframe = run.get("timeframe")
-            params = run.get("parameters", {})
-            resp.generations = params.get("generations")
-            resp.population = params.get("population")
-            resp.num_seeds = params.get("num_seeds")
-            resp.wfa_oos_step_days = params.get("wfa_oos_step_days")
-            resp.cross_window_months = params.get("cross_window_months")
-            resp.eval_windows = params.get("eval_windows")
-            resp.direction = params.get("direction")
-            resp.error_message = run.get("error_message")
-            record = DiscoveryRecord.load(state, info.run_id)
-            resp.seed = record.seed()
-            strategies = record.top_strategies()
-            resp.strategies_found = len(strategies) if strategies else None
-            if strategies:
-                top = strategies[0]
-                if isinstance(top, dict):
-                    sharpe = top.get("sharpe")
-                    ret_pct = top.get("return_pct")
-                    resp.best_sharpe = float(sharpe) if isinstance(sharpe, (int, float)) else None
-                    resp.best_return = float(ret_pct) if isinstance(ret_pct, (int, float)) else None
+    run = state.get_backtest_run(info.run_id)
+    if run:
+        resp.symbols = run.get("symbols")
+        resp.timeframe = run.get("timeframe")
+        params = run.get("parameters", {})
+        resp.generations = params.get("generations")
+        resp.population = params.get("population")
+        resp.num_seeds = params.get("num_seeds")
+        resp.wfa_oos_step_days = params.get("wfa_oos_step_days")
+        resp.cross_window_months = params.get("cross_window_months")
+        resp.eval_windows = params.get("eval_windows")
+        resp.direction = params.get("direction")
+        resp.error_message = run.get("error_message")
+        record = DiscoveryRecord.load(state, info.run_id)
+        resp.seed = record.seed()
+        strategies = record.top_strategies()
+        resp.strategies_found = len(strategies) if strategies else None
+        if strategies:
+            top = strategies[0]
+            if isinstance(top, dict):
+                sharpe = top.get("sharpe")
+                ret_pct = top.get("return_pct")
+                resp.best_sharpe = float(sharpe) if isinstance(sharpe, (int, float)) else None
+                resp.best_return = float(ret_pct) if isinstance(ret_pct, (int, float)) else None
     return resp
-
-
-# --- Helpers ---
 
 
 def _validate_seed_run_compiler(
@@ -189,7 +183,6 @@ def _precheck_discovery_config(cli_args: list[str]) -> None:
     try:
         args = parser.parse_args(["--run-id", "0", *cli_args])
     except (_CliArgsError, SystemExit) as exc:
-        # the API built a malformed command
         raise HTTPException(
             status_code=500,
             detail=f"Internal error building discovery command: {exc}",
@@ -304,7 +297,6 @@ def _sync_discovery_statuses(jobs: BacktestJobManager) -> list[JobInfo]:
 
 
 def _refuse_if_discovery_full(jobs: BacktestJobManager) -> None:
-    """409 when the max concurrent discoveries are already running."""
     running = _sync_discovery_statuses(jobs)
     if len(running) >= _MAX_CONCURRENT_DISCOVERIES:
         run_ids = [j.run_id for j in running]
@@ -331,7 +323,6 @@ _MIN_TRAIN_DAYS = 30
 
 
 def _power_preflight(body: DiscoveryPreflightRequest, state: StateManager) -> dict[str, object]:
-    """The preflight dict for ``body``; HTTPException 422 on a range or symbol problem."""
     from dataclasses import replace
 
     from vibe_quant.discovery import power, record
@@ -432,7 +423,6 @@ async def launch_discovery(
     jobs: JobMgr,
     ws: WsMgr,
 ) -> DiscoveryJobResponse:
-    # Guard: refuse if too many discovery jobs already running
     _refuse_if_discovery_full(jobs)
 
     # Warm-start: validate that the seed run's compiler hash matches the
@@ -445,9 +435,7 @@ async def launch_discovery(
 
     # Built once: the stored params, the argv and the precheck all read these.
     settings = body.liquidation_settings()
-    today = datetime.now()
-    start_date = body.start_date or (today - timedelta(days=365)).strftime("%Y-%m-%d")
-    end_date = body.end_date or today.strftime("%Y-%m-%d")
+    start_date, end_date = _preflight_dates(body)
     spec = DiscoveryRunSpec.from_request(body, start_date=start_date, end_date=end_date)
     params = spec.to_params()
     timeframe = spec.timeframe
@@ -490,7 +478,7 @@ async def launch_discovery(
     grid_cells = body.bankroll_cells()
     if settings.on or grid_cells:
         await asyncio.to_thread(
-            mark_precheck.precheck_discovery,
+            mark_precheck.precheck_screening,
             settings.mode if settings.on else grid_cells[0].mode,
             body.symbols,
             start_date,
@@ -500,7 +488,6 @@ async def launch_discovery(
     # run row, with no await between here and start_job (M16).
     _refuse_if_discovery_full(jobs)
 
-    # Use strategy_id=None for discovery (no pre-existing strategy)
     run_id = state.create_backtest_run(
         strategy_id=None,
         run_mode="discovery",
@@ -544,7 +531,6 @@ async def launch_discovery(
 
 @router.get("/jobs", response_model=list[DiscoveryJobResponse])
 async def list_discovery_jobs(jobs: JobMgr, state: StateMgr) -> list[DiscoveryJobResponse]:
-    # Sync running jobs to detect dead processes before returning status
     _sync_discovery_statuses(jobs)
     all_jobs = jobs.list_all_jobs(job_type="discovery")
     return [_job_info_to_discovery_response(j, state) for j in all_jobs]
@@ -565,14 +551,13 @@ async def get_discovery_progress(run_id: int, jobs: JobMgr) -> dict[str, object]
 
 
 @router.delete("/jobs/{run_id}", status_code=204)
-async def kill_discovery_job(run_id: int, jobs: JobMgr, state: StateMgr, ws: WsMgr) -> None:
+async def kill_discovery_job(run_id: int, jobs: JobMgr, ws: WsMgr) -> None:
     info = jobs.get_job_info(run_id)
     if info is None or info.job_type != "discovery":
         raise HTTPException(status_code=404, detail="Discovery job not found")
     killed = jobs.kill_job(run_id)
     if not killed:
         raise HTTPException(status_code=404, detail="Job not running")
-    state.update_backtest_run_status(run_id, "killed")
     logger.info("discovery job killed run_id=%d", run_id)
     await ws.broadcast("jobs", {"type": "job_killed", "run_id": run_id})
 
@@ -757,7 +742,6 @@ def _find_or_create_discovered_strategy(
 
 
 def _get_discovery_run_config(state: StateManager, run_id: int) -> dict[str, object]:
-    """Load discovery run and validate it exists with mode=discovery."""
     run = state.get_backtest_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Discovery run not found")
@@ -832,32 +816,6 @@ def _child_params(record: DiscoveryRecord, strategy_index: int) -> ChildParams:
         raise HTTPException(status_code=422, detail=exc.detail) from exc
 
 
-def _launch_backtest_job(
-    state: StateManager,
-    jobs: BacktestJobManager,
-    run_id: int,
-    job_type: str,
-) -> int:
-    """Start a screening/validation subprocess for a backtest run."""
-    _ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    log_file = str(log_dir() / f"{job_type}_{run_id}_{_ts}.log")
-    command = [
-        sys.executable,
-        "-m",
-        "vibe_quant",
-        job_type,
-        "run",
-        "--run-id",
-        str(run_id),
-    ]
-    try:
-        pid = jobs.start_job(run_id, job_type, command, log_file=log_file)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    state.update_backtest_run_status(run_id, "running", pid=pid)
-    return pid
-
-
 @router.post(
     "/results/{run_id}/promote/{strategy_index}",
     response_model=PromoteResponse,
@@ -901,8 +859,6 @@ async def promote_discovered_strategy(
     child = _child_params(record, strategy_index)
 
     # Export genome to strategies table (matched by DSL content, not name)
-    import json
-
     strategy_id, name, _created = _find_or_create_discovered_strategy(
         state,
         run_id,
@@ -911,14 +867,7 @@ async def promote_discovered_strategy(
     )
 
     # Create backtest run using discovery run's symbols/timeframe/dates
-    symbols_raw = discovery_run.get("symbols", [])
-    symbols_list: list[str] = (
-        json.loads(symbols_raw)
-        if isinstance(symbols_raw, str)
-        else list(symbols_raw)
-        if isinstance(symbols_raw, list)
-        else []
-    )
+    symbols_list = cast("list[str]", discovery_run.get("symbols", []))
 
     start_date = str(discovery_run.get("start_date", ""))
     end_date = str(discovery_run.get("end_date", ""))
@@ -954,7 +903,7 @@ async def promote_discovered_strategy(
         parameters=run_parameters,
     )
 
-    pid = _launch_backtest_job(state, jobs, backtest_run_id, mode)
+    pid = launch_backtest_job(state, jobs, backtest_run_id, mode)
     logger.info(
         "promote: strategy=%d %s run=%d range=%s %s..%s pid=%d",
         strategy_id,
@@ -991,8 +940,6 @@ async def replay_discovered_strategy(
     ws: WsMgr,
 ) -> ReplayResponse:
     """Re-run genome through screening to verify discovery metrics match."""
-    import json
-
     discovery_run = _get_discovery_run_config(state, run_id)
     record = DiscoveryRecord.load(state, run_id)
     entry = _get_genome_entry(record, strategy_index)
@@ -1001,14 +948,7 @@ async def replay_discovered_strategy(
     dsl: dict[str, object] = dsl_raw if isinstance(dsl_raw, dict) else {}
 
     # Use dsl_override so screening CLI uses DSL directly (no strategy needed)
-    symbols_raw = discovery_run.get("symbols", [])
-    symbols_list: list[str] = (
-        json.loads(symbols_raw)
-        if isinstance(symbols_raw, str)
-        else list(symbols_raw)
-        if isinstance(symbols_raw, list)
-        else []
-    )
+    symbols_list = cast("list[str]", discovery_run.get("symbols", []))
 
     from vibe_quant.dsl.translator import translate_dsl_config
 
@@ -1019,13 +959,7 @@ async def replay_discovered_strategy(
     # worst-of-N sub-window fitness (min Sharpe / min return / max DD / min
     # PF over the windows, trades summed), so metrics legitimately differ.
     metrics_note: str | None = None
-    run_params_raw = discovery_run.get("parameters")
-    if isinstance(run_params_raw, str):
-        run_params: dict[str, object] = json.loads(run_params_raw)
-    elif isinstance(run_params_raw, dict):
-        run_params = run_params_raw
-    else:
-        run_params = {}
+    run_params = cast("dict[str, object]", discovery_run.get("parameters"))
     eval_windows = run_params.get("eval_windows")
     # CLI-launched runs carry symbol_agg only in the result notes.
     symbol_agg = run_params.get("symbol_agg")
@@ -1088,7 +1022,7 @@ async def replay_discovered_strategy(
         },
     )
 
-    pid = _launch_backtest_job(state, jobs, replay_run_id, "screening")
+    pid = launch_backtest_job(state, jobs, replay_run_id, "screening")
     logger.info(
         "replay: discovery=%d genome=%d screening=%d pid=%d",
         run_id,
@@ -1105,9 +1039,6 @@ async def replay_discovered_strategy(
         original_run_id=run_id,
         metrics_note=metrics_note,
     )
-
-
-# --- Indicator pool ---
 
 
 @router.get("/indicator-pool")

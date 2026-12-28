@@ -41,10 +41,6 @@ class EventWriter:
     Example:
         with EventWriter(run_id="abc123") as writer:
             writer.write(event)
-
-    Attributes:
-        run_id: Unique identifier for the backtest run.
-        base_path: Directory for event logs.
     """
 
     _PROJECT_ROOT = Path(__file__).parent.parent.parent
@@ -74,11 +70,9 @@ class EventWriter:
 
     @property
     def file_path(self) -> Path:
-        """Get path to the JSONL file for this run."""
         return self.base_path / f"{self.run_id}.jsonl"
 
     def _ensure_open(self) -> None:
-        """Ensure file is open for writing."""
         if self._file is None:
             # Line buffering (buffering=1) ensures each write is flushed on newline,
             # preventing data loss if process crashes before close()
@@ -88,9 +82,6 @@ class EventWriter:
         """Write event to JSONL file.
 
         Thread-safe. Serializes event to JSON and appends to file with newline.
-
-        Args:
-            event: Event to write.
 
         Raises:
             RuntimeError: If writer has been closed.
@@ -104,28 +95,6 @@ class EventWriter:
             line = json.dumps(event.to_dict(), separators=(",", ":"))
             assert self._file is not None  # for type checker
             self._file.write(line + "\n")
-
-    def write_many(self, events: list[Event]) -> None:
-        """Write multiple events atomically.
-
-        Thread-safe. Writes all events in a single lock acquisition.
-
-        Args:
-            events: List of events to write.
-
-        Raises:
-            RuntimeError: If writer has been closed.
-        """
-        if self._closed:
-            msg = "EventWriter has been closed"
-            raise RuntimeError(msg)
-
-        with self._lock:
-            self._ensure_open()
-            assert self._file is not None  # for type checker
-            for event in events:
-                line = json.dumps(event.to_dict(), separators=(",", ":"))
-                self._file.write(line + "\n")
 
     def flush(self) -> None:
         """Flush buffered writes to disk.
@@ -148,7 +117,6 @@ class EventWriter:
                 self._file = None
 
     def __enter__(self) -> EventWriter:
-        """Enter context manager."""
         return self
 
     def __exit__(
@@ -157,7 +125,6 @@ class EventWriter:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Exit context manager, closing file."""
         self.close()
 
 

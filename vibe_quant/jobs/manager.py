@@ -26,10 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Type alias for database row dict
 RowDict = dict[str, Any]
 
-# Heartbeat configuration per issue spec
 HEARTBEAT_INTERVAL_SECONDS = 30
 STALE_THRESHOLD_SECONDS = 120
 
@@ -62,7 +60,7 @@ def process_start_time(pid: int) -> str | None:
             check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
-        value = " ".join(proc.stdout.split()) if isinstance(proc.stdout, str) else ""
+        value = " ".join(proc.stdout.split())
     except Exception:  # noqa: BLE001 — unknown identity degrades to the conservative path
         logger.debug("process_start_time(%d) failed", pid, exc_info=True)
         return None
@@ -101,13 +99,11 @@ def _process_command(pid: int) -> str:
     except Exception:  # noqa: BLE001 — unknown command → treated as not ours
         logger.debug("_process_command(%d) failed", pid, exc_info=True)
         return ""
-    return proc.stdout.strip() if isinstance(proc.stdout, str) else ""
+    return proc.stdout.strip()
 
 
 @dataclass
 class JobInfo:
-    """Information about a background job."""
-
     run_id: int
     pid: int
     job_type: str
@@ -120,7 +116,6 @@ class JobInfo:
 
     @property
     def is_stale(self) -> bool:
-        """Check if job heartbeat is stale (>120s)."""
         if self.status != JobStatus.RUNNING:
             return False
         if self.heartbeat_at is None:
@@ -160,11 +155,6 @@ class BacktestJobManager:
     """
 
     def __init__(self, db_path: Path | None = None) -> None:
-        """Initialize job manager.
-
-        Args:
-            db_path: Path to database. Uses default if not specified.
-        """
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
         self._start_lock = threading.Lock()
@@ -181,7 +171,6 @@ class BacktestJobManager:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        """Get or create database connection."""
         with self._db_lock:
             if self._conn is None:
                 # Publish only after init succeeds (fail closed; next access retries).
@@ -195,7 +184,6 @@ class BacktestJobManager:
             return self._conn
 
     def close(self) -> None:
-        """Close database connection."""
         with self._db_lock:
             if self._conn is not None:
                 self._conn.close()
@@ -237,7 +225,6 @@ class BacktestJobManager:
                         f"Run {run_id} has mode '{row['run_mode']}', cannot launch as '{job_type}'"
                     )
 
-            # Check for existing active job
             existing = self._get_job_record(run_id)
             if existing and existing["status"] == "running":
                 raise ValueError(f"Run {run_id} already has an active job (pid={existing['pid']})")
@@ -253,7 +240,9 @@ class BacktestJobManager:
             prior_run = self._row_dict(
                 self.conn.execute("SELECT * FROM backtest_runs WHERE id = ?", (run_id,))
             )
-            self._open_attempt(run_id, job_type, log_file, exists=prior_job is not None)
+            run_lifecycle.open_attempt(
+                self.conn, run_id, job_type, log_file, exists=prior_job is not None
+            )
 
             log_handle = None
             try:
@@ -273,7 +262,7 @@ class BacktestJobManager:
                 if log_handle is not None:
                     with contextlib.suppress(OSError):
                         log_handle.close()
-                self._restore_attempt(run_id, prior_job, prior_run)
+                run_lifecycle.restore_attempt(self.conn, run_id, prior_job, prior_run)
                 raise
 
             # The child holds its own copy of the fd; ours would leak one
@@ -321,41 +310,13 @@ class BacktestJobManager:
         row = cursor.fetchone()
         return dict(row) if row else None
 
-    def _open_attempt(
-        self, run_id: int, job_type: str, log_file: str | None, *, exists: bool
-    ) -> None:
-        """Commit the fresh-attempt reset of the job and run rows (caller holds the lock)."""
-        run_lifecycle.open_attempt(self.conn, run_id, job_type, log_file, exists=exists)
-
-    def _restore_attempt(
-        self, run_id: int, prior_job: RowDict | None, prior_run: RowDict | None
-    ) -> None:
-        """Undo :meth:`_open_attempt` after a failed spawn (caller holds the lock)."""
-        run_lifecycle.restore_attempt(self.conn, run_id, prior_job, prior_run)
-
     def get_status(self, run_id: int) -> JobStatus | None:
-        """Get job status for a run.
-
-        Args:
-            run_id: Backtest run ID.
-
-        Returns:
-            Job status or None if no job exists.
-        """
         record = self._get_job_record(run_id)
         if record is None:
             return None
         return JobStatus(record["status"])
 
     def get_job_info(self, run_id: int) -> JobInfo | None:
-        """Get full job info for a run.
-
-        Args:
-            run_id: Backtest run ID.
-
-        Returns:
-            JobInfo or None if no job exists.
-        """
         record = self._get_job_record(run_id)
         if record is None:
             return None
@@ -377,14 +338,6 @@ class BacktestJobManager:
         return [self._record_to_info(dict(row)) for row in rows]
 
     def list_all_jobs(self, job_type: str | None = None) -> list[JobInfo]:
-        """List all jobs, optionally filtered by type.
-
-        Args:
-            job_type: Filter by job type (e.g. 'discovery'). None = all.
-
-        Returns:
-            List of JobInfo ordered by started_at descending.
-        """
         with self._db_lock:
             if job_type:
                 rows = self.conn.execute(
@@ -398,11 +351,6 @@ class BacktestJobManager:
         return [self._record_to_info(dict(row)) for row in rows]
 
     def list_stale_jobs(self) -> list[JobInfo]:
-        """List jobs with stale heartbeats (>120s old).
-
-        Returns:
-            List of JobInfo for stale jobs.
-        """
         threshold = datetime.now(UTC) - timedelta(seconds=STALE_THRESHOLD_SECONDS)
         threshold_str = threshold.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -640,7 +588,6 @@ class BacktestJobManager:
             True if process exists and is running (not zombie).
         """
         try:
-            # First check if process exists
             os.kill(pid, 0)
         except ProcessLookupError:
             return False
@@ -734,7 +681,6 @@ class BacktestJobManager:
     # --- DB helpers ---
 
     def _get_job_record(self, run_id: int) -> RowDict | None:
-        """Get raw job record from database."""
         with self._db_lock:
             row = self.conn.execute(
                 "SELECT * FROM background_jobs WHERE run_id = ?",
@@ -776,7 +722,6 @@ class BacktestJobManager:
             )
 
     def _record_to_info(self, record: RowDict) -> JobInfo:
-        """Convert database record to JobInfo."""
         return JobInfo(
             run_id=record["run_id"],
             pid=record["pid"],
@@ -791,7 +736,6 @@ class BacktestJobManager:
 
     @staticmethod
     def _parse_datetime(value: str | None) -> datetime | None:
-        """Parse SQLite datetime string."""
         if value is None:
             return None
         try:

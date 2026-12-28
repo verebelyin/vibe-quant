@@ -14,12 +14,13 @@ import importlib
 import logging
 import pkgutil
 import sys
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Protocol, TypeVar, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from datetime import datetime
+
+    import httpx
 
     from vibe_quant.research.schema import RawItem
 
@@ -42,15 +43,15 @@ class ResearchSource(Protocol):
     def close(self) -> None: ...
 
 
-@dataclass(frozen=True, slots=True)
-class SourceLoadError:
-    module: str
-    error_type: str
-    message: str
+class _HttpGetter(Protocol):
+    """The subset of ``httpx.Client`` the sources rely on."""
+
+    def get(self, url: str, *, params: Mapping[str, str] | None = None) -> httpx.Response: ...
+
+    def close(self) -> None: ...
 
 
 _registry: dict[str, type[ResearchSource]] = {}
-_load_errors: list[SourceLoadError] = []
 _loaded_modules: list[str] = []
 _loaded: bool = False
 
@@ -96,10 +97,6 @@ def list_sources() -> list[str]:
     return sorted(_registry.keys())
 
 
-def get_load_errors() -> list[SourceLoadError]:
-    return list(_load_errors)
-
-
 def load_builtin_sources(*, force: bool = False) -> list[str]:
     """Import every `.py` under this package so its `@register_source` runs.
 
@@ -107,14 +104,12 @@ def load_builtin_sources(*, force: bool = False) -> list[str]:
     A forced call re-registers every source, reloading modules that are already
     in `sys.modules` (their decorators only run on re-execution), so the registry
     is repopulated after `_reset_for_tests()`.
-    A failing module is logged and recorded in `_load_errors` — other sources
-    still load.
+    A failing module is logged and skipped — other sources still load.
     """
     global _loaded
     if _loaded and not force:
         return list(_loaded_modules)
 
-    _load_errors.clear()
     _loaded_modules.clear()
 
     package = importlib.import_module(__name__)
@@ -136,13 +131,6 @@ def load_builtin_sources(*, force: bool = False) -> list[str]:
                 importlib.import_module(qualified)
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to load research source %s: %s", qualified, exc)
-            _load_errors.append(
-                SourceLoadError(
-                    module=qualified,
-                    error_type=type(exc).__name__,
-                    message=str(exc),
-                )
-            )
             continue
         _loaded_modules.append(qualified)
         logger.info("Loaded research source: %s", qualified)
@@ -158,6 +146,5 @@ def _reset_for_tests() -> None:
     """
     global _loaded
     _registry.clear()
-    _load_errors.clear()
     _loaded_modules.clear()
     _loaded = False

@@ -18,16 +18,14 @@ import math
 
 
 def _join(path: str, key: object) -> str:
-    """Append a dict key or list index to a dotted path (top-level keys stand alone)."""
     return f"{path}.{key}" if path else str(key)
 
 
 def reject_non_finite(value: object, path: str = "") -> None:
     """Raise ``ValueError`` naming the first non-finite float in ``value``.
 
-    Walks dicts, lists and tuples depth-first in insertion order, so the reported path
-    is deterministic; a non-finite float is ``f"{path}: must be a finite number"``.
-    A value that is not a float, dict or sequence is not inspected.
+    Walks dicts and lists depth-first in insertion order, so the reported path is
+    deterministic.
     """
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -37,6 +35,6 @@ def reject_non_finite(value: object, path: str = "") -> None:
         for key, item in value.items():
             reject_non_finite(item, _join(path, key))
         return
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         for index, item in enumerate(value):
             reject_non_finite(item, _join(path, index))

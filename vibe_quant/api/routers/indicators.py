@@ -9,7 +9,6 @@ zero per-indicator code in this file — the spec IS the catalog entry.
 from __future__ import annotations
 
 import inspect
-import logging
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -23,8 +22,6 @@ from vibe_quant.dsl.indicators import IndicatorSpec, indicator_registry
 from vibe_quant.dsl.plugin_loader import get_load_errors, reload_plugins
 
 _PLUGINS_DIR = Path(__file__).resolve().parent.parent.parent / "dsl" / "plugins"
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/indicators", tags=["indicators"])
 

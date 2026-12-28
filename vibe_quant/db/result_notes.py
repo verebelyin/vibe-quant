@@ -40,7 +40,7 @@ def notes_mapping(value: object) -> dict[str, object]:
         return {}
     try:
         data = json.loads(value)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from vibe_quant.dsl.plugin_scaffold import VALID_CATEGORIES
+
 
 class IndicatorCatalogEntry(BaseModel):
     """One indicator row in the catalog response.
@@ -81,7 +83,7 @@ class IndicatorCatalogResponse(BaseModel):
 
     indicators: list[IndicatorCatalogEntry]
     categories: list[str] = Field(
-        default_factory=lambda: ["Trend", "Momentum", "Volatility", "Volume", "Custom"],
+        default_factory=lambda: list(VALID_CATEGORIES),
         description="Ordered category list for grouped rendering in the UI",
     )
     plugin_errors: list[PluginLoadErrorEntry] = Field(

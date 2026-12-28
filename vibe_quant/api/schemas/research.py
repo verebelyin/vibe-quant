@@ -205,12 +205,9 @@ class IndicatorScaffoldResponse(BaseModel):
     extraction_id: int
     idx: int
     name: str | None = None
-    suggested_name: str | None = None
     plugin_path: str | None = None
     test_path: str | None = None
     commit_sha: str | None = None
-    error: str | None = None
-    test_output: str | None = None
 
 
 class PromoteIndicatorResponse(BaseModel):
@@ -230,7 +227,6 @@ class PromoteIndicatorResponse(BaseModel):
     commit_sha: str | None = None
     bd_remember_ok: bool = False
     bd_remember_output: str | None = None
-    error: str | None = None
 
 
 class CredentialsStatusResponse(BaseModel):

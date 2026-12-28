@@ -6,10 +6,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +70,6 @@ class ConnectionManager:
         except Exception:  # noqa: BLE001
             logger.exception("ws broadcast failed channel=%s", channel)
 
-    async def send_personal(self, websocket: WebSocket, data: dict[str, object]) -> None:
-        payload = json.dumps(data)
-        await websocket.send_text(payload)
-
     async def _heartbeat_loop(self) -> None:
         ping = json.dumps({"type": "ping"})
         while True:
@@ -85,3 +79,18 @@ class ConnectionManager:
                     await self._send_all(channel, ping)
                 except Exception:  # noqa: BLE001 — keep pinging other channels/rounds
                     logger.exception("ws heartbeat failed channel=%s", channel)
+
+
+async def serve(websocket: WebSocket, channel: str) -> None:
+    """Accept one socket on ``channel`` and ack its JSON messages until it closes."""
+    manager: ConnectionManager = websocket.app.state.ws_manager
+    await manager.connect(websocket, channel)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            await websocket.send_json({"type": "ack", "data": data})
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, channel)
+    except Exception:  # noqa: BLE001
+        manager.disconnect(websocket, channel)
+        logger.exception("ws /ws/%s unexpected error", channel)

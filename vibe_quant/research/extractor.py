@@ -390,17 +390,16 @@ def _build_prompt(item: RawItem) -> str:
     return f"{base}\n{_build_image_section(images)}"
 
 
-def _extract_proposed_indicators(response: dict[str, Any]) -> str | None:
-    """Pull `proposed_indicators` off a parsed model response.
+def _extract_finding_list(response: dict[str, Any], key: str) -> str | None:
+    """Pull a named finding list (``proposed_indicators`` / ``notable_parameters``).
 
-    Returns a JSON-serialized array of objects, or None when the model
-    didn't emit any (or emitted something the wrong shape — we don't try
-    to repair, we just drop it). Each entry is required to be an object
-    with at least a string `name`; other fields are surfaced verbatim so
-    the UI can render whatever the model gave us without re-validating
-    the loose schema.
+    Returns a JSON-serialized array of objects, or None when the model emitted
+    nothing usable (or the wrong shape — we don't try to repair, we just drop
+    it). Each entry must be an object with a non-empty string ``name``; other
+    fields are surfaced verbatim so the UI can render whatever the model gave
+    us without re-validating the loose schema.
     """
-    raw = response.get("proposed_indicators")
+    raw = response.get(key)
     if not isinstance(raw, list) or not raw:
         return None
     cleaned: list[dict[str, Any]] = []
@@ -433,29 +432,6 @@ def _extract_risk_management(response: dict[str, Any]) -> str | None:
     return json.dumps(raw, ensure_ascii=False)
 
 
-def _extract_notable_parameters(response: dict[str, Any]) -> str | None:
-    """Pull `notable_parameters` off a parsed model response.
-
-    Returns a JSON-serialized array, or None when the model emitted nothing
-    usable. Each entry must be an object with a non-empty string `name`;
-    other fields pass through verbatim.
-    """
-    raw = response.get("notable_parameters")
-    if not isinstance(raw, list) or not raw:
-        return None
-    cleaned: list[dict[str, Any]] = []
-    for entry in raw:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name")
-        if not isinstance(name, str) or not name.strip():
-            continue
-        cleaned.append(entry)
-    if not cleaned:
-        return None
-    return json.dumps(cleaned, ensure_ascii=False)
-
-
 def _is_empty_input(item: RawItem) -> bool:
     if item.body and item.body.strip():
         return False
@@ -466,9 +442,6 @@ def _is_empty_input(item: RawItem) -> bool:
         return False
     comments = item.extras.get("comments") if isinstance(item.extras, dict) else None
     return not (isinstance(comments, list) and comments)
-
-
-_STATUS_PRIORITY = {"parsed": 0, "failed": 1, "skipped": 2}
 
 
 _EVIDENCE_LEVELS: frozenset[str] = frozenset({"live_traded", "backtested", "idea_only"})
@@ -551,11 +524,11 @@ def _finding_to_result(finding: dict[str, Any], raw_response: str) -> Extraction
         finding.get("source"),
         str(rationale) if rationale is not None else None,
     )
-    proposed_json = _extract_proposed_indicators(finding)
+    proposed_json = _extract_finding_list(finding, "proposed_indicators")
     evidence_level = _coerce_evidence_level(finding.get("evidence_level"))
     completeness = _coerce_completeness(finding.get("completeness"))
     risk_json = _extract_risk_management(finding)
-    notable_json = _extract_notable_parameters(finding)
+    notable_json = _extract_finding_list(finding, "notable_parameters")
 
     if not finding.get("extracted"):
         return ExtractionResult(
@@ -629,10 +602,6 @@ def _finding_to_result(finding: dict[str, Any], raw_response: str) -> Extraction
     )
 
 
-def _best_result(results: list[ExtractionResult]) -> ExtractionResult:
-    return min(results, key=lambda r: _STATUS_PRIORITY.get(r.status, 99))
-
-
 class ClaudePExtractor:
     """Calls ``claude -p --output-format json`` per item.
 
@@ -661,15 +630,6 @@ class ClaudePExtractor:
 
     def __call__(self, item: RawItem, item_id: int) -> ExtractionBatch:  # noqa: ARG002
         return self.extract_all(item)
-
-    def extract(self, item: RawItem) -> ExtractionResult:
-        """Back-compat single-result entry point.
-
-        Returns the highest-priority finding (parsed > failed > skipped).
-        Prefer ``extract_all`` for new callers — multiple findings per item
-        are now possible when comments describe distinct strategies.
-        """
-        return _best_result(self.extract_all(item).results)
 
     def extract_all(self, item: RawItem) -> ExtractionBatch:
         if _is_empty_input(item):

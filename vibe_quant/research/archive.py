@@ -8,13 +8,10 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from vibe_quant.db.state_manager import DuplicateResearchItem, StateManager
 from vibe_quant.research.schema import RawItem
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def archive_item(
@@ -43,11 +40,6 @@ def archive_item(
         return True, item_id
     except DuplicateResearchItem:
         return False, None
-
-
-def open_state_manager(db_path: Path | None = None) -> StateManager:
-    """Convenience constructor for non-test callers."""
-    return StateManager(db_path)
 
 
 def row_to_raw_item(row: dict[str, Any]) -> RawItem:

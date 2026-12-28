@@ -15,12 +15,12 @@ import os
 import re
 import time
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
 from vibe_quant.research.schema import RawItem
-from vibe_quant.research.sources import register_source
+from vibe_quant.research.sources import _HttpGetter, register_source
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -56,14 +56,6 @@ _BLOCK_TAG_RE = re.compile(
     r"<\s*/?\s*(?:br|p|div|li|tr|h[1-6]|blockquote|pre)\b[^>]*>", re.IGNORECASE
 )
 _HORIZONTAL_SPACE_RE = re.compile(r"[^\S\n]+")
-
-
-class _HttpGetter(Protocol):
-    """The subset of ``httpx.Client`` this source relies on."""
-
-    def get(self, url: str, *, params: Mapping[str, str] | None = None) -> httpx.Response: ...
-
-    def close(self) -> None: ...
 
 
 def queries_from_env() -> tuple[str, ...]:

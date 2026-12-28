@@ -18,7 +18,6 @@ from vibe_quant.api.routers.backtest import router as backtest_router
 from vibe_quant.api.routers.data import router as data_router
 from vibe_quant.api.routers.discovery import router as discovery_router
 from vibe_quant.api.routers.indicators import router as indicators_router
-from vibe_quant.api.routers.internal import router as internal_router
 from vibe_quant.api.routers.paper_trading import router as paper_trading_router
 from vibe_quant.api.routers.reconciliation import router as reconciliation_router
 from vibe_quant.api.routers.research import router as research_router
@@ -92,7 +91,7 @@ def _json_safe(value: object) -> object:
         return repr(value)
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [_json_safe(item) for item in value]
     return value
 
@@ -174,7 +173,6 @@ def create_app() -> FastAPI:
     app.include_router(data_router)
     app.include_router(discovery_router)
     app.include_router(indicators_router)
-    app.include_router(internal_router)
     app.include_router(paper_trading_router)
     app.include_router(reconciliation_router)
     app.include_router(research_router)
