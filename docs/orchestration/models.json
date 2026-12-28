@@ -24,7 +24,7 @@
       },
       "enabled": true,
       "until": null,
-      "note": "user 2026-11-29: \"Run deepseek 4.1 flash latest as much as possible. use sol 6.2 high for code review. Dont use opus too much\""
+      "note": "user 2026-12-27: \"Review should be Sol as default, if limited, use opus and sonnet\""
     },
     "fable": {
       "runtime": "t3",
@@ -35,9 +35,9 @@
           "effort": "high"
         }
       },
-      "enabled": true,
+      "enabled": false,
       "until": null,
-      "note": "user 2026-12-24, when Sol hit its limit: \"you can review with a fable subagent\" -- backup reviewer after gpt-sol only"
+      "note": "user 2026-12-27: \"Dont use Fable subagants anymore for review, only Opus 5.6 or Sonnet 5.6\""
     },
     "sonnet": {
       "runtime": "claude",
@@ -80,6 +80,19 @@
       "enabled": true,
       "until": null,
       "note": "user 2026-11-29: \"Dont use opus too much\" -- fallback only where no DeepSeek/Sol route exists"
+    },
+    "sonnet-high": {
+      "runtime": "t3",
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-sonnet-5-6",
+        "options": {
+          "effort": "high"
+        }
+      },
+      "enabled": true,
+      "until": null,
+      "note": "user 2026-12-27: \"Review should be Sol as default, if limited, use opus and sonnet\" -- review routes only"
     }
   },
   "routes": {
@@ -108,14 +121,13 @@
     ],
     "reviewer": [
       "gpt-sol",
-      "fable",
       "opus-high",
-      "sonnet"
+      "sonnet-high"
     ],
     "reviewer-lite": [
       "gpt-sol",
       "opus-high",
-      "haiku"
+      "sonnet-high"
     ],
     "verifier": [
       "sonnet",
@@ -127,15 +139,13 @@
     ],
     "design-review": [
       "gpt-sol",
-      "fable",
       "opus-high",
-      "sonnet"
+      "sonnet-high"
     ],
     "money-verdict": [
       "gpt-sol",
-      "fable",
       "opus-high",
-      "sonnet"
+      "sonnet-high"
     ],
     "memory": [
       "deepseek-flash",
@@ -148,5 +158,5 @@
       "opus"
     ]
   },
-  "changed": "2026-12-27T00:16:57.638993+01:00"
+  "changed": "2026-12-28T21:14:57.330574+01:00"
 }
