@@ -10,20 +10,15 @@ how the pre-P2 design worked) lets plugins declare custom derived outputs
 without touching the compiler, and lets the formulas be unit-tested in
 isolation.
 
-All helpers are pure functions: no side effects, no NT imports at module
-level (only inside TYPE_CHECKING), no hidden state. The ``ind_obj`` argument
-is duck-typed as any object exposing ``.upper``, ``.middle``, ``.lower``
-numeric attributes — the real type at runtime is an NT indicator, but we
+All helpers are pure functions: no side effects, no NT imports, no hidden
+state. The ``ind_obj`` argument is duck-typed as any object exposing
+``.upper``, ``.middle``, ``.lower`` numeric attributes — the real type at runtime is an NT indicator, but we
 accept any duck match so tests can pass a ``SimpleNamespace``.
 """
 
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from nautilus_trader.indicators.base import Indicator  # noqa: F401
 
 
 class PtaOutputs:
@@ -44,14 +39,6 @@ def compute_percent_b(ind_obj: object, close: float) -> float:
     Range: typically 0-1 (close inside the bands) but can overshoot. When
     the band range collapses to zero (flat market, degenerate band), returns
     the neutral mid-value 0.5.
-
-    Args:
-        ind_obj: Any object exposing ``.upper`` and ``.lower`` numeric attrs
-            (a live NT ``BollingerBands`` instance at runtime).
-        close: Latest close price.
-
-    Returns:
-        %B scalar.
     """
     upper = float(ind_obj.upper)  # type: ignore[attr-defined]
     lower = float(ind_obj.lower)  # type: ignore[attr-defined]
@@ -90,14 +77,6 @@ def compute_position(ind_obj: object, close: float) -> float:
 
     Range: typically 0-1 (0 = at lower band, 1 = at upper band). When the
     channel collapses to zero width, returns the neutral mid-value 0.5.
-
-    Args:
-        ind_obj: Any object exposing ``.upper`` and ``.lower`` numeric attrs
-            (a live NT ``DonchianChannel`` instance at runtime).
-        close: Latest close price.
-
-    Returns:
-        Position scalar.
     """
     upper = float(ind_obj.upper)  # type: ignore[attr-defined]
     lower = float(ind_obj.lower)  # type: ignore[attr-defined]

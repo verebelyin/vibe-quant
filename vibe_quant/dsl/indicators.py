@@ -292,7 +292,6 @@ class IndicatorSpec:
                 )
                 raise ValueError(msg)
 
-        # primary_output, when explicitly set, must be a declared output.
         if self.primary_output and self.primary_output not in self.output_names:
             msg = (
                 f"Indicator '{self.name}' has primary_output "
@@ -332,18 +331,11 @@ class IndicatorRegistry:
 
     def __init__(self) -> None:
         self._indicators: dict[str, IndicatorSpec] = {}
-        self._nt_available: bool | None = None
 
     def register(
         self, name: str
     ) -> Callable[[Callable[[], IndicatorSpec]], Callable[[], IndicatorSpec]]:
         """Decorator to register an indicator spec factory.
-
-        Args:
-            name: Canonical indicator name (uppercase)
-
-        Returns:
-            Decorator function
 
         Example:
             @indicator_registry.register("RSI")
@@ -363,14 +355,6 @@ class IndicatorRegistry:
         return decorator
 
     def unregister(self, name: str) -> bool:
-        """Remove an indicator spec from the registry.
-
-        Args:
-            name: Indicator name (case-insensitive).
-
-        Returns:
-            True if a spec was removed, False if the name was unknown.
-        """
         return self._indicators.pop(name.upper(), None) is not None
 
     def register_spec(self, spec: IndicatorSpec, *, override: bool = False) -> None:
@@ -402,22 +386,10 @@ class IndicatorRegistry:
         self._indicators[name] = spec
 
     def get(self, name: str) -> IndicatorSpec | None:
-        """Get indicator spec by name.
-
-        Args:
-            name: Indicator name (case-insensitive)
-
-        Returns:
-            IndicatorSpec if found, None otherwise
-        """
+        """Spec registered under ``name`` (case-insensitive), or None."""
         return self._indicators.get(name.upper())
 
     def list_indicators(self) -> list[str]:
-        """List all registered indicator names.
-
-        Returns:
-            Sorted list of indicator names
-        """
         return sorted(self._indicators.keys())
 
     def all_specs(self) -> list[IndicatorSpec]:
@@ -427,25 +399,8 @@ class IndicatorRegistry:
         plugin discovery sanity checks) that need the full spec payload
         rather than just names.
 
-        Returns:
-            List of IndicatorSpec sorted by name.
         """
         return [self._indicators[name] for name in sorted(self._indicators)]
-
-    def is_nt_available(self) -> bool:
-        """Check if NautilusTrader is available.
-
-        Returns:
-            True if nautilus_trader is importable
-        """
-        if self._nt_available is None:
-            try:
-                import nautilus_trader  # noqa: F401
-
-                self._nt_available = True
-            except ImportError:
-                self._nt_available = False
-        return self._nt_available
 
     def create_nt_indicator(
         self,
@@ -453,20 +408,6 @@ class IndicatorRegistry:
         params: dict[str, object] | None = None,
         bar_type: BarType | None = None,
     ) -> Indicator:
-        """Create a NautilusTrader indicator instance.
-
-        Args:
-            name: Indicator name (case-insensitive)
-            params: Parameter overrides (merged with defaults)
-            bar_type: Optional BarType for indicators that require it
-
-        Returns:
-            Configured indicator instance
-
-        Raises:
-            ValueError: If indicator not found or NT class unavailable
-            ImportError: If NautilusTrader not installed
-        """
         spec = self.get(name)
         if spec is None:
             available = ", ".join(self.list_indicators())
@@ -477,16 +418,10 @@ class IndicatorRegistry:
             msg = f"Indicator '{name}' has no NautilusTrader class (use pandas-ta)"
             raise ValueError(msg)
 
-        if not self.is_nt_available():
-            msg = "NautilusTrader not installed"
-            raise ImportError(msg)
-
-        # Merge params with defaults
         merged_params = dict(spec.default_params)
         if params:
             merged_params.update(params)
 
-        # Build kwargs for NT indicator
         kwargs = self._build_nt_kwargs(spec, merged_params, bar_type)
         return spec.nt_class(**kwargs)
 
@@ -514,38 +449,8 @@ class IndicatorRegistry:
 
         return kwargs
 
-    def has_nt_class(self, name: str) -> bool:
-        """Check if indicator has a NautilusTrader implementation.
 
-        Args:
-            name: Indicator name
-
-        Returns:
-            True if NT class is available for this indicator
-        """
-        spec = self.get(name)
-        return spec is not None and spec.nt_class is not None
-
-    def has_pandas_ta(self, name: str) -> bool:
-        """Check if indicator has a pandas-ta-classic implementation.
-
-        Args:
-            name: Indicator name
-
-        Returns:
-            True if pandas-ta function is available for this indicator
-        """
-        spec = self.get(name)
-        return spec is not None and spec.pandas_ta_func is not None
-
-
-# Singleton registry instance
 indicator_registry = IndicatorRegistry()
-
-
-# -----------------------------------------------------------------------------
-# Helper to lazily load NT indicator classes
-# -----------------------------------------------------------------------------
 
 
 def _get_nt_class(module_path: str, class_name: str) -> type | None:
@@ -604,28 +509,12 @@ from vibe_quant.dsl.warmup_class import (  # noqa: E402
     windowed,
 )
 
-# -----------------------------------------------------------------------------
-# Per-indicator nt_kwargs_fn helpers: each one takes merged params and returns
-# the kwargs dict passed to the NT indicator constructor.
-# -----------------------------------------------------------------------------
-
-
-def _period_kwargs(params: dict[str, object]) -> dict[str, object]:
-    return {"period": params.get("period", 14)}
-
 
 def _wma_kwargs(params: dict[str, object]) -> dict[str, object]:
     from vibe_quant.dsl.derived import linear_weights
 
     period = int_param(params, "period", 14)
     return {"period": period, "weights": linear_weights(period)}
-
-
-def _macd_kwargs(params: dict[str, object]) -> dict[str, object]:
-    return {
-        "fast_period": params.get("fast_period", 12),
-        "slow_period": params.get("slow_period", 26),
-    }
 
 
 def _bbands_kwargs(params: dict[str, object]) -> dict[str, object]:
@@ -649,17 +538,6 @@ def _kc_kwargs(params: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _donchian_kwargs(params: dict[str, object]) -> dict[str, object]:
-    return {"period": params.get("period", 20)}
-
-
-# -----------------------------------------------------------------------------
-# Register built-in indicators
-# -----------------------------------------------------------------------------
-
-# Trend indicators
-
-
 @indicator_registry.register("RSI")
 def _rsi_spec() -> IndicatorSpec:
     return IndicatorSpec(
@@ -668,7 +546,6 @@ def _rsi_spec() -> IndicatorSpec:
         pandas_ta_func="rsi",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_rsi,
         display_name="Relative Strength Index",
@@ -693,7 +570,6 @@ def _ema_spec() -> IndicatorSpec:
         pandas_ta_func="ema",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_ema,
         display_name="Exponential Moving Average",
@@ -717,7 +593,6 @@ def _sma_spec() -> IndicatorSpec:
         pandas_ta_func="sma",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_sma,
         display_name="Simple Moving Average",
@@ -757,7 +632,6 @@ def _dema_spec() -> IndicatorSpec:
         pandas_ta_func="dema",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_dema,
         display_name="Double EMA",
@@ -793,9 +667,6 @@ def _tema_spec() -> IndicatorSpec:
     )
 
 
-# Momentum indicators
-
-
 def _macd_lookback(params: dict[str, object]) -> int:
     """MACD needs the slow EMA plus its signal EMA of history."""
     return int_param(params, "slow_period", 26) + int_param(params, "signal_period", 9)
@@ -814,8 +685,6 @@ def _macd_spec() -> IndicatorSpec:
         param_schema={"fast_period": int, "slow_period": int, "signal_period": int},
         output_names=("macd", "signal", "histogram"),
         compute_fn=compute_macd,
-        nt_kwargs_fn=_macd_kwargs,
-        nt_output_attrs={"value": "value"},  # Only macd line on NT; sub-values force compute_fn.
         pta_lookback_fn=_macd_lookback,
         display_name="MACD (Moving Average Convergence Divergence)",
         description=(
@@ -870,7 +739,6 @@ def _cci_spec() -> IndicatorSpec:
         pandas_ta_func="cci",
         default_params={"period": 20},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_cci,
         requires_high_low=True,
@@ -914,7 +782,6 @@ def _roc_spec() -> IndicatorSpec:
         pandas_ta_func="roc",
         default_params={"period": 10},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_roc,
         display_name="Rate of Change",
@@ -959,9 +826,6 @@ def _adx_spec() -> IndicatorSpec:
     )
 
 
-# Volatility indicators
-
-
 @indicator_registry.register("ATR")
 def _atr_spec() -> IndicatorSpec:
     return IndicatorSpec(
@@ -970,7 +834,6 @@ def _atr_spec() -> IndicatorSpec:
         pandas_ta_func="atr",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_atr,
         requires_high_low=True,
@@ -986,7 +849,6 @@ def _atr_spec() -> IndicatorSpec:
         # no fixed scalar range is meaningful: the old (0.001, 0.15) made every
         # ATR gene constant true/false (vibe-quant-e70tl.14). Excluded from the
         # GA threshold pool; use NATR for volatility-regime genes.
-        threshold_range=None,
         paper_warmup=rma(),
     )
 
@@ -999,7 +861,6 @@ def _natr_spec() -> IndicatorSpec:
         pandas_ta_func=None,
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         # value = 100 * ATR / close * sqrt(60 / bar_minutes): scale-free across
         # symbols AND timeframes (equals classic NATR on 1h bars).
@@ -1072,8 +933,7 @@ def _kc_spec() -> IndicatorSpec:
         description="ATR-based envelope around EMA. More stable than Bollinger Bands.",
         category="Volatility",
         chart_placement="overlay",
-        # KC is not in the legacy INDICATOR_POOL → stays out of GA
-        # (threshold_range=None keeps build_indicator_pool from enrolling it).
+        # No threshold_range on purpose: keeps KC out of the GA pool.
         paper_warmup=rma(),
     )
 
@@ -1094,7 +954,6 @@ def _donchian_spec() -> IndicatorSpec:
         # that don't keep the untouched NT ``DonchianChannel`` path.
         output_names=("upper", "middle", "lower", "position", "upper_prev", "lower_prev"),
         compute_fn=compute_donchian,
-        nt_kwargs_fn=_donchian_kwargs,
         nt_codegen_kwargs=(("period", "period"),),
         nt_output_attrs={"upper": "upper", "middle": "middle", "lower": "lower"},
         computed_outputs={"position": "compute_position"},
@@ -1114,9 +973,6 @@ def _donchian_spec() -> IndicatorSpec:
         threshold_range=(0.0, 1.0),
         paper_warmup=finite(),
     )
-
-
-# Volume indicators
 
 
 @indicator_registry.register("OBV")
@@ -1166,12 +1022,10 @@ def _mfi_spec() -> IndicatorSpec:
     # NT 1.222 doesn't expose MoneyFlowIndex as a top-level indicator.
     return IndicatorSpec(
         name="MFI",
-        nt_class=_get_nt_class("nautilus_trader.indicators", "MoneyFlowIndex"),
+        nt_class=None,
         pandas_ta_func="mfi",
         default_params={"period": 14},
         param_schema={"period": int},
-        nt_kwargs_fn=_period_kwargs,
-        nt_codegen_kwargs=(("period", "period"),),
         compute_fn=compute_mfi,
         requires_high_low=True,
         requires_volume=True,
@@ -1184,11 +1038,7 @@ def _mfi_spec() -> IndicatorSpec:
     )
 
 
-# Trend indicators (SPEC Section 5 additions)
-
-
 def _ichimoku_lookback(params: dict[str, object]) -> int:
-    """The longest of the three Ichimoku spans."""
     return max(
         int_param(params, "tenkan", 9),
         int_param(params, "kijun", 26),
@@ -1221,16 +1071,13 @@ def _ichimoku_spec() -> IndicatorSpec:
     )
 
 
-# Volume indicators (SPEC Section 5 additions)
-
-
 @indicator_registry.register("VOLSMA")
 def _volsma_spec() -> IndicatorSpec:
     # Volume SMA: SMA applied to the volume column. No dedicated NT class.
     return IndicatorSpec(
         name="VOLSMA",
         nt_class=None,
-        pandas_ta_func="sma",  # Applied to volume column
+        pandas_ta_func="sma",
         default_params={"period": 20},
         param_schema={"period": int},
         compute_fn=compute_volsma,
@@ -1240,11 +1087,6 @@ def _volsma_spec() -> IndicatorSpec:
         category="Volume",
         paper_warmup=windowed(lambda p: int_param(p, "period", 20)),
     )
-
-
-# -----------------------------------------------------------------------------
-# compute_fn contract adapter — normalizes and validates plugin output.
-# -----------------------------------------------------------------------------
 
 
 def invoke_compute_fn(
@@ -1268,8 +1110,7 @@ def invoke_compute_fn(
     length mismatch, dict missing a declared output key, single-output
     spec returning a dict, or multi-output spec returning a bare Series).
 
-    Designed for test harnesses and downstream runtime adoption. Does not
-    mutate the spec or the input frame.
+    Does not mutate the spec or the input frame.
     """
     import numpy as np
     import pandas as pd
@@ -1375,13 +1216,13 @@ def pta_lookback(spec_or_name: IndicatorSpec | str, params: dict[str, object]) -
     return 14
 
 
-def uses_catalog_origin(spec_or_name: IndicatorSpec | str, params: dict[str, object]) -> bool:
+def uses_catalog_origin(name: str, params: dict[str, object]) -> bool:
     """True when a backtest computes this indicator from the bar type's first catalog bar.
 
     ``params`` are the EFFECTIVE params (spec defaults under the DSL and any run
     override): ADX's flag depends on its period. An unknown name is ``False``.
     """
-    spec = indicator_registry.get(spec_or_name) if isinstance(spec_or_name, str) else spec_or_name
+    spec = indicator_registry.get(name)
     if spec is None:
         return False
     flag = spec.catalog_origin
@@ -1420,46 +1261,6 @@ def pta_buffer_cap(lookbacks: list[int], *, full_history: bool) -> int:
     if full_history:
         return 0
     return max(PTA_BUFFER_MIN_CAP, PTA_BUFFER_LOOKBACK_MULTIPLE * max(lookbacks, default=14))
-
-
-# -----------------------------------------------------------------------------
-# Public name-suggestion helper (ported from indicator_metadata.py in P7).
-# Pure name logic — uses only the registry for the period lookup.
-# -----------------------------------------------------------------------------
-
-
-def suggest_indicator_name(type_name: str, existing_names: set[str]) -> str:
-    """Suggest a unique DSL-indicator name for a given type.
-
-    Patterns:
-        - ``RSI`` with no collision → ``rsi_14`` (period-suffixed)
-        - ``MACD`` (no period in defaults) → ``macd``
-        - Collision → append ``_2``, ``_3``, … until unique
-
-    Args:
-        type_name: Indicator type (case-insensitive).
-        existing_names: Names already in use in the current strategy.
-
-    Returns:
-        A name guaranteed not to be in ``existing_names``.
-    """
-    upper = type_name.upper()
-    spec = indicator_registry.get(upper)
-
-    period = None
-    if spec is not None:
-        period_val = spec.default_params.get("period")
-        if isinstance(period_val, (int, float)):
-            period = int(period_val)
-
-    base = f"{upper.lower()}_{period}" if period is not None else upper.lower()
-    if base not in existing_names:
-        return base
-    for i in range(2, 100):
-        candidate = f"{base}_{i}"
-        if candidate not in existing_names:
-            return candidate
-    return f"{base}_99"
 
 
 # -----------------------------------------------------------------------------

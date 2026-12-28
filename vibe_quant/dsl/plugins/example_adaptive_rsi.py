@@ -85,12 +85,10 @@ def compute_adaptive_rsi(df: pd.DataFrame, params: dict[str, object]) -> pd.Seri
     if n < period + 1:
         return pd.Series(np.full(n, np.nan), index=df.index)
 
-    # Price changes
     delta = np.diff(close)
     gains = np.where(delta > 0, delta, 0.0)
     losses = np.where(delta < 0, -delta, 0.0)
 
-    # Efficiency ratio for the adaptive smoothing
     er = np.full(n, 0.5)
     er_values = _efficiency_ratio(close, period)
     er[period:] = er_values[: n - period]

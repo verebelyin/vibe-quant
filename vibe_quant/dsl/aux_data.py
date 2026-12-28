@@ -1075,19 +1075,6 @@ def _ref_bars(symbol: str, tf: str, refresh: bool = False) -> tuple[object, np.n
     return entry
 
 
-def ref_close_series(symbol: str, tf: str = "1d") -> tuple[np.ndarray, np.ndarray]:
-    """(close time ns, close) of ``symbol``'s ``tf`` catalog bars; cached per process.
-
-    Close time is ``ts_init`` rounded to the timeframe boundary (a daily bar's
-    23:59:59.999 becomes the next midnight).
-
-    Raises:
-        AuxDataUnavailableError: bar type missing or empty in the catalog.
-    """
-    _, ts, close = _ref_bars(symbol, tf)
-    return ts, close
-
-
 def _ref_derived(symbol: str, tf: str, kind: str, period: int) -> tuple[np.ndarray, np.ndarray]:
     """(close ts, derived series) computed once on the FULL reference history."""
     import pandas as pd
@@ -1116,12 +1103,6 @@ def _ref_lookup(ts: np.ndarray, series: np.ndarray, close_ns: np.ndarray) -> np.
     safe = np.clip(idx, 0, None)
     ok = (idx >= 0) & (t - ts[safe] <= _REF_STALE_NS)
     return np.where(ok, series[safe], np.nan)
-
-
-def ref_close_asof(symbol: str, close_ns_array: np.ndarray, tf: str = "1d") -> np.ndarray:
-    """Close of the latest ``tf`` bar closed at or before each time (NaN if none/stale)."""
-    ts, close = ref_close_series(symbol, tf)
-    return _ref_lookup(ts, close, close_ns_array)
 
 
 def ref_trend_asof(

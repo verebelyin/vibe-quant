@@ -61,8 +61,6 @@ class SmaDStochastics(Indicator):  # type: ignore[misc]
 
     def __init__(self, period_k: int, period_d: int) -> None:
         super().__init__(params=[period_k, period_d])
-        self.period_k = period_k
-        self.period_d = period_d
         self._range = DonchianChannel(period_k)
         self._d = SimpleMovingAverage(period_d)
         self.value_k = 0.0

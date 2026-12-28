@@ -79,8 +79,6 @@ def _kama_port(df: pd.DataFrame, period: int) -> pd.Series:
     import numpy as np
     import pandas as pd
 
-    if period < 1:
-        return _kama_pandas(df, period)
     fast, slow = _FAST, _SLOW
 
     close = df["close"]

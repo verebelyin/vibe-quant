@@ -42,7 +42,12 @@ from vibe_quant.dsl.parser import DSLParseError
 from vibe_quant.fees import FeeSchedule
 from vibe_quant.liquidation_settings import LiquidationSettings
 from vibe_quant.shadow import estat
-from vibe_quant.shadow.coverage import coverage_day, remove_stale_snapshots, snapshot
+from vibe_quant.shadow.coverage import (
+    _midnight_ns,
+    coverage_day,
+    remove_stale_snapshots,
+    snapshot,
+)
 from vibe_quant.validation.funding import FundingCalculator, clear_rate_cache
 from vibe_quant.validation.runner import ValidationRunnerError
 from vibe_quant.validation.variant import resolve_frozen, restore_fee_params, run_frozen
@@ -138,10 +143,6 @@ class _Change:
 
 def _day_index(d: date) -> int:
     return (d - _EPOCH_DAY).days
-
-
-def _midnight_ns(d: date) -> int:
-    return _day_index(d) * _DAY_NS
 
 
 def _is_int(value: object) -> bool:
@@ -329,9 +330,6 @@ def enrol(
         now: The enrolment instant (timezone-aware).
         catalog: The bar catalog (default ``data/catalog``, read at call time).
         archive: The raw-data archive (default ``data/archive/raw_data.db``).
-
-    Returns:
-        The new row id.
 
     Raises:
         ValueError: ``now`` is timezone-naive.
@@ -895,7 +893,7 @@ def update_all(
                     compiler_hash=compiler_hash,
                     summary=summary,
                 )
-            except (ShadowUpdateRunning, sqlite3.Error):
+            except sqlite3.Error:
                 raise  # the state DB itself: fail the whole update closed
             except Exception as exc:  # one row's failure stalls that row, never the others
                 reason = f"update error: {type(exc).__name__}: {exc}"

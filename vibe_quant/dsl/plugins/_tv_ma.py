@@ -29,8 +29,8 @@ masks all of them to NaN until :func:`tv_ma_ready`; that mask only hides the exp
 A stateful consumer that recurses on the MA (PMAX stops) reads :func:`tv_ma_raw`, whose
 EMA/WWMA/VAR/ZLEMA values exist from their first Pine-defined bar. RMA keeps its SMA seed.
 
-``FULL_HISTORY_KINDS`` are recursive (their value at bar t depends on every
-earlier bar), so a plugin that offers one cannot be computed on a trimmed
+EMA, RMA, EHMA, DEMA, TEMA, T3, WWMA, ZLEMA and VAR are recursive (their value at bar t
+depends on every earlier bar), so a plugin that offers one cannot be computed on a trimmed
 buffer; see ``requires_full_history`` on the specs.
 """
 
@@ -68,10 +68,6 @@ KINDS: tuple[str, ...] = (
 # first finite input, so ``tv_ma`` masks them to the declared warm-up (``tv_ma_ready``).
 _EMA_FAMILY: frozenset[str] = frozenset({"ema", "ehma", "dema", "tema", "t3", "zlema"})
 _MASKED_WARMUP: frozenset[str] = _EMA_FAMILY | {"wwma", "var"}
-# Kinds whose value depends on all earlier bars (exponential/Wilder recursion).
-FULL_HISTORY_KINDS: frozenset[str] = frozenset(
-    {"ema", "rma", "ehma", "dema", "tema", "t3", "wwma", "zlema", "var"}
-)
 SOURCES: tuple[str, ...] = ("open", "high", "low", "close", "hl2", "hlc3", "ohlc4")
 HULL_MODES: tuple[str, ...] = ("hma", "ehma", "thma", "hma_tv")
 ATR_METHODS: tuple[str, ...] = ("rma", "rma_tr", "sma")
@@ -289,7 +285,7 @@ def _tsf(x: np.ndarray, n: int) -> np.ndarray:
     lrc = _linreg(x, n, 0)
     lrc1 = _linreg(x, n, 1)
     lrs = lrc - lrc1
-    return np.asarray(_linreg(x, n, 0) + lrs, dtype=np.float64)
+    return np.asarray(lrc + lrs, dtype=np.float64)
 
 
 def _hma(x: np.ndarray, n: int) -> np.ndarray:

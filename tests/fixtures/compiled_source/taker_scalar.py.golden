@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import time as dt_time
 from decimal import Decimal
-from typing import TYPE_CHECKING
 import random
 import zoneinfo
 
@@ -31,9 +30,6 @@ import pandas as pd
 from vibe_quant.dsl.indicators import pta_buffer_cap, pta_lookback
 from vibe_quant.dsl.pta_buffer import PtaBuffer
 from vibe_quant.dsl.plugins.taker import compute_taker_imbalance, taker_imbalance_scalar
-
-if TYPE_CHECKING:
-    pass
 
 class TakerScalarConfig(StrategyConfig):
     """Configuration for TakerScalar strategy.

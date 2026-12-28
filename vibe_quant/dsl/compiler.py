@@ -19,11 +19,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from vibe_quant.dsl.conditions import Condition, Operator, parse_condition
+from vibe_quant.dsl.conditions import Condition, Operand, Operator, parse_condition
 from vibe_quant.dsl.indicators import (
     IndicatorSpec,
     indicator_registry,
-    pta_buffer_cap,
     pta_lookback,
 )
 from vibe_quant.dsl.templates import (
@@ -59,6 +58,7 @@ from vibe_quant.dsl.templates import (
     WARM_PTA_NOOP_LINES,
     WARM_PTA_SEAM_LINES,
 )
+from vibe_quant.utils import TIMEFRAME_BAR_SPECS, TIMEFRAME_MINUTES
 
 logger = logging.getLogger(__name__)
 
@@ -85,13 +85,12 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from vibe_quant.dsl.schema import (
+        FundingAvoidanceConfig,
         IndicatorConfig,
         SessionConfig,
         StrategyDSL,
         TimeFilterConfig,
     )
-
-    pass
 
 
 _ALLOWED_IMPORT_PREFIXES: tuple[str, ...] = (
@@ -202,6 +201,7 @@ def compiler_version_hash() -> str:
             "pta_buffer.py",
         )
     ]
+    sources.append(dsl_dir.parent / "utils.py")  # bar specs and timeframe minutes
     sources += sorted((dsl_dir / "plugins").glob("*.py"))
     for src in sources:
         if src.exists():
@@ -220,7 +220,6 @@ class StrategyCompiler:
     """
 
     def __init__(self) -> None:
-        """Initialize the compiler."""
         # Maps (indicator_name, literal_value) → config threshold field name
         # Built during compile() for use in condition code generation
         self._threshold_map: dict[tuple[str, float], str] = {}
@@ -228,18 +227,11 @@ class StrategyCompiler:
     def compile(self, dsl: StrategyDSL) -> str:
         """Compile DSL to Python source code string.
 
-        Args:
-            dsl: Parsed and validated StrategyDSL
-
-        Returns:
-            Python source code for the Strategy class and Config
-
         Raises:
             CompilerError: If compilation fails
         """
         indicator_names = list(dsl.indicators.keys())
 
-        # Gather indicator info
         indicators = self._gather_indicator_info(dsl)
 
         # Generalized sub-output coverage check (formerly the MACD force-pta
@@ -291,15 +283,12 @@ class StrategyCompiler:
                 for output_name in info.spec.output_names:
                     indicator_names.append(f"{info.name}_{output_name}")
 
-        # Gather all timeframes
         timeframes = self._get_all_timeframes(dsl)
 
-        # Generate parts
         imports = self._generate_imports(dsl, indicators)
         config_class = self._generate_config_class(dsl, indicator_names, indicators)
         strategy_class = self._generate_strategy_class(dsl, indicators, timeframes, indicator_names)
 
-        # Combine
         parts = [imports, "", config_class, ""]
         if dsl.position_mode is not None:
             intent = (
@@ -319,12 +308,6 @@ class StrategyCompiler:
         returned ``module.__name__`` for ``ImportableStrategyConfig`` paths,
         never re-derive it from ``dsl.name``.
 
-        Args:
-            dsl: Parsed and validated StrategyDSL
-
-        Returns:
-            Loaded module containing the Strategy and Config classes
-
         Raises:
             CompilerError: If compilation fails
         """
@@ -332,7 +315,6 @@ class StrategyCompiler:
         self._validate_generated_source(source)
         module_name = generated_module_name(dsl.name, source)
 
-        # Create module
         spec = importlib.util.spec_from_loader(module_name, loader=None)
         if spec is None:
             msg = f"Failed to create module spec for {module_name}"
@@ -341,11 +323,9 @@ class StrategyCompiler:
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
 
-        # Execute code in module namespace
         try:
             exec(source, module.__dict__)  # noqa: S102
         except Exception as e:
-            # Clean up failed module
             sys.modules.pop(module_name, None)
             msg = f"Failed to execute compiled strategy: {e}"
             raise CompilerError(msg) from e
@@ -386,14 +366,6 @@ class StrategyCompiler:
                         raise CompilerError(msg)
 
     def _gather_indicator_info(self, dsl: StrategyDSL) -> list[IndicatorInfo]:
-        """Gather info about all indicators in the DSL.
-
-        Args:
-            dsl: Parsed DSL
-
-        Returns:
-            List of IndicatorInfo for each indicator
-        """
         indicators: list[IndicatorInfo] = []
 
         for name, config in dsl.indicators.items():
@@ -402,10 +374,8 @@ class StrategyCompiler:
                 msg = f"Unknown indicator type '{config.type}' for indicator '{name}'"
                 raise CompilerError(msg)
 
-            # Determine effective timeframe
             timeframe = config.timeframe or dsl.timeframe
 
-            # Generate variable names
             bar_type_var = f"self.bar_type_{timeframe}"
             indicator_var = f"self.ind_{name}"
 
@@ -442,15 +412,6 @@ class StrategyCompiler:
         return timeframes
 
     def _generate_imports(self, dsl: StrategyDSL, indicators: list[IndicatorInfo]) -> str:
-        """Generate import statements.
-
-        Args:
-            dsl: Parsed DSL
-            indicators: List of indicator info
-
-        Returns:
-            Import statements as string
-        """
         imports = [
             '"""Auto-generated NautilusTrader Strategy from DSL.',
             "",
@@ -462,7 +423,6 @@ class StrategyCompiler:
             "",
             "from datetime import time as dt_time",
             "from decimal import Decimal",
-            "from typing import TYPE_CHECKING",
             "import random",
             "import zoneinfo",
             "",
@@ -508,14 +468,12 @@ class StrategyCompiler:
                     derived_helpers.add("PtaOutputs")
                     derived_helpers.update(info.spec.computed_outputs.values())
 
-        # Add indicator imports
         if nt_classes:
             imports.append("")
             imports.append("# Indicator imports")
             for class_name, module_path in sorted(nt_classes.items()):
                 imports.append(f"from {module_path} import {class_name}")
 
-        # Add compute_fn + pandas imports for compute_fn-path indicators
         if has_pta:
             imports.append("")
             imports.append("# compute_fn imports for indicators without NT class")
@@ -532,7 +490,6 @@ class StrategyCompiler:
                 names = ", ".join(sorted(compute_fn_imports[module_path]))
                 imports.append(f"from {module_path} import {names}")
 
-        # Add derived-output helper imports
         if derived_helpers:
             imports.append("")
             imports.append("# Derived-output helpers (percent_b, bandwidth, position, ...)")
@@ -547,17 +504,13 @@ class StrategyCompiler:
                 "from nautilus_trader.model.identifiers import ClientOrderId, PositionId"
             )
 
-        imports.append("")
-        imports.append("if TYPE_CHECKING:")
-        imports.append("    pass")
-
         return "\n".join(imports)
 
     def _generate_config_class(
         self,
         dsl: StrategyDSL,
-        indicator_names: list[str] | None = None,
-        indicators: list[IndicatorInfo] | None = None,
+        indicator_names: list[str],
+        indicators: list[IndicatorInfo],
     ) -> str:
         """Generate the Strategy config dataclass.
 
@@ -639,7 +592,6 @@ class StrategyCompiler:
         )
         lines.append("")
 
-        # Add indicator parameters
         lines.append("    # Indicator parameters")
         for name, config in dsl.indicators.items():
             if config.period is not None:
@@ -661,14 +613,13 @@ class StrategyCompiler:
         # WILLR period / ICHIMOKU tenkan, plugin extras such as alpha) also
         # become config fields: the generated code reads every compute_fn
         # param from self.config so sweep/WFA overrides take effect.
-        for info in indicators or []:
+        for info in indicators:
             if not self._is_pta(info):
                 continue
             for _key, field_name, type_name, default, native in self._pta_param_fields(info):
                 if not native:
                     lines.append(f"    {field_name}: {type_name} = {default!r}")
 
-        # Add stop loss parameters
         lines.append("")
         lines.append("    # Stop loss parameters")
         lines.append(f'    stop_loss_type: str = "{dsl.stop_loss.type}"')
@@ -679,7 +630,6 @@ class StrategyCompiler:
         if dsl.stop_loss.indicator is not None:
             lines.append(f'    stop_loss_indicator: str = "{dsl.stop_loss.indicator}"')
 
-        # Add take profit parameters
         lines.append("")
         lines.append("    # Take profit parameters")
         lines.append(f'    take_profit_type: str = "{dsl.take_profit.type}"')
@@ -696,7 +646,6 @@ class StrategyCompiler:
         if dsl.take_profit.indicator is not None:
             lines.append(f'    take_profit_indicator: str = "{dsl.take_profit.indicator}"')
 
-        # Add per-direction stop loss parameters (if present)
         for direction in ("long", "short"):
             sl_cfg = getattr(dsl, f"stop_loss_{direction}", None)
             if sl_cfg is not None:
@@ -711,10 +660,9 @@ class StrategyCompiler:
                     )
                 if sl_cfg.indicator is not None:
                     lines.append(
-                        f'    stop_loss_{direction}_indicator: str = "{self._level_indicator(dsl, sl_cfg)}"'
+                        f'    stop_loss_{direction}_indicator: str = "{self._level_indicator(dsl, sl_cfg.type, sl_cfg.indicator)}"'
                     )
 
-        # Add per-direction take profit parameters (if present)
         for direction in ("long", "short"):
             tp_cfg = getattr(dsl, f"take_profit_{direction}", None)
             if tp_cfg is not None:
@@ -733,10 +681,9 @@ class StrategyCompiler:
                     )
                 if tp_cfg.indicator is not None:
                     lines.append(
-                        f'    take_profit_{direction}_indicator: str = "{self._level_indicator(dsl, tp_cfg)}"'
+                        f'    take_profit_{direction}_indicator: str = "{self._level_indicator(dsl, tp_cfg.type, tp_cfg.indicator)}"'
                     )
 
-        # Add custom thresholds (extracted from conditions)
         lines.append("")
         lines.append("    # Condition thresholds (can be overridden)")
         seen_thresholds: dict[str, float | int] = {}
@@ -748,13 +695,13 @@ class StrategyCompiler:
             + dsl.exit_conditions.long
             + dsl.exit_conditions.short
         ):
-            cond = parse_condition(cond_str, indicator_names or list(dsl.indicators.keys()))
+            cond = parse_condition(cond_str, indicator_names)
             if (
                 not cond.right.is_indicator
                 and not cond.right.is_price
                 and isinstance(cond.right.value, (int, float))
             ):
-                left_name = str(cond.left.value) if cond.left.is_indicator else str(cond.left.value)
+                left_name = str(cond.left.value)
                 value_str = str(cond.right.value).replace(".", "_").replace("-", "neg_")
                 short_name = f"{left_name}_{value_str}_threshold"
                 if short_name not in seen_thresholds:
@@ -793,17 +740,6 @@ class StrategyCompiler:
         timeframes: set[str],
         indicator_names: list[str],
     ) -> str:
-        """Generate the Strategy class.
-
-        Args:
-            dsl: Parsed DSL
-            indicators: List of indicator info
-            timeframes: All timeframes used
-            indicator_names: List of indicator names for condition parsing
-
-        Returns:
-            Strategy class source code
-        """
         class_name = _to_class_name(dsl.name)
         config_name = f"{class_name}Config"
 
@@ -877,7 +813,6 @@ class StrategyCompiler:
         if pta_infos:
             lines.extend(self._generate_pta_init(pta_infos))
 
-        # Add on_start method
         on_start = self._generate_on_start(dsl, indicators, timeframes)
         lines.append(textwrap.indent(on_start, "    "))
         lines.append("")
@@ -890,35 +825,29 @@ class StrategyCompiler:
         lines.append(textwrap.indent(self._generate_build_indicators(indicators), "    "))
         lines.append("")
 
-        # Add on_bar method
         on_bar = self._generate_on_bar(dsl, indicators, indicator_names)
         lines.append(textwrap.indent(on_bar, "    "))
         lines.append("")
 
-        # Add on_event method for position tracking
         on_event = self._generate_on_event(
             reverse=dsl.position_mode is not None, signal_level=bool(_signal_level_sides(dsl))
         )
         lines.append(textwrap.indent(on_event, "    "))
         lines.append("")
 
-        # Add on_trade_tick method (command outbox release)
         lines.append(textwrap.indent("\n".join(ON_TRADE_TICK_LINES), "    "))
         lines.append("")
 
-        # Add on_stop method for cleanup
         on_stop = self._generate_on_stop(reverse=dsl.position_mode is not None)
         lines.append(textwrap.indent(on_stop, "    "))
         lines.append("")
 
-        # Add on_reset method to suppress NT warning
         on_reset = self._generate_on_reset(
             reverse=dsl.position_mode is not None, signal_level=bool(_signal_level_sides(dsl))
         )
         lines.append(textwrap.indent(on_reset, "    "))
         lines.append("")
 
-        # Add helper methods
         helpers = self._generate_helper_methods(dsl, indicators, indicator_names)
         lines.append(textwrap.indent(helpers, "    "))
 
@@ -932,9 +861,6 @@ class StrategyCompiler:
         avoids a race condition where reduce_only SL/TP orders are rejected
         because no position exists yet.  The actual fill price from the
         position's avg_px_open is used instead of bar.close estimate.
-
-        Returns:
-            on_event method source code
         """
         if signal_level:
             return "\n".join(
@@ -943,19 +869,10 @@ class StrategyCompiler:
         return "\n".join(ON_EVENT_REVERSE_LINES if reverse else ON_EVENT_LINES)
 
     def _generate_on_stop(self, reverse: bool = False) -> str:
-        """Generate on_stop() method for clean shutdown.
-
-        Returns:
-            on_stop method source code
-        """
         return "\n".join(ON_STOP_REVERSE_LINES if reverse else ON_STOP_LINES)
 
     def _generate_on_reset(self, reverse: bool = False, signal_level: bool = False) -> str:
-        """Generate on_reset() to suppress NT warning and reset state.
-
-        Returns:
-            on_reset method source code
-        """
+        """Generate on_reset() to suppress NT warning and reset state."""
         if signal_level:
             return "\n".join(
                 ON_RESET_REVERSE_SIGNAL_LEVEL_LINES if reverse else ON_RESET_SIGNAL_LEVEL_LINES
@@ -968,16 +885,6 @@ class StrategyCompiler:
         indicators: list[IndicatorInfo],
         timeframes: set[str],
     ) -> str:
-        """Generate on_start() method.
-
-        Args:
-            dsl: Parsed DSL
-            indicators: List of indicator info
-            timeframes: All timeframes used
-
-        Returns:
-            on_start method source code
-        """
         lines = [
             "def on_start(self) -> None:",
             '    """Strategy startup: subscribe to bars and register indicators."""',
@@ -1030,14 +937,6 @@ class StrategyCompiler:
         added in ``sorted`` timeframe order, measured 2026-11-17); ``_warm_pta_tf`` names the
         timeframes carrying compute_fn indicators.
         """
-        tf_to_spec = {
-            "1m": "1-MINUTE",
-            "5m": "5-MINUTE",
-            "15m": "15-MINUTE",
-            "1h": "1-HOUR",
-            "4h": "4-HOUR",
-            "1d": "1-DAY",
-        }
         tfs = sorted(timeframes)
         lines = [
             "def _init_bar_types(self) -> None:",
@@ -1045,7 +944,7 @@ class StrategyCompiler:
             "    self.instrument_id = InstrumentId.from_str(self.config.instrument_id)",
         ]
         for tf in tfs:
-            spec = tf_to_spec.get(tf)
+            spec = TIMEFRAME_BAR_SPECS.get(tf)
             if spec is None:
                 # Silently defaulting to 5-MINUTE would subscribe the wrong
                 # bars; fail loudly if VALID_TIMEFRAMES ever outgrows this map.
@@ -1057,7 +956,7 @@ class StrategyCompiler:
         lines.append(f"    self.primary_bar_type = self.bar_type_{dsl.timeframe}")
         lines.append("    self._warm_step = {")
         for tf in tfs:
-            minutes = self._TIMEFRAME_MINUTES[tf]
+            minutes = TIMEFRAME_MINUTES[tf]
             lines.append(f"        self.bar_type_{tf}: {minutes * 60_000_000_000},")
         lines.append("    }")
         lines.append("    self._warm_rank = {")
@@ -1118,11 +1017,7 @@ class StrategyCompiler:
         spec = info.spec
 
         if spec.nt_class is None:
-            label = (
-                spec.compute_fn.__name__
-                if spec.compute_fn is not None
-                else spec.pandas_ta_func or "?"
-            )
+            label = spec.compute_fn.__name__ if spec.compute_fn is not None else spec.pandas_ta_func
             lines.append(f"    # {info.name} ({info.config.type}): compute_fn path via {label}")
             return lines
 
@@ -1146,16 +1041,6 @@ class StrategyCompiler:
         indicators: list[IndicatorInfo],
         indicator_names: list[str],
     ) -> str:
-        """Generate on_bar() method.
-
-        Args:
-            dsl: Parsed DSL
-            indicators: List of indicator info
-            indicator_names: List of indicator names
-
-        Returns:
-            on_bar method source code
-        """
         pta_tfs = sorted({i.timeframe for i in indicators if self._is_pta(i)})
 
         lines = [
@@ -1216,9 +1101,6 @@ class StrategyCompiler:
             lines.extend([f"    {line}" for line in REVERSE_BAR_LINES])
             lines.append("")
 
-        # Time exit: the N-th primary bar closed with the position open sends a market
-        # exit now (no one-bar defer: the count is fixed at entry), so it fills where an
-        # entry sent on this bar fills; no entry or exit signal is evaluated on this bar.
         if dsl.max_bars_in_trade is not None:
             lines.extend(
                 [
@@ -1298,7 +1180,6 @@ class StrategyCompiler:
             lines.append("    _was_open = self._position_open")
             lines.append("")
 
-        # Entry conditions
         lines.append("    # Evaluate entry conditions")
         lines.append(f"    if not self._position_open{entry_gate}:")
         if dsl.entry_conditions.long:
@@ -1374,7 +1255,6 @@ class StrategyCompiler:
                 )
                 lines.append(f"                    self._refresh_levels(bar, {is_long})")
 
-        # Exit conditions
         if dsl.exit_conditions.long or dsl.exit_conditions.short:
             lines.append("")
             lines.append("    # Evaluate exit conditions")
@@ -1400,7 +1280,6 @@ class StrategyCompiler:
                 lines.append("                if not self._maybe_delay_validation_action('exit'):")
                 lines.append("                    self._submit_exit(bar)")
 
-        # Trailing stop update
         has_trailing = (
             dsl.stop_loss.type == "atr_trailing"
             or (dsl.stop_loss_long is not None and dsl.stop_loss_long.type == "atr_trailing")
@@ -1411,7 +1290,6 @@ class StrategyCompiler:
             lines.append("    # Update trailing stop loss")
             lines.append("    self._update_trailing_stop(bar)")
 
-        # Update previous values for crossover detection
         lines.append("")
         lines.append("    # Update previous values for crossover detection")
         lines.append("    self._update_prev_values(bar)")
@@ -1424,16 +1302,6 @@ class StrategyCompiler:
         indicators: list[IndicatorInfo],
         indicator_names: list[str],
     ) -> str:
-        """Generate helper methods for the strategy.
-
-        Args:
-            dsl: Parsed DSL
-            indicators: List of indicator info
-            indicator_names: List of indicator names
-
-        Returns:
-            Helper methods source code
-        """
         lines: list[str] = []
 
         # Paper warm seam
@@ -1497,7 +1365,7 @@ class StrategyCompiler:
 
         tf = dsl.time_filters
         if tf.allowed_sessions or tf.blocked_days or tf.avoid_around_funding.enabled:
-            step_ns = self._TIMEFRAME_MINUTES[dsl.timeframe] * 60_000_000_000
+            step_ns = TIMEFRAME_MINUTES[dsl.timeframe] * 60_000_000_000
             lines.extend(
                 [
                     "def _bar_close_ns(self, bar: Bar) -> int:",
@@ -1585,18 +1453,9 @@ class StrategyCompiler:
             return spec.output_names[0]
         return "value"
 
-    _TIMEFRAME_MINUTES: ClassVar[dict[str, int]] = {
-        "1m": 1,
-        "5m": 5,
-        "15m": 15,
-        "1h": 60,
-        "4h": 240,
-        "1d": 1440,
-    }
-
     def _primary_helper_call(self, info: IndicatorInfo) -> str:
         """``helper(ind, last_close, bar_minutes)`` for ``spec.primary_helper``."""
-        minutes = self._TIMEFRAME_MINUTES.get(info.timeframe)
+        minutes = TIMEFRAME_MINUTES.get(info.timeframe)
         if minutes is None:
             msg = f"No bar length for timeframe '{info.timeframe}' (indicator '{info.name}')"
             raise CompilerError(msg)
@@ -1618,7 +1477,6 @@ class StrategyCompiler:
         for info in indicators:
             spec = info.spec
             if spec.nt_class is None:
-                # compute_fn path: read from _pta_values buffer
                 lines.append(f'    if name == "{info.name}":')
                 lines.append(f'        return self._pta_values.get("{info.name}", 0.0)')
                 if spec.output_names != ("value",):
@@ -1632,7 +1490,6 @@ class StrategyCompiler:
                             )
                 continue
 
-            # NT path
             primary = self._effective_primary(spec)
             primary_attr = spec.nt_output_attrs.get(primary, "value")
             primary_scale = spec.nt_output_scale.get(primary, 1.0)
@@ -1733,7 +1590,7 @@ class StrategyCompiler:
         return sorted(refs)
 
     def _generate_update_prev_values(
-        self, indicators: list[IndicatorInfo], price_refs: list[str] | None = None
+        self, indicators: list[IndicatorInfo], price_refs: list[str]
     ) -> list[str]:
         """Generate the ``_update_prev_values`` helper.
 
@@ -1747,7 +1604,7 @@ class StrategyCompiler:
         ]
 
         has_any = False
-        for price in price_refs or []:
+        for price in price_refs:
             has_any = True
             lines.append(
                 f'    self._prev_values["{self._prev_price_key(price)}"] = '
@@ -1952,7 +1809,7 @@ class StrategyCompiler:
         if ctx:
             lines.append("        self._pta_step_ns: dict[str, int] = {")
             for tf in tfs:
-                minutes = self._TIMEFRAME_MINUTES.get(tf)
+                minutes = TIMEFRAME_MINUTES.get(tf)
                 if minutes is None:
                     msg = f"No bar length for timeframe '{tf}' (context indicator buffer)"
                     raise CompilerError(msg)
@@ -2122,32 +1979,12 @@ class StrategyCompiler:
             out.append((key, field_name, type_name, val, native))
         return out
 
-    @classmethod
-    def _compute_pta_buffer_cap(cls, pta_infos: list[IndicatorInfo]) -> int:
-        """Default-param bar-buffer cap for the compute_fn path (0 = unbounded).
-
-        The generated strategy recomputes this at runtime from its config via
-        :func:`vibe_quant.dsl.indicators.pta_buffer_cap`.
-        """
-        return pta_buffer_cap(
-            [cls._get_pta_lookback(i) for i in pta_infos],
-            full_history=any(i.spec.requires_full_history for i in pta_infos),
-        )
-
     @staticmethod
     def _get_pta_lookback(info: IndicatorInfo) -> int:
         """Default-param lookback (see :func:`vibe_quant.dsl.indicators.pta_lookback`)."""
         return pta_lookback(info.spec, StrategyCompiler._merge_effective_params(info))
 
     def _generate_time_filter_method(self, time_filters: TimeFilterConfig) -> list[str]:
-        """Generate _check_time_filters method.
-
-        Args:
-            time_filters: Time filter configuration
-
-        Returns:
-            Method source code as lines
-        """
         lines = [
             "def _check_time_filters(self, ts_ns: int) -> bool:",
             '    """Check if current time passes time filters."""',
@@ -2157,7 +1994,6 @@ class StrategyCompiler:
             "",
         ]
 
-        # Blocked days check
         if time_filters.blocked_days:
             day_map = {
                 "Monday": 0,
@@ -2174,7 +2010,6 @@ class StrategyCompiler:
             lines.append("        return False")
             lines.append("")
 
-        # Session check
         if time_filters.allowed_sessions:
             lines.append("    # Check allowed sessions")
             lines.append("    in_session = False")
@@ -2188,15 +2023,6 @@ class StrategyCompiler:
         return lines
 
     def _generate_session_check(self, session: SessionConfig, index: int) -> list[str]:
-        """Generate code to check a single session.
-
-        Args:
-            session: Session configuration
-            index: Session index for variable naming
-
-        Returns:
-            Code lines for session check
-        """
         lines = []
         start_h, start_m = session.start.split(":")
         end_h, end_m = session.end.split(":")
@@ -2225,24 +2051,12 @@ class StrategyCompiler:
 
         return lines
 
-    def _generate_funding_avoidance_method(self, funding_config: object) -> list[str]:
-        """Generate _is_near_funding_time method.
-
-        Args:
-            funding_config: FundingAvoidanceConfig
-
-        Returns:
-            Method source code as lines
-        """
-        from vibe_quant.dsl.schema import FundingAvoidanceConfig
-
-        cfg = funding_config if isinstance(funding_config, FundingAvoidanceConfig) else None
-        minutes_before = cfg.minutes_before if cfg else 5
-        minutes_after = cfg.minutes_after if cfg else 5
-
+    def _generate_funding_avoidance_method(
+        self, funding_config: FundingAvoidanceConfig
+    ) -> list[str]:
         hour_ns = 3_600 * 1_000_000_000
-        before_ns = minutes_before * 60 * 1_000_000_000
-        after_ns = minutes_after * 60 * 1_000_000_000
+        before_ns = funding_config.minutes_before * 60 * 1_000_000_000
+        after_ns = funding_config.minutes_after * 60 * 1_000_000_000
         # Integer ns only. A settlement S blocks [S, S+after) and [S-before, S); both
         # windows are capped at one hour, so only the two hour boundaries around ts
         # matter: h0 (ts - h0 < after) and h0 + 1h (ts >= h0 + 1h - before). The
@@ -2270,16 +2084,6 @@ class StrategyCompiler:
         conditions: list[str],
         indicator_names: list[str],
     ) -> list[str]:
-        """Generate a condition check method.
-
-        Args:
-            method_name: Name of the method to generate
-            conditions: List of condition strings
-            indicator_names: Valid indicator names
-
-        Returns:
-            Method source code as lines
-        """
         # Strip leading 'check' to avoid 'Check check ...' stutter in docstring
         readable = method_name.replace("_", " ").strip()
         if readable.startswith("check "):
@@ -2302,15 +2106,6 @@ class StrategyCompiler:
         return lines
 
     def _generate_condition_code(self, cond: Condition, index: int) -> str:
-        """Generate Python code for a single condition.
-
-        Args:
-            cond: Parsed Condition object
-            index: Condition index for variable naming
-
-        Returns:
-            Python code for the condition check
-        """
         left = self._operand_to_code(cond.left)
         right = self._operand_to_threshold_code(cond.left, cond.right)
 
@@ -2335,23 +2130,8 @@ class StrategyCompiler:
         elif cond.operator == Operator.BETWEEN:
             right2 = self._operand_to_threshold_code(cond.left, cond.right2) if cond.right2 else "0"
             return f"cond_{index} = {right} <= {left} <= {right2}"
-        else:
-            return f"cond_{index} = False  # Unknown operator"
 
-    def _operand_to_code(self, operand: object) -> str:
-        """Convert an Operand to Python code.
-
-        Args:
-            operand: Operand object
-
-        Returns:
-            Python code string
-        """
-        from vibe_quant.dsl.conditions import Operand
-
-        if not isinstance(operand, Operand):
-            return "0.0"
-
+    def _operand_to_code(self, operand: Operand) -> str:
         if operand.is_price:
             # Price references need bar data
             return (
@@ -2365,18 +2145,14 @@ class StrategyCompiler:
             # Literal value
             return str(operand.value)
 
-    def _operand_to_threshold_code(self, left_operand: object, right_operand: object) -> str:
+    def _operand_to_threshold_code(self, left_operand: Operand, right_operand: Operand) -> str:
         """Convert right operand to code, using config threshold if available.
 
         For numeric literals compared against indicators, uses self.config.{threshold}
         so threshold values are sweepable via parameter grid.
         """
-        from vibe_quant.dsl.conditions import Operand
-
         if (
-            isinstance(left_operand, Operand)
-            and isinstance(right_operand, Operand)
-            and not right_operand.is_indicator
+            not right_operand.is_indicator
             and not right_operand.is_price
             and isinstance(right_operand.value, (int, float))
         ):
@@ -2396,13 +2172,7 @@ class StrategyCompiler:
         params tests `x > config_threshold and prev_x <= <original literal>`,
         which is a different (and wrong) condition.
         """
-        from vibe_quant.dsl.conditions import Operand
-
-        if (
-            isinstance(cond.right, Operand)
-            and not cond.right.is_indicator
-            and not cond.right.is_price
-        ):
+        if not cond.right.is_indicator and not cond.right.is_price:
             return right_code
         return self._operand_to_prev_code(cond.right)
 
@@ -2413,31 +2183,16 @@ class StrategyCompiler:
         Returns 'True' if no operand needs guarding, otherwise an 'in' check
         (indicators AND prices) so the first bar after warmup never fires.
         """
-        from vibe_quant.dsl.conditions import Operand
-
         checks: list[str] = []
         for operand in (cond.left, cond.right):
-            if isinstance(operand, Operand) and operand.is_indicator:
+            if operand.is_indicator:
                 checks.append(f'"{operand.value}" in self._prev_values')
-            elif isinstance(operand, Operand) and operand.is_price:
+            elif operand.is_price:
                 key = StrategyCompiler._prev_price_key(str(operand.value))
                 checks.append(f'"{key}" in self._prev_values')
         return " and ".join(checks) if checks else "True"
 
-    def _operand_to_prev_code(self, operand: object) -> str:
-        """Convert an Operand to Python code for previous value.
-
-        Args:
-            operand: Operand object
-
-        Returns:
-            Python code string for previous value
-        """
-        from vibe_quant.dsl.conditions import Operand
-
-        if not isinstance(operand, Operand):
-            return "0.0"
-
+    def _operand_to_prev_code(self, operand: Operand) -> str:
         if operand.is_indicator:
             return f'self._prev_values.get("{operand.value}", 0.0)'
         if operand.is_price:
@@ -2463,11 +2218,7 @@ class StrategyCompiler:
     def _generate_order_methods(
         self, reverse: bool = False, signal_level: bool = False
     ) -> list[str]:
-        """Generate order submission methods with SL/TP and event-based tracking.
-
-        Returns:
-            Order method source code as lines
-        """
+        """Generate order submission methods with SL/TP and event-based tracking."""
         if signal_level:
             return list(
                 ORDER_METHODS_REVERSE_SIGNAL_LEVEL_LINES
@@ -2477,12 +2228,11 @@ class StrategyCompiler:
         return list(ORDER_METHODS_REVERSE_LINES if reverse else ORDER_METHODS_LINES)
 
     @staticmethod
-    def _level_indicator(dsl: StrategyDSL, cfg: object) -> str:
+    def _level_indicator(dsl: StrategyDSL, level_type: str, indicator: str) -> str:
         """The config string of a stop/target indicator: a signal_level ``name.output`` reference
         compiles to the flat ``name_output`` key ``_get_indicator_value`` serves, a single-output
         indicator (bare ``name`` or ``name.value``) to its bare ``name``; other types as is."""
-        indicator = str(getattr(cfg, "indicator", ""))
-        if getattr(cfg, "type", "") != "signal_level":
+        if level_type != "signal_level":
             return indicator
         base, _, output = indicator.partition(".")
         spec = indicator_registry.get(dsl.indicators[base].type)
@@ -2492,12 +2242,4 @@ class StrategyCompiler:
 
 
 def _to_class_name(snake_case: str) -> str:
-    """Convert snake_case to PascalCase.
-
-    Args:
-        snake_case: String in snake_case format
-
-    Returns:
-        String in PascalCase format
-    """
     return "".join(word.capitalize() for word in snake_case.split("_"))

@@ -8,7 +8,7 @@ forward day F. Two rules decide a row:
   ``MIN_BLOCKS`` blocks, or with ``s_HAC = 0``, E = 1. ``s_HAC <= S_REL_FLOOR * max|y|`` counts as 0: block
   sums equal up to float rounding (0.1 + 0.2 vs 0.3) would otherwise give s_HAC ~ 1e-17 and E ~ 1e304.
   Evaluated only at block ends, so the verdict day does not depend on update cadence. Family F1 = ``SLOTS``
-  slots, online Bonferroni with alpha_k = ``ALPHA / SLOTS`` = 0.01, so a slot passes at E >= ``E_PASS`` = 100.
+  slots, online Bonferroni with alpha_k = ``0.05 / SLOTS`` = 0.01, so a slot passes at E >= ``E_PASS`` = 100.
 - Futility (daily): Lo (2002) SE of the annualised Sharpe; futile when ``n >= 90`` and the one-sided 95 %
   upper bound < 0.5, when the max drawdown on daily closes exceeds the row's limit, or on an account bust.
 
@@ -33,9 +33,8 @@ from vibe_quant.metrics import SHARPE_UNIT
 BLOCK_DAYS: Final = 7
 TAU_B: Final = 0.1 * math.sqrt(7)
 MIN_BLOCKS: Final = 26
-ALPHA: Final = 0.05
 SLOTS: Final = 5
-E_PASS: Final = 100.0  # 1 / (ALPHA / SLOTS)
+E_PASS: Final = 100.0  # 1 / (0.05 / SLOTS), 0.05 = the family alpha
 LOG_E_CAP: Final = 700.0
 FUTILITY_MIN_DAYS: Final = 90
 FUTILITY_SR: Final = 0.5
@@ -174,13 +173,6 @@ def _sharpe_futility(days: int, sr: float | None, ub: float | None) -> str | Non
     if days >= FUTILITY_MIN_DAYS and sr is not None and ub is not None and ub < FUTILITY_SR:
         return f"forward Sharpe {sr:.2f} ({SHARPE_UNIT}), 95% upper bound {ub:.4f} < {FUTILITY_SR} after {days} days"
     return None
-
-
-def futility_reason(stats: ForwardStats, max_dd_limit: float) -> str | None:
-    """Drawdown or Sharpe-bound futility text (drawdown first), else None. ``ub95 == 0.5`` is not futile."""
-    if stats.max_dd > max_dd_limit:
-        return f"max drawdown {stats.max_dd:.2%} > limit {max_dd_limit:.2%}"
-    return _sharpe_futility(stats.days, stats.sharpe_ann, stats.ub95)
 
 
 def first_verdict(

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import time as dt_time
 from decimal import Decimal
-from typing import TYPE_CHECKING
 import random
 import zoneinfo
 
@@ -27,9 +26,6 @@ from vibe_quant.margin_limit import MarginItem, check_entry_margin, unique_pendi
 # Indicator imports
 from nautilus_trader.indicators.averages import SimpleMovingAverage
 from vibe_quant.dsl.nt_indicators import WilderRelativeStrengthIndex
-
-if TYPE_CHECKING:
-    pass
 
 class MaxBarsExitConfig(StrategyConfig):
     """Configuration for MaxBarsExit strategy.

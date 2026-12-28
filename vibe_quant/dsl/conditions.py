@@ -51,13 +51,7 @@ class Operator(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Operand:
-    """An operand in a condition (indicator reference or literal value).
-
-    Attributes:
-        value: The operand value (indicator name or numeric literal)
-        is_indicator: Whether this is an indicator reference
-        is_price: Whether this is a price reference (close, open, etc.)
-    """
+    """An operand in a condition (indicator reference or literal value)."""
 
     value: str | float
     is_indicator: bool = False
@@ -70,13 +64,6 @@ class Operand:
         Supports dot notation for multi-output indicators: ``macd.histogram``
         is resolved to the flat name ``macd_histogram`` which the compiler
         registers as a sub-output accessor.
-
-        Args:
-            s: String to parse
-            valid_indicators: Optional list of valid indicator names for validation
-
-        Returns:
-            Parsed Operand
 
         Raises:
             ValueError: If operand is invalid
@@ -142,29 +129,11 @@ class Condition:
             msg = "BETWEEN operator requires two right operands"
             raise ValueError(msg)
 
-    def get_indicator_refs(self) -> set[str]:
-        """Get all indicator names referenced in this condition."""
-        refs: set[str] = set()
-        if self.left.is_indicator and isinstance(self.left.value, str):
-            refs.add(self.left.value)
-        if self.right.is_indicator and isinstance(self.right.value, str):
-            refs.add(self.right.value)
-        if self.right2 and self.right2.is_indicator and isinstance(self.right2.value, str):
-            refs.add(self.right2.value)
-        return refs
-
 
 class ConditionParseError(ValueError):
     """Error raised when condition parsing fails."""
 
     def __init__(self, message: str, raw_condition: str, position: int | None = None) -> None:
-        """Initialize parse error.
-
-        Args:
-            message: Error message
-            raw_condition: Original condition string
-            position: Character position where error occurred
-        """
         self.raw_condition = raw_condition
         self.position = position
         if position is not None:
@@ -204,13 +173,6 @@ def parse_condition(
     - "close > <indicator>"
     - "close < <indicator>"
 
-    Args:
-        condition_str: The condition string to parse
-        valid_indicators: Optional list of valid indicator names for validation
-
-    Returns:
-        Parsed Condition object
-
     Raises:
         ConditionParseError: If the condition string is invalid
     """
@@ -248,7 +210,6 @@ def parse_condition(
             raw=condition_str,
         )
 
-    # Try cross patterns
     match = _CROSS_PATTERN.match(condition_str)
     if match:
         left_str, op_str, right_str = match.groups()
@@ -266,7 +227,6 @@ def parse_condition(
             raw=condition_str,
         )
 
-    # Try comparison patterns
     match = _COMPARISON_PATTERN.match(condition_str)
     if match:
         left_str, op_str, right_str = match.groups()
@@ -284,7 +244,6 @@ def parse_condition(
             raw=condition_str,
         )
 
-    # No pattern matched
     raise ConditionParseError(
         "Invalid condition format. Expected: "
         "'<indicator> <op> <value>', "
@@ -294,71 +253,23 @@ def parse_condition(
     )
 
 
-def validate_conditions(
-    conditions: Sequence[str],
-    valid_indicators: Sequence[str],
-) -> list[Condition]:
-    """Parse and validate a list of condition strings.
-
-    Args:
-        conditions: List of condition strings
-        valid_indicators: List of valid indicator names
-
-    Returns:
-        List of parsed Condition objects
-
-    Raises:
-        ConditionParseError: If any condition is invalid
-    """
-    parsed: list[Condition] = []
-    for i, cond_str in enumerate(conditions):
-        try:
-            cond = parse_condition(cond_str, valid_indicators)
-            parsed.append(cond)
-        except ConditionParseError as e:
-            # Add index context
-            msg = f"Condition {i + 1}: {e}"
-            raise ConditionParseError(msg, cond_str) from e
-    return parsed
-
-
 def extract_indicator_refs(conditions: Sequence[str]) -> set[str]:
     """Extract all indicator references from condition strings.
 
     This does NOT validate the indicators exist - it just extracts
     what look like indicator names for later validation.
-
-    Args:
-        conditions: List of condition strings
-
-    Returns:
-        Set of indicator names referenced
     """
     refs: set[str] = set()
-    price_refs = {"close", "open", "high", "low", "volume"}
 
     for cond_str in conditions:
         # Parse without validation to extract refs
         try:
             cond = parse_condition(cond_str, valid_indicators=None)
-            if (
-                cond.left.is_indicator
-                and isinstance(cond.left.value, str)
-                and cond.left.value.lower() not in price_refs
-            ):
+            if cond.left.is_indicator and isinstance(cond.left.value, str):
                 refs.add(cond.left.value)
-            if (
-                cond.right.is_indicator
-                and isinstance(cond.right.value, str)
-                and cond.right.value.lower() not in price_refs
-            ):
+            if cond.right.is_indicator and isinstance(cond.right.value, str):
                 refs.add(cond.right.value)
-            if (
-                cond.right2
-                and cond.right2.is_indicator
-                and isinstance(cond.right2.value, str)
-                and cond.right2.value.lower() not in price_refs
-            ):
+            if cond.right2 and cond.right2.is_indicator and isinstance(cond.right2.value, str):
                 refs.add(cond.right2.value)
         except ConditionParseError:
             # Skip unparseable conditions - they'll be caught during validation

@@ -32,7 +32,6 @@ def _price_position_pandas(df: pd.DataFrame, params: dict[str, object]) -> pd.Se
     range_span: pd.Series = highest_high - lowest_low
     numerator: pd.Series = close - lowest_low
     result: pd.Series = numerator / range_span.where(range_span != 0, other=np.nan)
-    result = result.where(range_span.notna(), other=np.nan)
     result.index = df.index
     return result
 
@@ -69,7 +68,6 @@ def compute_price_position(df: pd.DataFrame, params: dict[str, object]) -> pd.Se
     range_span = highest_high - lowest_low
     numerator = close - lowest_low
     result = numerator / np.where(range_span != 0, range_span, np.nan)
-    result = np.where(np.isnan(range_span), np.nan, result)
     return pd.Series(result, index=df.index)
 
 

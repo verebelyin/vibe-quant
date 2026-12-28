@@ -32,8 +32,6 @@ VALID_DIFFICULTIES: frozenset[str] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class TemplateMeta:
-    """Metadata for a strategy template."""
-
     file_name: str
     display_name: str
     category: str
@@ -58,16 +56,9 @@ class TemplateMeta:
         return _TEMPLATE_DIR / self.file_name
 
     def load_yaml(self) -> str:
-        """Load the template YAML content as a string."""
         return self.path.read_text()
 
     def load_dict(self) -> dict[str, object]:
-        """Load the template as a parsed dict.
-
-        Raises:
-            FileNotFoundError: If the template file does not exist.
-            yaml.YAMLError: If the YAML content is malformed.
-        """
         if not self.path.exists():
             raise FileNotFoundError(f"Template file not found: {self.path}")
         text = self.path.read_text()
@@ -222,18 +213,6 @@ TEMPLATES: list[TemplateMeta] = [
         tags=("VWAP", "intraday", "mean-reversion", "volume"),
     ),
 ]
-
-
-TEMPLATE_CATEGORIES = ["Momentum", "Trend", "Volatility", "Multi-Timeframe", "Volume"]
-
-
-def get_templates_by_category() -> dict[str, list[TemplateMeta]]:
-    """Return templates grouped by category."""
-    result: dict[str, list[TemplateMeta]] = {}
-    for cat in TEMPLATE_CATEGORIES:
-        result[cat] = [t for t in TEMPLATES if t.category == cat]
-    # Only include non-empty categories
-    return {k: v for k, v in result.items() if v}
 
 
 # Create-Strategy dialog `strategy_type` values (frontend STRATEGY_TYPES) per category.

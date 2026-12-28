@@ -6,7 +6,6 @@ reacts faster when price momentum is strong.
 
 Reference: Tushar Chande, "Adapting Moving Averages to Market
 Volatility", *Technical Analysis of Stocks & Commodities*, 1992.
-Thin wrapper over ``pandas_ta_classic.vidya``.
 
 Usage::
 
@@ -45,7 +44,7 @@ def _vidya_library(df: pd.DataFrame, period: int) -> pd.Series:
     return cast("pd.Series", result)
 
 
-def _vidya_port(df: pd.DataFrame, period: int) -> pd.Series | None:
+def _vidya_port(df: pd.DataFrame, period: int) -> pd.Series:
     """Numpy port of ``pandas_ta_classic.vidya`` 0.9 (default drift 1, no offset).
 
     Operation-for-operation with the library: ``mom = close.diff(1)``, the
@@ -57,9 +56,9 @@ def _vidya_port(df: pd.DataFrame, period: int) -> pd.Series | None:
     equal closes) gives ``|CMO| = 0`` (TA-Lib's CMO; the library masks it the
     same way since 0.9), so the value holds and resumes on the next move.
 
-    Assumes ``period > 0`` and a finite float64 close column (the public
-    ``compute_vidya`` routes everything else to the library). ``None`` below
-    ``period`` rows. ``tests/unit/test_indicator_fast_paths.py`` is the
+    Assumes ``period > 0``, at least ``period`` rows and a finite float64 close
+    column (the public ``compute_vidya`` handles everything else).
+    ``tests/unit/test_indicator_fast_paths.py`` is the
     zero-tolerance reference.
     """
     import math
@@ -68,8 +67,6 @@ def _vidya_port(df: pd.DataFrame, period: int) -> pd.Series | None:
     import pandas as pd
 
     n = len(df)
-    if n < period:
-        return None
     close = df["close"].to_numpy(dtype=np.float64)
     mom = np.empty(n, dtype=np.float64)
     mom[0] = np.nan
@@ -120,7 +117,7 @@ def compute_vidya(df: pd.DataFrame, params: dict[str, object]) -> pd.Series:
         return nan_like(df)  # insufficient data: not ready (NaN), never 0
     if not np.isfinite(close.to_numpy()).all():
         return _vidya_library(df, period)
-    return cast("pd.Series", _vidya_port(df, period))
+    return _vidya_port(df, period)
 
 
 indicator_registry.register_spec(

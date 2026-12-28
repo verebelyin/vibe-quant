@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import time as dt_time
 from decimal import Decimal
-from typing import TYPE_CHECKING
 import random
 import zoneinfo
 
@@ -35,9 +34,6 @@ import pandas as pd
 from vibe_quant.dsl.indicators import pta_buffer_cap, pta_lookback
 from vibe_quant.dsl.pta_buffer import PtaBuffer
 from vibe_quant.dsl.compute_builtins import compute_macd
-
-if TYPE_CHECKING:
-    pass
 
 class MacdCrossoverConfig(StrategyConfig):
     """Configuration for MacdCrossover strategy.

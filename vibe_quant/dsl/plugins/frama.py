@@ -51,8 +51,8 @@ def _frama_value(
     half: int,
 ) -> Any:
     """FRAMA value from the three window extrema (shared by every path)."""
-    n1 = (h1 - l1) / half if half > 0 else 0.0
-    n2 = (h2 - l2) / half if half > 0 else 0.0
+    n1 = (h1 - l1) / half
+    n2 = (h2 - l2) / half
     n3 = (h3 - l3) / period
 
     # Fractal dimension: log2 approximation of Hurst exponent.
@@ -65,12 +65,6 @@ def _frama_value(
         d = 1.0
 
     alpha = np.exp(-4.6 * (d - 1.0))
-    # Ehlers bounds: alpha in [0.01, 1].
-    if alpha < 0.01:
-        alpha = 0.01
-    elif alpha > 1.0:
-        alpha = 1.0
-
     return alpha * close_i + (1.0 - alpha) * prev
 
 

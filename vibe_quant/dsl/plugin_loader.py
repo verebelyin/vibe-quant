@@ -79,18 +79,12 @@ _plugin_registered_names: set[str] = set()
 
 
 def _strict_mode() -> bool:
-    """Return True iff ``VQ_PLUGINS_STRICT`` is set to a truthy value."""
     return os.environ.get("VQ_PLUGINS_STRICT", "").lower() in ("1", "true", "yes")
 
 
 def get_load_errors() -> list[PluginLoadError]:
     """Return a copy of the most recent load-error list."""
     return list(_load_errors)
-
-
-def get_plugin_registered_names() -> set[str]:
-    """Return a copy of indicator names registered by the last plugin load."""
-    return set(_plugin_registered_names)
 
 
 def reload_plugins() -> list[str]:
@@ -136,10 +130,9 @@ def reload_plugins() -> list[str]:
     # only runs on explicit reload (not the normal startup path), so the
     # filesystem churn is acceptable.
     import shutil as _shutil
-    from pathlib import Path as _Path
 
     for search_root in plugins.__path__:
-        cache_dir = _Path(search_root) / "__pycache__"
+        cache_dir = Path(search_root) / "__pycache__"
         if cache_dir.is_dir():
             _shutil.rmtree(cache_dir, ignore_errors=True)
 
@@ -147,7 +140,6 @@ def reload_plugins() -> list[str]:
 
 
 def _record_failure(qualified: str, exc: BaseException, strict: bool) -> None:
-    """Log + record + (optionally) re-raise a plugin-load exception."""
     logger.error("Failed to load indicator plugin %s: %s", qualified, exc)
     _load_errors.append(
         PluginLoadError(
@@ -182,10 +174,7 @@ def _import_file_as_module(path: Path, qualified_name: str) -> None:
         raise
 
 
-def _discover_env_path_plugins(
-    indicator_registry_module: object, strict: bool, loaded: list[str]
-) -> None:
-    """Load every ``.py`` under each ``VQ_PLUGIN_PATH`` directory."""
+def _discover_env_path_plugins(strict: bool, loaded: list[str]) -> None:
     raw = os.environ.get("VQ_PLUGIN_PATH", "").strip()
     if not raw:
         return
@@ -223,20 +212,9 @@ def _discover_env_path_plugins(
 
 
 def _discover_entry_point_plugins(strict: bool, loaded: list[str]) -> None:
-    """Load every plugin published under the ``vibe_quant.indicators``
-    entry-point group."""
     from vibe_quant.dsl.indicators import indicator_registry
 
-    try:
-        entries = importlib.metadata.entry_points(group="vibe_quant.indicators")
-    except TypeError:
-        # Py <3.10 used a different API; we target 3.13 so this path is
-        # only a defensive fallback.
-        entries = importlib.metadata.entry_points().get(  # type: ignore[attr-defined]
-            "vibe_quant.indicators", []
-        )
-
-    for ep in entries:
+    for ep in importlib.metadata.entry_points(group="vibe_quant.indicators"):
         qualified = f"entry_point:{ep.name}={ep.value}"
         before = set(indicator_registry.list_indicators())
         try:
@@ -277,7 +255,6 @@ def load_builtin_plugins() -> list[str]:
     loaded: list[str] = []
     strict = _strict_mode()
 
-    # Source 1: built-in drop-in directory.
     for module_info in pkgutil.iter_modules(plugins.__path__):
         name = module_info.name
         if name.startswith("_"):
@@ -294,10 +271,8 @@ def load_builtin_plugins() -> list[str]:
         loaded.append(qualified)
         logger.debug("Loaded indicator plugin: %s", qualified)
 
-    # Source 2: VQ_PLUGIN_PATH directories.
-    _discover_env_path_plugins(indicator_registry, strict, loaded)
+    _discover_env_path_plugins(strict, loaded)
 
-    # Source 3: Python entry-point group.
     _discover_entry_point_plugins(strict, loaded)
 
     return loaded

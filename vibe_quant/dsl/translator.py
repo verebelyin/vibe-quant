@@ -38,8 +38,7 @@ _STOCH_SYNONYMS: dict[str, tuple[str, ...]] = {
 
 
 def _is_dsl_config_format(raw: dict[str, Any]) -> bool:
-    """Return True if raw uses the frontend DslConfig nested format."""
-    return "general" in raw or (isinstance(raw.get("indicators"), list) and "general" not in raw)
+    return "general" in raw or isinstance(raw.get("indicators"), list)
 
 
 _DECIMAL = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
@@ -73,7 +72,6 @@ def _conflict_key(value: Any) -> Any:
 
 
 def _generate_indicator_name(ind_type: str, params: dict[str, Any], existing: set[str]) -> str:
-    """Generate a unique snake_case indicator name from type + params."""
     base = ind_type.lower()
     period = params.get("period")
     if period is not None:
@@ -192,7 +190,7 @@ def _int_param(ind_type: str, key: str, value: Any) -> int:
 def _spec_params(ind_type: str, params: dict[str, Any], consumed: set[str]) -> dict[str, Any]:
     """Params beyond the canonical mapping, taken from the indicator's registry spec.
 
-    ``consumed`` holds the keys ``_translate_indicators`` already folded onto StrategyDSL
+    ``consumed`` holds the keys ``translate_indicators`` already folded onto StrategyDSL
     fields. Everything else must be declared by the spec's ``param_schema`` (ICHIMOKU
     ``tenkan``, plugin ``alpha``, SQUEEZE ``length``, ...) and is passed through typed.
 
@@ -231,7 +229,7 @@ def _ref_int(value: Any) -> int:
     """Canonical int period as an int for an operand ref; a numeric string is int-able.
 
     ``_build_ref_map`` re-derives canonical params from the raw editor values, so a spell
-    like ``"12.0"`` reaches here as a string (``_translate_indicators`` validated it first).
+    like ``"12.0"`` reaches here as a string (``translate_indicators`` validated it first).
 
     Raises:
         ValueError: if the value is not a number -- a placeholder period would register a
@@ -277,8 +275,7 @@ def _drop_none_params(params: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in params.items() if value is not None}
 
 
-def _translate_indicators(indicators_raw: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Convert DslConfig indicator array to StrategyDSL indicators dict."""
+def translate_indicators(indicators_raw: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for ind in indicators_raw:
         ind_type = str(ind.get("type", "EMA")).upper()
@@ -319,11 +316,6 @@ def _translate_indicators(indicators_raw: list[dict[str, Any]]) -> dict[str, dic
 
         result[name] = config
     return result
-
-
-# Public alias of the indicator-only translation path, used by
-# ``schema.check_strategy_indicator_params`` (the save guard).
-translate_indicators = _translate_indicators
 
 
 def _type_refs(type_name: str, params: dict[str, Any], canonical: dict[str, Any]) -> list[str]:
@@ -419,7 +411,6 @@ def _resolve_ref(token: str, ref_map: dict[str, list[str]]) -> str:
 def _condition_to_str(
     cond: dict[str, Any] | str, ref_map: dict[str, list[str]] | None = None
 ) -> str:
-    """Convert a DslCondition object or raw string to expression string."""
     if isinstance(cond, str):
         return cond
     left = str(cond.get("left", "price"))
@@ -478,7 +469,6 @@ def _translate_conditions(
 
 
 def _translate_stop_loss(sl_raw: dict[str, Any]) -> dict[str, Any]:
-    """Translate DslStopLoss {type, value} to StrategyDSL StopLossConfig."""
     sl_type = sl_raw.get("type", "fixed_pct")
     value = float(sl_raw.get("value", 2.0))
     result: dict[str, Any] = {"type": sl_type}
@@ -490,7 +480,6 @@ def _translate_stop_loss(sl_raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _translate_take_profit(tp_raw: dict[str, Any]) -> dict[str, Any]:
-    """Translate DslTakeProfit {type, value} to StrategyDSL TakeProfitConfig."""
     tp_type = tp_raw.get("type", "fixed_pct")
     value = float(tp_raw.get("value", 4.0))
     result: dict[str, Any] = {"type": tp_type}
@@ -561,16 +550,14 @@ def translate_dsl_config(raw: dict[str, Any], strategy_name: str = "strategy") -
     timeframe = str(general.get("timeframe", "1h"))
     additional_tfs = list(general.get("additional_timeframes") or [])
 
-    # Indicators
     indicators_raw = raw.get("indicators", []) or []
     if isinstance(indicators_raw, list):
-        indicators = _translate_indicators(indicators_raw)
+        indicators = translate_indicators(indicators_raw)
         ref_map = _build_ref_map(indicators_raw, list(indicators.keys()))
     else:
         indicators = indicators_raw  # already dict
         ref_map = None
 
-    # Conditions
     conditions_raw = raw.get("conditions", {}) or {}
     long_entry, short_entry, long_exit, short_exit = _translate_conditions(conditions_raw, ref_map)
 
@@ -578,7 +565,6 @@ def translate_dsl_config(raw: dict[str, Any], strategy_name: str = "strategy") -
     if not long_entry and not short_entry:
         long_entry = ["price > price"]  # trivially-true placeholder
 
-    # Risk
     risk = raw.get("risk", {}) or {}
     sl_raw = risk.get("stop_loss", {}) or {}
     tp_raw = risk.get("take_profit", {}) or {}
@@ -593,7 +579,6 @@ def translate_dsl_config(raw: dict[str, Any], strategy_name: str = "strategy") -
         )
         raise ValueError(msg)
 
-    # Time filters
     time_raw = raw.get("time", {}) or {}
     time_filters: dict[str, Any] = {}
     if time_raw.get("funding_avoidance"):

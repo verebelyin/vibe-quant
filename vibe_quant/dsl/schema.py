@@ -74,10 +74,7 @@ def allowed_indicator_params(ind_type: str) -> frozenset[str] | None:
 
 def _first_validation_message(exc: ValidationError) -> str:
     """The first pydantic error's own message, without pydantic's wrapper text."""
-    errors = exc.errors()
-    if not errors:
-        return str(exc)
-    first = errors[0]
+    first = exc.errors()[0]
     error = (first.get("ctx") or {}).get("error")
     if isinstance(error, ValueError):
         return str(error)
@@ -222,7 +219,6 @@ class IndicatorConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_param_aliases(cls, data: object) -> object:
-        """STOCH: map ``period_k``/``k_period``/``period_d`` onto ``period``/``d_period``."""
         if not isinstance(data, dict) or str(data.get("type", "")).upper() != "STOCH":
             return data
         out = dict(data)
@@ -260,7 +256,6 @@ class IndicatorConfig(BaseModel):
     @field_validator("source")
     @classmethod
     def validate_source(cls, v: str) -> str:
-        """Validate price source is valid."""
         lower_v = v.lower()
         if lower_v not in VALID_SOURCES:
             valid_list = ", ".join(sorted(VALID_SOURCES))
@@ -271,7 +266,6 @@ class IndicatorConfig(BaseModel):
     @field_validator("timeframe")
     @classmethod
     def validate_timeframe(cls, v: str | None) -> str | None:
-        """Validate timeframe if provided."""
         if v is not None and v not in VALID_TIMEFRAMES:
             valid_list = ", ".join(sorted(VALID_TIMEFRAMES))
             msg = f"Invalid timeframe '{v}'. Valid timeframes: {valid_list}"
@@ -325,7 +319,6 @@ class IndicatorConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_indicator_params(self) -> IndicatorConfig:
-        """Validate indicator-specific parameters."""
         if self.type == "MACD":
             if self.fast_period is None:
                 self.fast_period = 12
@@ -359,9 +352,6 @@ class IndicatorConfig(BaseModel):
                 self.period = 14
             if self.d_period is None:
                 self.d_period = 3
-        elif self.type == "ICHIMOKU":
-            # Ichimoku uses its own param names; period not required
-            pass
         return self
 
     @model_validator(mode="after")
@@ -444,8 +434,6 @@ class SessionConfig(BaseModel):
     @field_validator("timezone")
     @classmethod
     def validate_timezone(cls, v: str) -> str:
-        """Validate timezone is recognized."""
-        # Common valid timezones for trading
         valid_timezones = {
             "UTC",
             "US/Eastern",
@@ -466,7 +454,7 @@ class SessionConfig(BaseModel):
                 import zoneinfo
 
                 zoneinfo.ZoneInfo(v)
-            except (ImportError, KeyError) as e:
+            except KeyError as e:
                 msg = f"Invalid timezone '{v}'. Use IANA timezone names (e.g., 'UTC', 'US/Eastern')"
                 raise ValueError(msg) from e
         return v
@@ -506,7 +494,6 @@ class TimeFilterConfig(BaseModel):
     @field_validator("blocked_days")
     @classmethod
     def validate_blocked_days(cls, v: list[str]) -> list[str]:
-        """Validate blocked days are valid day names."""
         for day in v:
             if day not in VALID_DAYS:
                 valid_list = ", ".join(sorted(VALID_DAYS))
@@ -545,7 +532,6 @@ class StopLossConfig(BaseModel):
     @field_validator("type")
     @classmethod
     def validate_type(cls, v: str) -> str:
-        """Validate stop loss type."""
         if v not in VALID_STOP_LOSS_TYPES | {SIGNAL_LEVEL}:
             valid_list = ", ".join(sorted(VALID_STOP_LOSS_TYPES | {SIGNAL_LEVEL}))
             msg = f"Invalid stop_loss type '{v}'. Valid types: {valid_list}"
@@ -554,7 +540,6 @@ class StopLossConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_stop_loss_params(self) -> StopLossConfig:
-        """Validate stop loss parameters based on type."""
         if self.type == "fixed_pct":
             if self.percent is None:
                 msg = "stop_loss.percent is required when type is 'fixed_pct'"
@@ -595,7 +580,6 @@ class TakeProfitConfig(BaseModel):
     @field_validator("type")
     @classmethod
     def validate_type(cls, v: str) -> str:
-        """Validate take profit type."""
         if v not in VALID_TAKE_PROFIT_TYPES | {SIGNAL_LEVEL}:
             valid_list = ", ".join(sorted(VALID_TAKE_PROFIT_TYPES | {SIGNAL_LEVEL}))
             msg = f"Invalid take_profit type '{v}'. Valid types: {valid_list}"
@@ -604,7 +588,6 @@ class TakeProfitConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_take_profit_params(self) -> TakeProfitConfig:
-        """Validate take profit parameters based on type."""
         if self.type == "fixed_pct":
             if self.percent is None:
                 msg = "take_profit.percent is required when type is 'fixed_pct'"
@@ -659,7 +642,6 @@ class EntryConditions(BaseModel):
 
     @model_validator(mode="after")
     def validate_has_conditions(self) -> EntryConditions:
-        """Ensure at least one entry condition exists."""
         if not self.long and not self.short:
             msg = "entry_conditions must have at least one long or short condition"
             raise ValueError(msg)
@@ -776,7 +758,6 @@ class StrategyDSL(BaseModel):
     @field_validator("timeframe")
     @classmethod
     def validate_primary_timeframe(cls, v: str) -> str:
-        """Validate primary timeframe."""
         if v not in VALID_TIMEFRAMES:
             valid_list = ", ".join(sorted(VALID_TIMEFRAMES))
             msg = f"Invalid timeframe '{v}'. Valid timeframes: {valid_list}"
@@ -786,7 +767,6 @@ class StrategyDSL(BaseModel):
     @field_validator("additional_timeframes")
     @classmethod
     def validate_additional_timeframes(cls, v: list[str]) -> list[str]:
-        """Validate additional timeframes."""
         for tf in v:
             if tf not in VALID_TIMEFRAMES:
                 valid_list = ", ".join(sorted(VALID_TIMEFRAMES))
@@ -806,11 +786,7 @@ class StrategyDSL(BaseModel):
     @field_validator("indicators")
     @classmethod
     def validate_indicator_names(cls, v: dict[str, IndicatorConfig]) -> dict[str, IndicatorConfig]:
-        """Validate indicator names follow conventions."""
         for name in v:
-            if not name.replace("_", "").replace("0123456789", "").isalnum():
-                # More permissive check
-                pass
             if not name or name.startswith("_") or name[0].isdigit():
                 msg = (
                     f"Invalid indicator name '{name!r}'. Must be non-empty and start with a letter."
@@ -820,8 +796,7 @@ class StrategyDSL(BaseModel):
 
     @model_validator(mode="after")
     def validate_indicator_timeframes(self) -> StrategyDSL:
-        """Validate indicator timeframes are available."""
-        all_timeframes = {self.timeframe} | set(self.additional_timeframes)
+        all_timeframes = self.get_all_timeframes()
         for name, indicator in self.indicators.items():
             if indicator.timeframe and indicator.timeframe not in all_timeframes:
                 msg = (
@@ -833,7 +808,6 @@ class StrategyDSL(BaseModel):
         return self
 
     def _check_indicator_ref(self, field_name: str, types: set[str]) -> None:
-        """Raise if SL/TP config references an undefined indicator."""
         cfg = getattr(self, field_name)
         if cfg is None:
             return
@@ -846,7 +820,6 @@ class StrategyDSL(BaseModel):
 
     @model_validator(mode="after")
     def validate_sl_tp_indicators(self) -> StrategyDSL:
-        """Validate all SL/TP indicator references exist."""
         sl_types = {"atr_fixed", "atr_trailing"}
         tp_types = {"atr_fixed"}
         for name in ("stop_loss", "stop_loss_long", "stop_loss_short"):
@@ -873,7 +846,7 @@ class StrategyDSL(BaseModel):
             if cfg is None or cfg.type != SIGNAL_LEVEL:
                 continue
             used = True
-            ref = cfg.indicator or ""
+            ref = cfg.indicator
             base, _, output = ref.partition(".")
             config = self.indicators.get(base)
             if config is None:
@@ -897,9 +870,4 @@ class StrategyDSL(BaseModel):
         return self
 
     def get_all_timeframes(self) -> set[str]:
-        """Get all timeframes used by this strategy."""
         return {self.timeframe} | set(self.additional_timeframes)
-
-    def get_indicator_names(self) -> set[str]:
-        """Get all indicator names defined in this strategy."""
-        return set(self.indicators.keys())

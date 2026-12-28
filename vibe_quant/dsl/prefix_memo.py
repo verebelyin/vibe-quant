@@ -87,13 +87,6 @@ class RecurrenceMemo:
         self.bytes = 0
         self.hits = self.misses = 0
 
-    @property
-    def n_keys(self) -> int:
-        return len(self._d)
-
-    def n_slots(self, key: Hashable) -> int:
-        return len(self._d.get(key, ()))
-
     def lookup(self, key: Hashable, inputs: Sequence[np.ndarray]) -> tuple[np.ndarray, Any] | None:
         """Pop and return ``(out, state)`` of the entry that is ``inputs`` minus its last element."""
         lst = self._d.get(key)

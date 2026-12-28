@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import time as dt_time
 from decimal import Decimal
-from typing import TYPE_CHECKING
 import random
 import zoneinfo
 
@@ -32,9 +31,6 @@ from vibe_quant.dsl.nt_indicators import WilderRelativeStrengthIndex
 
 # Derived-output helpers (percent_b, bandwidth, position, ...)
 from vibe_quant.dsl.derived import compute_bandwidth, compute_percent_b
-
-if TYPE_CHECKING:
-    pass
 
 class BollingerSqueezeConfig(StrategyConfig):
     """Configuration for BollingerSqueeze strategy.

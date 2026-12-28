@@ -114,7 +114,6 @@ def daily() -> WarmupFn:
 
 def windowed(
     lookback_fn: PeriodFn,
-    cap: int | None = None,
     *,
     min_margin: int = 1,
     reason: str = D42M5_REASON,
@@ -126,9 +125,9 @@ def windowed(
     ``pta_lookback``): the class must use the same number the buffer uses, so
     there is no generic period proxy to drift from it.
 
-    The runtime hands ``compute_fn`` a rolling buffer capped at ``cap`` (the
-    spec's own ``pta_buffer_cap`` rule when ``None``), so a cold start computes
-    from a different window start until the trim schedule realigns. Measured
+    The runtime hands ``compute_fn`` a rolling buffer capped by the spec's own
+    ``pta_buffer_cap`` rule, so a cold start computes from a different window
+    start until the trim schedule realigns. Measured
     drift inside one cycle is <= 1e-9 for the declared kinds (``capped_all.py``).
 
     ``min_margin`` guards a recursion whose per-period decay needs far more
@@ -144,11 +143,11 @@ def windowed(
         from vibe_quant.dsl.indicators import pta_buffer_cap
 
         lookback = max(int(lookback_fn(dict(params))), 1)
-        effective = int(cap) if cap is not None else pta_buffer_cap([lookback], full_history=False)
-        if effective < min_margin * lookback:
-            msg = f"{reason}: cap {effective} < {min_margin} x lookback {lookback}"
+        cap = pta_buffer_cap([lookback], full_history=False)
+        if cap < min_margin * lookback:
+            msg = f"{reason}: cap {cap} < {min_margin} x lookback {lookback}"
             raise WarmupUnsupported(msg)
-        return effective + effective // 4 + lookback
+        return cap + cap // 4 + lookback
 
     return paper_warmup
 

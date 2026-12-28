@@ -50,7 +50,7 @@ async def _send_all(state: StateManager, bot: TelegramBot, events: list[dict[str
                 logger.warning("shadow alert %s not sent (%s)", event["id"], type(exc).__name__)
                 continue
             if ok is True:  # stamp each at once: a later crash re-sends only the rest
-                stamped += state.mark_shadow_alert_sent([int(str(event["id"]))])
+                stamped += state.mark_shadow_alert_sent(int(str(event["id"])))
     finally:
         await bot.close()
     return stamped

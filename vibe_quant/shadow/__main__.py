@@ -44,7 +44,6 @@ def _update(db: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point; returns the exit code."""
     from vibe_quant.jobs.manager import JobStatus, run_with_heartbeat
 
     parser = argparse.ArgumentParser(prog="python -m vibe_quant.shadow")

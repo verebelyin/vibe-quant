@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import time as dt_time
 from decimal import Decimal
-from typing import TYPE_CHECKING
 import random
 import zoneinfo
 
@@ -30,9 +29,6 @@ from nautilus_trader.indicators.averages import ExponentialMovingAverage
 # position_mode reverse: the pending-reversal record
 from typing import NamedTuple
 from nautilus_trader.model.identifiers import ClientOrderId, PositionId
-
-if TYPE_CHECKING:
-    pass
 
 class ReverseEmaCrossConfig(StrategyConfig):
     """Configuration for ReverseEmaCross strategy.

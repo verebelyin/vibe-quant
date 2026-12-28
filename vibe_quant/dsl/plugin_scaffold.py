@@ -152,26 +152,6 @@ def test_{name_lower}_short_input() -> None:
 '''
 
 
-def _render_plugin(
-    name_upper: str,
-    name_lower: str,
-    category: str,
-    display_name: str,
-    description: str,
-) -> str:
-    return PLUGIN_TEMPLATE.format(
-        name_upper=name_upper,
-        name_lower=name_lower,
-        category=category,
-        display_name=display_name,
-        description=description,
-    )
-
-
-def _render_test(name_upper: str, name_lower: str) -> str:
-    return TEST_TEMPLATE.format(name_upper=name_upper, name_lower=name_lower)
-
-
 def _write_file(path: Path, content: str, *, force: bool) -> None:
     if path.exists() and not force:
         msg = f"{path} already exists (pass --force to overwrite)"
@@ -191,7 +171,6 @@ def scaffold_plugin(
     display_name: str | None = None,
     description: str | None = None,
 ) -> list[Path]:
-    """Render plugin + test stub from templates. Returns paths written."""
     if category not in VALID_CATEGORIES:
         msg = f"Invalid category {category!r}. Choose from: {', '.join(VALID_CATEGORIES)}"
         raise ValueError(msg)
@@ -201,12 +180,12 @@ def scaffold_plugin(
     tests_dir = tests_dir or Path("tests/unit/test_plugins")
 
     plugin_path = plugin_dir / f"{name_lower}.py"
-    plugin_content = _render_plugin(
-        name_upper,
-        name_lower,
-        category,
-        display_name or name_upper.replace("_", " ").title(),
-        description or f"{name_upper} — custom indicator.",
+    plugin_content = PLUGIN_TEMPLATE.format(
+        name_upper=name_upper,
+        name_lower=name_lower,
+        category=category,
+        display_name=display_name or name_upper.replace("_", " ").title(),
+        description=description or f"{name_upper} — custom indicator.",
     )
     _write_file(plugin_path, plugin_content, force=force)
 
@@ -214,7 +193,7 @@ def scaffold_plugin(
 
     if not skip_tests:
         test_path = tests_dir / f"test_{name_lower}.py"
-        test_content = _render_test(name_upper, name_lower)
+        test_content = TEST_TEMPLATE.format(name_upper=name_upper, name_lower=name_lower)
         _write_file(test_path, test_content, force=force)
         written.append(test_path)
 
@@ -222,7 +201,6 @@ def scaffold_plugin(
 
 
 def _run_pytest(test_path: Path) -> int:
-    """Run pytest on the generated test stub and return the exit code."""
     return subprocess.call([sys.executable, "-m", "pytest", str(test_path), "-q"])
 
 
@@ -284,10 +262,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-
-    if args.action != "new":
-        parser.print_help()
-        return 0
 
     try:
         written = scaffold_plugin(
