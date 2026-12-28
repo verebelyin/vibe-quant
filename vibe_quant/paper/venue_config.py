@@ -463,8 +463,6 @@ def publish_leverage(
     synchronously. Returns None when every read-back equals ``leverage``, else the
     first diagnostic (exception class only, never its text).
     """
-    from decimal import Decimal
-
     if account is None:
         return "no venue account in the NT cache"
     target = Decimal(leverage)

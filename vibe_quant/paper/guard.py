@@ -526,21 +526,9 @@ class TradingGuard(Actor):  # type: ignore[misc]
         return self._halt.message
 
     @property
-    def risk_state(self) -> RiskState:
-        return self._risk
-
-    @property
-    def limits(self) -> RiskLimits:
-        return self._limits
-
-    @property
     def flatten_owed(self) -> bool:
         """One deferred flatten waits for the owner's venue check (P1-R6/R7)."""
         return self._restored_flatten_pending
-
-    @property
-    def gate_denials(self) -> int:
-        return self._gate_denials
 
     def status(self) -> dict[str, object]:
         """Snapshot for checkpoints / API."""

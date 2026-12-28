@@ -134,7 +134,6 @@ class EventLogWorker:
         return self.worker.submit(_noop)
 
     def health(self) -> EventLogHealth:
-        """Return a lock-protected snapshot of the counters."""
         with self._lock:
             return EventLogHealth(
                 written=self._written,

@@ -59,7 +59,12 @@ from vibe_quant.paper.config import (
     default_paper_trader_id,
     is_valid_trader_id,
 )
-from vibe_quant.paper.persistence import COMMAND_FAILED, PaperCommandQueue, StatePersistence
+from vibe_quant.paper.persistence import (
+    COMMAND_FAILED,
+    PaperCommandQueue,
+    StateCheckpoint,
+    StatePersistence,
+)
 from vibe_quant.utils import log_dir
 
 logger = logging.getLogger(__name__)
@@ -90,7 +95,6 @@ def _active_paper_jobs(jobs: BacktestJobManager) -> list[Any]:
 def _find_active_paper_job(
     jobs: BacktestJobManager,
 ) -> tuple[int, int]:
-    """Find running paper trading job. Returns (run_id, pid)."""
     for job in _active_paper_jobs(jobs):
         return job.run_id, job.pid
     raise HTTPException(status_code=404, detail="No active paper trading session")
@@ -183,7 +187,6 @@ _SUPPRESSED_REFUSALS = frozenset(
 def _raise_refusal(
     refusal: Refusal, *, account: str = "", trader: str = "", live_detail: str = _LIVE_400
 ) -> NoReturn:
-    """Map admission's Refusal onto the API's HTTPException, byte for byte (R4)."""
     entry = _REFUSAL_HTTP.get(refusal.code)
     if entry is None:
         # KILL_UNREADABLE is a node/CLI fact this router never has.
@@ -289,7 +292,6 @@ async def _telegram_error() -> str | None:
 
 
 def _env_account_id(testnet: bool) -> str:
-    """The account id the backend env credentials resolve to (testnet or LIVE)."""
     key_var, secret_var = credential_env_names(testnet)
     return account_id(
         BinanceTestnetConfig(
@@ -376,7 +378,6 @@ def _now_ms() -> int:
 
 
 def _funding_filter_enabled(state: StateManager, strategy_id: int) -> bool:
-    """Does the saved strategy gate entries around funding settlements?"""
     strategy = state.get_strategy(strategy_id)
     dsl = strategy.get("dsl_config") if strategy else None
     filters = dsl.get("time_filters") if isinstance(dsl, dict) else None
@@ -664,29 +665,29 @@ async def start_paper(
         },
     )
 
+    return _starting_response(run_id, trader_id, body.testnet)
+
+
+def _starting_response(run_id: int, trader_id: str, testnet: bool) -> PaperStatusResponse:
     return PaperStatusResponse(
-        state="starting",
-        pnl_metrics=None,
-        trades_count=0,
-        run_id=run_id,
-        trader_id=trader_id,
-        testnet=body.testnet,
+        state="starting", trades_count=0, run_id=run_id, trader_id=trader_id, testnet=testnet
     )
 
 
 _CONFIG_RUN_ID = re.compile(r"paper_(\d+)\.json")
 
 
-def _find_latest_config_for_trader(trader_id: str) -> tuple[Path, dict[str, object]] | None:
+def _find_latest_config_for_trader(trader_id: str) -> dict[str, object] | None:
     """The saved config of the trader's latest session: exact ``trader_id``, highest run id.
 
     ``paper_<run_id>.json`` is written once per launched run, so the run id orders a
     trader's sessions; file mtime does not (a touched or copied file would win).
     Files without a run id, unreadable files and non-object JSON are skipped.
     """
+    # exists() raises on an unreadable parent; glob() alone would report "no config"
     if not PAPER_CONFIG_DIR.exists():
         return None
-    best: tuple[int, Path, dict[str, object]] | None = None
+    best: tuple[int, dict[str, object]] | None = None
     for path in PAPER_CONFIG_DIR.glob("paper_*.json"):
         named = _CONFIG_RUN_ID.fullmatch(path.name)
         if named is None:
@@ -702,8 +703,8 @@ def _find_latest_config_for_trader(trader_id: str) -> tuple[Path, dict[str, obje
             continue
         run_id = int(named.group(1))
         if data.get("trader_id") == trader_id and (best is None or run_id > best[0]):
-            best = (run_id, path, data)
-    return None if best is None else (best[1], best[2])
+            best = (run_id, data)
+    return None if best is None else best[1]
 
 
 @router.post("/restore", response_model=PaperStatusResponse, status_code=201)
@@ -731,13 +732,12 @@ async def restore_paper(
     facts = replace(facts, **_active_facts(jobs))
     _admitted(check(no_consent, facts))
 
-    found = _find_latest_config_for_trader(body.trader_id)
-    if found is None:
+    prior_config = _find_latest_config_for_trader(body.trader_id)
+    if prior_config is None:
         raise HTTPException(
             status_code=404,
             detail=f"No prior paper config found for trader_id={body.trader_id!r}",
         )
-    _prior_path, prior_config = found
 
     strategy_id = prior_config.get("strategy_id")
     if not isinstance(strategy_id, int):
@@ -846,14 +846,7 @@ async def restore_paper(
         "trading",
         {"type": "paper_restored", "run_id": run_id, "trader_id": body.trader_id},
     )
-    return PaperStatusResponse(
-        state="starting",
-        pnl_metrics=None,
-        trades_count=0,
-        run_id=run_id,
-        trader_id=body.trader_id,
-        testnet=testnet,
-    )
+    return _starting_response(run_id, body.trader_id, testnet)
 
 
 async def _send_command(
@@ -1117,6 +1110,17 @@ async def get_orders(state: StateMgr, trader_id: str | None = None) -> list[Pape
     return result
 
 
+def _checkpoint_response(checkpoint: StateCheckpoint) -> CheckpointResponse:
+    node_status = checkpoint.node_status or {}
+    shown_state, message = _shown_state(node_status)
+    return CheckpointResponse(
+        timestamp=str(checkpoint.timestamp),
+        state=shown_state,
+        halt_reason=node_status.get("halt_reason"),
+        error_message=message,
+    )
+
+
 @router.get("/checkpoints", response_model=list[CheckpointResponse])
 async def get_checkpoints(
     state: StateMgr, trader_id: str | None = None, limit: int = 50
@@ -1129,31 +1133,10 @@ async def get_checkpoints(
         checkpoints = persistence.list_checkpoints(trader_id, limit=limit)
     finally:
         persistence.close()
-    result: list[CheckpointResponse] = []
-    for cp in checkpoints:
-        node_status = cp.node_status or {}
-        shown_state, message = _shown_state(node_status)
-        result.append(
-            CheckpointResponse(
-                timestamp=str(cp.timestamp),
-                state=shown_state,
-                halt_reason=node_status.get("halt_reason"),
-                error_message=message,
-            )
-        )
-    return result
+    return [_checkpoint_response(cp) for cp in checkpoints]
 
 
 @router.get("/sessions/{trader_id}", response_model=CheckpointResponse | None)
 async def get_session(trader_id: str, state: StateMgr) -> CheckpointResponse | None:
     checkpoint = _load_latest_for_trader(trader_id, _state_db_path(state))
-    if checkpoint is None:
-        return None
-    node_status = checkpoint.node_status or {}
-    shown_state, message = _shown_state(node_status)
-    return CheckpointResponse(
-        timestamp=str(checkpoint.timestamp),
-        state=shown_state,
-        halt_reason=node_status.get("halt_reason"),
-        error_message=message,
-    )
+    return None if checkpoint is None else _checkpoint_response(checkpoint)

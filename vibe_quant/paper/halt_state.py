@@ -104,7 +104,6 @@ class HaltState:
 
     @classmethod
     def from_restored(cls, restored: RestoredHalt | None) -> HaltState:
-        """The machine a guard starts with (mirrors ``TradingGuard.__init__``)."""
         if restored is None:
             return cls()
         return cls(
@@ -115,10 +114,6 @@ class HaltState:
         )
 
     def apply(self, reason: HaltReason, message: str) -> bool:
-        """Enter HALTED (mirrors ``TradingGuard.halt`` lines 941-948).
-
-        Returns False when an equal-or-more-severe halt is already active.
-        """
         if self.state == GuardState.HALTED and not halt_supersedes(reason, self.reason):
             return False
         if self.state != GuardState.HALTED:
@@ -130,7 +125,6 @@ class HaltState:
         return True
 
     def pause(self, message: str) -> bool:
-        """Enter PAUSED; no-op unless RUNNING (mirrors ``TradingGuard.pause`` 965-968)."""
         if self.state != GuardState.RUNNING:
             return False
         self.state = GuardState.PAUSED
@@ -164,7 +158,6 @@ class HaltState:
         return True, "resumed from halt", True
 
     def lift(self, message: str) -> None:
-        """Leave HALTED for the pre-halt state (mirrors ``_lift_halt`` lines 1009-1012)."""
         self.state = self.before_halt
         self.before_halt = GuardState.RUNNING
         self.reason = None

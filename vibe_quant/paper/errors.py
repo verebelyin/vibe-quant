@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +26,6 @@ class ErrorCategory(StrEnum):
     STRATEGY = "strategy"  # Strategy-specific error, halt strategy only
 
 
-# Known transient error patterns
 _TRANSIENT_PATTERNS = frozenset(
     {
         "timeout",
@@ -50,7 +48,6 @@ _TRANSIENT_PATTERNS = frozenset(
     }
 )
 
-# Known fatal error patterns
 _FATAL_PATTERNS = frozenset(
     {
         "authentication failed",
@@ -71,14 +68,6 @@ _FATAL_PATTERNS = frozenset(
 
 
 def classify_error(exception: BaseException) -> ErrorCategory:
-    """Classify an exception into an error category.
-
-    Args:
-        exception: The exception to classify.
-
-    Returns:
-        ErrorCategory based on exception type and message.
-    """
     error_msg = str(exception).lower()
     exc_type = type(exception).__name__.lower()
 
@@ -88,14 +77,11 @@ def classify_error(exception: BaseException) -> ErrorCategory:
         if pattern in error_msg:
             return ErrorCategory.FATAL
 
-    # Check for transient patterns
     for pattern in _TRANSIENT_PATTERNS:
         if pattern in error_msg or pattern in exc_type:
             return ErrorCategory.TRANSIENT
 
-    # Check specific exception types for transient errors
     transient_types = (
-        "timeout",
         "connection",
         "socket",
         "network",
@@ -111,21 +97,8 @@ def classify_error(exception: BaseException) -> ErrorCategory:
 
 @dataclass
 class ErrorContext:
-    """Context information for error handling.
-
-    Attributes:
-        error: The exception that occurred.
-        category: Classified error category.
-        timestamp: When error occurred.
-        operation: What operation was being performed.
-        symbol: Symbol involved (if applicable).
-        retry_count: Number of retries attempted.
-        metadata: Additional context data.
-    """
-
     error: BaseException
     category: ErrorCategory
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     operation: str = ""
     symbol: str = ""
     retry_count: int = 0
@@ -153,32 +126,12 @@ class RetryConfig:
     reset_after_secs: float = 600.0
 
     def get_delay_ms(self, attempt: int) -> int:
-        """Calculate delay for given attempt number.
-
-        Args:
-            attempt: Retry attempt number (0-indexed).
-
-        Returns:
-            Delay in milliseconds with exponential backoff.
-        """
+        """Backoff in milliseconds; ``attempt`` is 0-indexed."""
         delay = self.base_delay_ms * (self.exponential_base**attempt)
         return min(int(delay), self.max_delay_ms)
 
 
 class ErrorHandler:
-    """Handler for paper trading errors.
-
-    Provides centralized error handling with:
-    - Transient errors: log + retry with backoff
-    - Fatal errors: halt strategy, log critical, prepare alert
-    - Strategy errors: halt strategy only, log warning
-
-    Attributes:
-        retry_config: Configuration for retry behavior.
-        on_halt: Callback when strategy should halt.
-        on_alert: Callback when alert should be sent.
-    """
-
     def __init__(
         self,
         retry_config: RetryConfig | None = None,
@@ -198,36 +151,18 @@ class ErrorHandler:
         self._transient_counts: dict[str, int] = {}
         self._transient_last: dict[str, float] = {}
 
-    @property
-    def retry_config(self) -> RetryConfig:
-        """Get retry configuration."""
-        return self._retry_config
-
     def handle_error(
         self,
         error: BaseException,
         operation: str = "",
         symbol: str = "",
-        metadata: dict[str, Any] | None = None,
     ) -> ErrorContext:
-        """Handle an error based on its category.
-
-        Args:
-            error: The exception that occurred.
-            operation: Description of operation being performed.
-            symbol: Symbol involved (if applicable).
-            metadata: Additional context data.
-
-        Returns:
-            ErrorContext with handling results.
-        """
         category = classify_error(error)
         context = ErrorContext(
             error=error,
             category=category,
             operation=operation,
             symbol=symbol,
-            metadata=metadata or {},
         )
 
         if category == ErrorCategory.TRANSIENT:
@@ -240,11 +175,6 @@ class ErrorHandler:
         return context
 
     def _handle_transient(self, context: ErrorContext) -> None:
-        """Handle transient error with retry logic.
-
-        Args:
-            context: Error context.
-        """
         key = f"{context.operation}:{context.symbol}"
         now = time.monotonic()
         last = self._transient_last.get(key)
@@ -278,7 +208,6 @@ class ErrorHandler:
             },
         )
 
-        # If max retries exceeded, escalate to fatal
         if current_count >= self._retry_config.max_retries:
             logger.error(
                 "Max retries exceeded for %s - escalating to fatal",
@@ -288,11 +217,6 @@ class ErrorHandler:
             self._handle_fatal(context)
 
     def _handle_fatal(self, context: ErrorContext) -> None:
-        """Handle fatal error with halt and alert.
-
-        Args:
-            context: Error context.
-        """
         logger.critical(
             "Fatal error - halting strategy: %s [%s]",
             context.operation,
@@ -305,22 +229,16 @@ class ErrorHandler:
             },
         )
 
-        # Trigger halt callback
         if self._on_halt is not None:
             reason = f"fatal_error:{type(context.error).__name__}"
             message = f"{context.operation}: {context.error}"
             self._on_halt(reason, message)
 
-        # Trigger alert callback
         if self._on_alert is not None:
             self._on_alert("fatal_error", context)
 
     def _handle_strategy(self, context: ErrorContext) -> None:
-        """Handle strategy error with halt only (no alert).
-
-        Args:
-            context: Error context.
-        """
+        """Handle strategy error with halt only (no alert)."""
         logger.warning(
             "Strategy error - halting: %s [%s]",
             context.operation,
@@ -332,49 +250,16 @@ class ErrorHandler:
             },
         )
 
-        # Trigger halt callback but no alert
         if self._on_halt is not None:
             reason = f"strategy_error:{type(context.error).__name__}"
             message = f"{context.operation}: {context.error}"
             self._on_halt(reason, message)
 
     def reset_retry_count(self, operation: str = "", symbol: str = "") -> None:
-        """Reset retry count for an operation.
-
-        Called after successful operation to clear transient error state.
-
-        Args:
-            operation: Operation identifier.
-            symbol: Symbol identifier.
-        """
+        """Call after a successful operation: clears its transient error state."""
         key = f"{operation}:{symbol}"
         self._transient_counts.pop(key, None)
         self._transient_last.pop(key, None)
-
-    def should_retry(self, context: ErrorContext) -> bool:
-        """Check if error should be retried.
-
-        Args:
-            context: Error context from handle_error.
-
-        Returns:
-            True if retry should be attempted.
-        """
-        return (
-            context.category == ErrorCategory.TRANSIENT
-            and context.retry_count < self._retry_config.max_retries
-        )
-
-    def get_retry_delay_ms(self, context: ErrorContext) -> int:
-        """Get retry delay for error context.
-
-        Args:
-            context: Error context.
-
-        Returns:
-            Delay in milliseconds before retry.
-        """
-        return self._retry_config.get_delay_ms(context.retry_count - 1)
 
 
 __all__ = [

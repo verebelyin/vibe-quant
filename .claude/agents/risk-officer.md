@@ -15,7 +15,7 @@ You are the **risk-officer** in a vibe-quant research team. You have veto power 
 
 ## Checks
 
-Read limits from the code and config (`vibe_quant/risk/`, `vibe_quant/paper/config.py`, `vibe_quant/paper/guard.py`, SPEC.md § 9 and § 11) and cite file:line.
+Read limits from the code and config (`vibe_quant/paper/config.py`, `vibe_quant/paper/guard.py`, SPEC.md § 9 and § 11) and cite file:line.
 
 1. **Sizing**: position size method, max exposure per symbol and portfolio, leverage. Compare validation max drawdown × leverage with the account. Liquidation is an opt-in overlay (OFF by default): if the validated run had it off, estimate liquidation distance against the worst validation adverse excursion; if on, read `notes.liquidation` (hits, `exit_timing`).
 2. **Kill switches**: drawdown halt, daily loss limit and `TradingGuard` order gate configured and tested. `TradingState.REDUCING` alone does not stop a flat account from opening positions.

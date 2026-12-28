@@ -19,7 +19,7 @@ Contract rows implemented here:
   to 300 characters (R52g: never a key, secret or signature). Cancellation is not a failure and is
   not logged.
 * **R46** — each cycle, every symbol due by its own backoff gets exactly one request
-  with ``startTime = max(cursor[s] - overlap_ms, end - lookback_cap_ms + 60_000)``,
+  with ``startTime = max(cursor[s] - _OVERLAP_MS, end - _LOOKBACK_CAP_MS + 60_000)``,
   ``endTime = end``, and one ``on_warning`` per symbol per 7-day clamp episode.
 * **R47 / R47b** — rows are emitted in ``updateTime`` order; per row the handler runs
   first and the key is marked seen after it, and ``cursor[s] = end`` only after every
@@ -27,9 +27,9 @@ Contract rows implemented here:
 * **R48** — ``executedQty == 0`` rows are skipped and never marked seen.
 * **R50** — :meth:`state` is ``{"cursors": {symbol: ms}, "seen": {key: update_ms}}``
   with ``key = f"{symbol}:{order_id}"``; restore reads the passed maps and ``seen`` is
-  pruned to ``update_ms >= min(cursor) - overlap_ms``. That floor is at or below the
-  start of every later window (``max(cursor - overlap_ms, end - cap + slack)`` is at
-  least ``cursor - overlap_ms``, which is at least ``min(cursor) - overlap_ms``), so
+  pruned to ``update_ms >= min(cursor) - _OVERLAP_MS``. That floor is at or below the
+  start of every later window (``max(cursor - _OVERLAP_MS, end - cap + slack)`` is at
+  least ``cursor - _OVERLAP_MS``, which is at least ``min(cursor) - _OVERLAP_MS``), so
   pruning can only drop keys no later window can return again: within one process a
   key is delivered at most once (R52b) even while a symbol more than 7 days behind
   keeps the R46 clamp active. Pruning too little costs memory; it can never cost an
@@ -37,7 +37,7 @@ Contract rows implemented here:
 * **R51** — a full page raises from the fetch and fails that symbol's cycle: no
   events, cursor unchanged.
 * **R52 / R52b / R52c / R52f** — failures are per symbol, the n-th one delays the
-  next attempt by ``min(interval_s * 2**(n-1), max_backoff_s)``, one ``on_warning`` at
+  next attempt by ``min(interval_s * 2**(n-1), _MAX_BACKOFF_S)``, one ``on_warning`` at
   ``degraded_after`` failures, ``on_recovered`` on the first success after that, and a
   handler error fails that symbol's cycle without advancing its cursor. Each fetch is
   cut off after ``fetch_timeout_s`` (30 s by default): a hung request is that symbol's
@@ -69,6 +69,12 @@ FORCE_ORDERS_WEIGHT = 20
 IP_WEIGHT_LIMIT_PER_MIN = 2400
 WATCH_WEIGHT_BUDGET_PER_MIN = IP_WEIGHT_LIMIT_PER_MIN // 10
 
+#: R52: cap on the per-symbol backoff.
+_MAX_BACKOFF_S = 600
+#: How far behind each cursor a request re-reads.
+_OVERLAP_MS = 300_000
+#: R46: hard cap on how far back one request may reach (7 days).
+_LOOKBACK_CAP_MS = 604_800_000
 #: R46: the clamped window is the lookback cap minus one minute.
 _CLAMP_SLACK_MS = 60_000
 _MS_PER_DAY = 86_400_000
@@ -126,18 +132,14 @@ class LiquidationWatcher:
             (vibe-quant-0m3tf, vibe-quant-1cvw6).
         seen: Restored ``key -> update_ms`` map, or ``None`` (R50).
         interval_s: Healthy cadence in seconds.
-        max_backoff_s: Cap on the per-symbol backoff, in seconds (R52).
-        overlap_ms: How far behind each cursor a request re-reads, in milliseconds.
         degraded_after: Consecutive failures that raise the single degraded warning.
-        lookback_cap_ms: Hard cap on how far back one request may reach (R46).
         fetch_timeout_s: Deadline for one fetch, in seconds (R52f). ``asyncio``
             cancels a fetch that outlives it, which counts as that symbol's failure
             (R52) so one hung symbol cannot stall the others or the stop event.
 
     Raises:
-        ValueError: If ``interval_s``, ``max_backoff_s``, ``overlap_ms``,
-            ``degraded_after``, ``lookback_cap_ms`` or ``fetch_timeout_s`` is not
-            positive.
+        ValueError: If ``interval_s``, ``degraded_after`` or ``fetch_timeout_s`` is
+            not positive.
     """
 
     def __init__(
@@ -152,18 +154,12 @@ class LiquidationWatcher:
         cursors: Mapping[str, int] | None,
         seen: Mapping[str, int] | None,
         interval_s: int = 60,
-        max_backoff_s: int = 600,
-        overlap_ms: int = 300_000,
         degraded_after: int = 3,
-        lookback_cap_ms: int = 604_800_000,
         fetch_timeout_s: float = 30.0,
     ) -> None:
         for name, value in (
             ("interval_s", interval_s),
-            ("max_backoff_s", max_backoff_s),
-            ("overlap_ms", overlap_ms),
             ("degraded_after", degraded_after),
-            ("lookback_cap_ms", lookback_cap_ms),
             ("fetch_timeout_s", fetch_timeout_s),
         ):
             if value <= 0:
@@ -176,10 +172,7 @@ class LiquidationWatcher:
         self._on_recovered = on_recovered
         self._now_ms = now_ms
         self._interval_s = interval_s
-        self._max_backoff_s = max_backoff_s
-        self._overlap_ms = overlap_ms
         self._degraded_after = degraded_after
-        self._lookback_cap_ms = lookback_cap_ms
         self._fetch_timeout_s = fetch_timeout_s
 
         node_start_ms = now_ms()
@@ -289,13 +282,13 @@ class LiquidationWatcher:
     def _start_ms(self, symbol: str, end_ms: int) -> int:
         """R46: the per-cycle request window."""
         return max(
-            self._cursors[symbol] - self._overlap_ms,
-            end_ms - self._lookback_cap_ms + _CLAMP_SLACK_MS,
+            self._cursors[symbol] - _OVERLAP_MS,
+            end_ms - _LOOKBACK_CAP_MS + _CLAMP_SLACK_MS,
         )
 
     async def _warn_if_clamped(self, symbol: str, start_ms: int) -> None:
         """R46: one warning per symbol per clamp episode."""
-        clamped = start_ms > self._cursors[symbol] - self._overlap_ms
+        clamped = start_ms > self._cursors[symbol] - _OVERLAP_MS
         if not clamped:
             self._clamped.discard(symbol)
             return
@@ -304,7 +297,7 @@ class LiquidationWatcher:
         self._clamped.add(symbol)
         await self._alert_warning(
             f"liquidation detector lookback clamped to "
-            f"{self._lookback_cap_ms // _MS_PER_DAY} days: {symbol}{self._untraded(symbol)}",
+            f"{_LOOKBACK_CAP_MS // _MS_PER_DAY} days: {symbol}{self._untraded(symbol)}",
         )
 
     async def _note_failure(self, symbol: str, exc: Exception) -> None:
@@ -318,7 +311,7 @@ class LiquidationWatcher:
         )
         failures = self._failures[symbol] + 1
         self._failures[symbol] = failures
-        backoff_s = min(self._interval_s * 2 ** (failures - 1), self._max_backoff_s)
+        backoff_s = min(self._interval_s * 2 ** (failures - 1), _MAX_BACKOFF_S)
         self._next_attempt_ms[symbol] = self._now_ms() + backoff_s * 1_000
         if failures == self._degraded_after:
             self._degraded.add(symbol)
@@ -361,7 +354,7 @@ class LiquidationWatcher:
     def _prune_seen(self) -> None:
         """R50: keep only keys the next request window can return again.
 
-        0m3tf/W1: the floor is clamped at ``now - lookback_cap_ms`` (the R46 window
+        0m3tf/W1: the floor is clamped at ``now - _LOOKBACK_CAP_MS`` (the R46 window
         never starts earlier than that), so a stale carried cursor cannot pin it low
         and keep keys no later request can return.
         """
@@ -369,8 +362,8 @@ class LiquidationWatcher:
         if not cursors:
             return
         floor_ms = max(
-            min(cursors) - self._overlap_ms,
-            self._now_ms() - self._lookback_cap_ms,
+            min(cursors) - _OVERLAP_MS,
+            self._now_ms() - _LOOKBACK_CAP_MS,
         )
         self._seen = {key: ms for key, ms in self._seen.items() if ms >= floor_ms}
 

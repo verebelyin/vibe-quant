@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -20,8 +19,6 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
 from vibe_quant.paper.config import DEFAULT_PAPER_LOGS_PATH, default_paper_trader_id
 from vibe_quant.reconciliation import Trade, load_trades, load_validation_trades, reconcile
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/reconciliation", tags=["reconciliation"])
 

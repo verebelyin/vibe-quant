@@ -101,17 +101,7 @@ class Alert:
 
 
 class SessionJournal:
-    """Everything one paper session writes or alerts, behind one object.
-
-    Attributes:
-        has_writer: Whether ``attach`` installed an event writer.
-        writer: The installed event writer, if any.
-        strategy_name: The strategy name stamped on event lines.
-        event_log: The worker event writes are submitted through.
-        telegram: The bot ``attach`` installed, if any.
-        alert_tasks: The live set of in-flight alert tasks.
-        pending_alerts: Alert tasks still in flight.
-    """
+    """Everything one paper session writes or alerts, behind one object."""
 
     def __init__(self, trader_id: str, event_log: EventLogWorker) -> None:
         self._trader_id = trader_id
@@ -192,16 +182,6 @@ class SessionJournal:
         """Replace ONE sink, keeping the writer and the strategy name (R5)."""
         self._telegram = value
 
-    @property
-    def alert_tasks(self) -> set[asyncio.Task[bool]]:
-        """The LIVE set of in-flight alert tasks (callers inspect and mutate it)."""
-        return self._alert_tasks
-
-    @property
-    def pending_alerts(self) -> int:
-        """Number of fire-and-forget alert tasks still in flight."""
-        return len(self._alert_tasks)
-
     # ---------------------------------------------------------------- record
 
     def record(
@@ -217,17 +197,6 @@ class SessionJournal:
             return self._write_event(event_type, data, timestamp=timestamp)
         self._write_then_alert(event_type, data, alert, timestamp=timestamp)
         return None
-
-    async def record_durable(
-        self,
-        event_type: EventType,
-        data: dict[str, object],
-        alert: Alert,
-        *,
-        timestamp: datetime | None = None,
-    ) -> None:
-        """Write one event, wait for it (bounded), then alert (``_awrite_then_alert``)."""
-        await self._awrite_then_alert(event_type, data, alert, timestamp=timestamp)
 
     def alert(self, alert: Alert) -> None:
         """Send one alert (``_send_telegram_alert``). Fire-and-forget, never raises.
@@ -284,10 +253,6 @@ class SessionJournal:
             return False
         self._monitor_bypass_at[monitor] = now
         return True
-
-    def trade_alert(self, build: Callable[[], str], *, delay: float, enabled: bool) -> None:
-        """Queue an entry/exit alert; ``enabled`` is the node's trade-alert setting."""
-        self._send_trade_alert(build, delay=delay, enabled=enabled)
 
     def check_health(self) -> None:
         """One control tick: the event-log check, the held monitor alerts, owed retries."""
@@ -450,8 +415,8 @@ class SessionJournal:
                 FAILED_ALERT_QUEUE_MAX,
             )
 
-    def _retry_owed(self, *, force: bool = False) -> None:
-        """Start one retry round if alerts are owed and the interval passed (or ``force``).
+    def _retry_owed(self) -> None:
+        """Start one retry round if alerts are owed and the interval passed.
 
         One round runs at a time, on its own task beside any newer alert: a new HALT is
         never queued behind it.
@@ -460,7 +425,7 @@ class SessionJournal:
             return
         if self._owed_task is not None and not self._owed_task.done():
             return
-        if not force and time.monotonic() < self._owed_next_at:
+        if time.monotonic() < self._owed_next_at:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -554,7 +519,7 @@ class SessionJournal:
 
     # --------------------------------------------------------- trade alerts
 
-    def _send_trade_alert(self, build: Callable[[], str], *, delay: float, enabled: bool) -> None:
+    def trade_alert(self, build: Callable[[], str], *, delay: float, enabled: bool) -> None:
         """Fire-and-forget entry/exit alert; the text is built inside the alert task.
 
         ci7q9, report-only: the text is built lazily so a raising cache lookup lands in
@@ -623,7 +588,7 @@ class SessionJournal:
             raise
         self.alert(alert)
 
-    async def _awrite_then_alert(
+    async def record_durable(
         self,
         event_type: EventType,
         data: dict[str, object],

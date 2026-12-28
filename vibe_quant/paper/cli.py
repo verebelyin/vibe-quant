@@ -18,9 +18,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from vibe_quant.alerts.telegram import (
-    ConfigurationError as TelegramConfigurationError,
-)
-from vibe_quant.alerts.telegram import (
     TelegramUnavailableError,
     redact_token,
 )
@@ -64,18 +61,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Refusal errors whose message is curated and operator-facing: every ``raise`` site
-#: of these three was audited and interpolates no secret, so their message is printed
+#: of these two was audited and interpolates no secret, so their message is printed
 #: (redacted again, defence in depth). Subclasses count via ``isinstance``; anything
 #: else stays class-only on stderr.
 _ALLOWLISTED_ERRORS = (
     ConfigurationError,
-    TelegramConfigurationError,
     TelegramUnavailableError,
 )
 
 
 def _decimal_from_str(value: str | float | int) -> Decimal:
-    """Convert value to Decimal."""
     return Decimal(str(value))
 
 
@@ -153,13 +148,14 @@ def load_config_from_json(config_path: Path) -> PaperTradingConfig:
     )
 
     sizing_data = data.get("sizing", {})
+    if "kelly_fraction" in sizing_data:  # retired and unused; a malformed file still fails here
+        _decimal_from_str(sizing_data["kelly_fraction"])
     sizing = SizingModuleConfig(
         method=sizing_data.get("method", "fixed_fractional"),
         max_leverage=_decimal_from_str(sizing_data.get("max_leverage", 20)),
         max_position_pct=_optional_decimal(sizing_data, "max_position_pct"),
         max_margin_pct=_margin_cushion(sizing_data),
         risk_per_trade=_optional_decimal(sizing_data, "risk_per_trade"),
-        kelly_fraction=_decimal_from_str(sizing_data.get("kelly_fraction", 0.5)),
         atr_multiplier=_atr_multiplier(sizing_data),
     )
 
@@ -216,64 +212,6 @@ def load_config_from_json(config_path: Path) -> PaperTradingConfig:
         start_fresh=start_fresh,
         trade_alerts=trade_alerts,
     )
-
-
-def save_config_to_json(config: PaperTradingConfig, config_path: Path) -> None:
-    """Save paper trading config to JSON file.
-
-    Args:
-        config: PaperTradingConfig to save.
-        config_path: Path to save JSON file.
-    """
-    data = {
-        "trader_id": config.trader_id,
-        "binance": {
-            # Credentials excluded - must come from env vars
-            "testnet": config.binance.testnet,
-            "account_type": config.binance.account_type,
-        },
-        "symbols": config.symbols,
-        "strategy_id": config.strategy_id,
-        "validation_run_id": config.validation_run_id,
-        "leverage": config.leverage,
-        "margin_type": config.margin_type,
-        "sizing": {
-            "method": config.sizing.method,
-            "max_leverage": str(config.sizing.max_leverage),
-            "max_position_pct": (
-                str(config.sizing.max_position_pct)
-                if config.sizing.max_position_pct is not None
-                else None
-            ),
-            **(
-                {"max_margin_pct": float(config.sizing.max_margin_pct)}
-                if config.sizing.max_margin_pct is not None
-                else {}
-            ),
-            "risk_per_trade": (
-                str(config.sizing.risk_per_trade)
-                if config.sizing.risk_per_trade is not None
-                else None
-            ),
-            "kelly_fraction": str(config.sizing.kelly_fraction),
-            "atr_multiplier": str(config.sizing.atr_multiplier),
-        },
-        "risk": {
-            "max_drawdown_pct": str(config.risk.max_drawdown_pct),
-            "max_daily_loss_pct": str(config.risk.max_daily_loss_pct),
-            "max_consecutive_losses": config.risk.max_consecutive_losses,
-            "max_position_count": config.risk.max_position_count,
-        },
-        "db_path": str(config.db_path) if config.db_path else None,
-        "logs_path": str(config.logs_path),
-        "state_persistence_interval": config.state_persistence_interval,
-        "start_fresh": config.start_fresh,
-        "trade_alerts": config.trade_alerts,
-    }
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    with config_path.open("w") as f:
-        json.dump(data, f, indent=2)
 
 
 def _has_account_checkpoint(config: PaperTradingConfig) -> bool:
@@ -381,16 +319,12 @@ async def run_with_config(
     """Run paper trading with config file.
 
     Args:
-        config_path: Path to JSON config file.
-        run_id: Optional run ID for heartbeat registration.
         allow_live: Must be True (``--live``) to run a config with testnet=false.
         allow_fresh_live: Must be True (``--confirm-fresh-live``) to run a LIVE
             config with ``start_fresh`` (skips another trader id's risk state;
             this trader id's own saved limits and halt are kept), or a LIVE start
             with no saved risk state to carry (limits start from current equity).
 
-    Returns:
-        Exit code (0 for success, 1 for error).
     """
     try:
         config = load_config_from_json(config_path)
@@ -431,7 +365,6 @@ async def run_with_config(
                 _persist_refusal(run_id, config.db_path, message)
             return 1
 
-    # Validate config
     errors = config.validate()
     if errors:
         print(f"Invalid configuration: {'; '.join(errors)}", file=sys.stderr)
@@ -442,7 +375,6 @@ async def run_with_config(
     account_lock: AccountLock | None = None
     trader_lock: AccountLock | None = None
 
-    # Start heartbeat thread if run_id provided
     if run_id is not None:
         heartbeat_manager, stop_heartbeat = run_with_heartbeat(run_id, config.db_path)
 
@@ -513,7 +445,6 @@ async def run_with_config(
 
 
 def main() -> int:
-    """Main entry point for CLI."""
     parser = argparse.ArgumentParser(
         description="Paper trading CLI",
         prog="python -m vibe_quant.paper.cli",
@@ -521,7 +452,6 @@ def main() -> int:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Start command
     start_parser = subparsers.add_parser("start", help="Start paper trading")
     start_parser.add_argument(
         "--config",
@@ -552,17 +482,14 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    if args.command == "start":
-        return asyncio.run(
-            run_with_config(
-                args.config,
-                args.run_id,
-                allow_live=args.live,
-                allow_fresh_live=args.confirm_fresh_live,
-            )
+    return asyncio.run(
+        run_with_config(
+            args.config,
+            args.run_id,
+            allow_live=args.live,
+            allow_fresh_live=args.confirm_fresh_live,
         )
-
-    return 1
+    )
 
 
 if __name__ == "__main__":

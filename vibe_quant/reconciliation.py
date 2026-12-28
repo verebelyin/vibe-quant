@@ -22,12 +22,14 @@ never a perfect score.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vibe_quant.logging.query import _default_base_path, _validate_run_id
+from vibe_quant.logging.query import _validate_run_id
+from vibe_quant.logging.writer import _default_base_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -273,16 +275,14 @@ def load_validation_trades(state: StateManager, run_id: int) -> list[Trade]:
     return trades
 
 
-def _num(value: object, default: float = 0.0) -> float:
-    """Coerce a JSON scalar to float; malformed values fall back to default."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float, str)):
-        try:
-            return float(value)
-        except ValueError:
-            return default
-    return default
+def _num(value: object) -> float:
+    """A JSON/DB scalar as float; a missing, malformed or non-finite one raises, never reads as 0."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValueError(f"not a number: {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"not a finite number: {value!r}")
+    return number
 
 
 def _build_trade(
@@ -291,27 +291,24 @@ def _build_trade(
     close_record: dict[str, object],
     close_data: dict[str, object],
 ) -> Trade | None:
-    """Pair an open/close event into a Trade. Returns None on malformed data."""
+    """Pair an open/close event into a Trade. Returns None on an unreadable timestamp."""
     entry_ts = _parse_ts(open_record.get("ts"))
     exit_ts = _parse_ts(close_record.get("ts"))
     if entry_ts is None or exit_ts is None:
         return None
-    try:
-        return Trade(
-            position_id=str(open_data.get("position_id", "")),
-            symbol=str(open_data.get("symbol", close_data.get("symbol", ""))),
-            side=str(open_data.get("side", "")),
-            entry_time=entry_ts,
-            exit_time=exit_ts,
-            entry_price=_num(open_data.get("entry_price")),
-            exit_price=_num(close_data.get("exit_price")),
-            quantity=_num(open_data.get("quantity")),
-            net_pnl=_num(close_data.get("net_pnl")),
-            gross_pnl=_num(close_data.get("gross_pnl")),
-            exit_reason=str(close_data.get("exit_reason", "")),
-        )
-    except (TypeError, ValueError):
-        return None
+    return Trade(
+        position_id=str(open_data.get("position_id", "")),
+        symbol=str(open_data.get("symbol", close_data.get("symbol", ""))),
+        side=str(open_data.get("side", "")),
+        entry_time=entry_ts,
+        exit_time=exit_ts,
+        entry_price=_num(open_data.get("entry_price")),
+        exit_price=_num(close_data.get("exit_price")),
+        quantity=_num(open_data.get("quantity")),
+        net_pnl=_num(close_data.get("net_pnl")),
+        gross_pnl=_num(close_data.get("gross_pnl")),
+        exit_reason=str(close_data.get("exit_reason", "")),
+    )
 
 
 def _parse_ts(value: object) -> datetime | None:

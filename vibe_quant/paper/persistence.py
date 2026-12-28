@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Type alias for JSON-serializable dict
 JsonDict = dict[str, Any]
 
 
@@ -63,20 +62,6 @@ class StoreWorker:
             self._executor.shutdown(wait=False)
         return self._close_future
 
-    def stop(self, close: Callable[[], None], timeout_s: float) -> bool:
-        """``begin_stop`` and wait at most ``timeout_s``; True when the worker closed the store.
-
-        On a timeout the worker is still busy (a hung statement): it closes the
-        connection after the job returns.
-        """
-        fut = self.begin_stop(close)
-        deadline = time.monotonic() + timeout_s
-        while not fut.done():
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.01)
-        return fut.exception() is None
-
 
 _WAIT_POLL_S = 0.02  # wait_future's poll step (a module constant so tests can shrink it)
 
@@ -95,7 +80,6 @@ async def wait_future(fut: Future[Any], timeout_s: float) -> bool:
     return True
 
 
-# SQL to create paper trading checkpoint table
 CHECKPOINT_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS paper_trading_checkpoints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,16 +98,7 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_created ON paper_trading_checkpoints(
 
 @dataclass
 class StateCheckpoint:
-    """Snapshot of paper trading state at a point in time.
-
-    Attributes:
-        trader_id: Unique identifier for the trading node.
-        positions: Dict of position_id -> position data.
-        orders: Dict of order_id -> order data.
-        balance: Account balance data (total, available, margin).
-        node_status: Node status dict (state, pnl, etc).
-        timestamp: When checkpoint was created.
-    """
+    """Snapshot of paper trading state at a point in time."""
 
     trader_id: str
     positions: JsonDict = field(default_factory=dict)
@@ -131,35 +106,6 @@ class StateCheckpoint:
     balance: JsonDict = field(default_factory=dict)
     node_status: JsonDict = field(default_factory=dict)
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-    def to_dict(self) -> JsonDict:
-        """Convert to dictionary for storage."""
-        return {
-            "trader_id": self.trader_id,
-            "positions": self.positions,
-            "orders": self.orders,
-            "balance": self.balance,
-            "node_status": self.node_status,
-            "timestamp": self.timestamp.isoformat(),
-        }
-
-    @classmethod
-    def from_dict(cls, data: JsonDict) -> StateCheckpoint:
-        """Create from dictionary."""
-        timestamp = data.get("timestamp")
-        if isinstance(timestamp, str):
-            timestamp = datetime.fromisoformat(timestamp)
-        elif timestamp is None:
-            timestamp = datetime.now(UTC)
-
-        return cls(
-            trader_id=data["trader_id"],
-            positions=data.get("positions", {}),
-            orders=data.get("orders", {}),
-            balance=data.get("balance", {}),
-            node_status=data.get("node_status", {}),
-            timestamp=timestamp,
-        )
 
 
 class StatePersistence:
@@ -234,14 +180,7 @@ class StatePersistence:
             self._conn = None
 
     def save_checkpoint(self, checkpoint: StateCheckpoint) -> int:
-        """Save checkpoint to database.
-
-        Args:
-            checkpoint: StateCheckpoint to save.
-
-        Returns:
-            ID of saved checkpoint.
-        """
+        """Save checkpoint to database."""
         cursor = self.conn.execute(
             """INSERT INTO paper_trading_checkpoints
                (trader_id, positions, orders, balance, node_status)
@@ -256,24 +195,6 @@ class StatePersistence:
         )
         self.conn.commit()
         return cursor.lastrowid or 0
-
-    def load_checkpoint(self, checkpoint_id: int) -> StateCheckpoint | None:
-        """Load checkpoint by ID.
-
-        Args:
-            checkpoint_id: ID of checkpoint to load.
-
-        Returns:
-            StateCheckpoint or None if not found.
-        """
-        cursor = self.conn.execute(
-            "SELECT * FROM paper_trading_checkpoints WHERE id = ?",
-            (checkpoint_id,),
-        )
-        row = cursor.fetchone()
-        if row is None:
-            return None
-        return self.row_to_checkpoint(row)
 
     def load_latest_checkpoint(self, trader_id: str | None = None) -> StateCheckpoint | None:
         """Load most recent checkpoint for trader.
@@ -328,7 +249,6 @@ class StatePersistence:
         Returns:
             Number of deleted checkpoints.
         """
-        # Get IDs to keep
         cursor = self.conn.execute(
             """SELECT id FROM paper_trading_checkpoints
                WHERE trader_id = ?
@@ -341,7 +261,6 @@ class StatePersistence:
         if not keep_ids:
             return 0
 
-        # Delete others
         placeholders = ",".join("?" * len(keep_ids))
         cursor = self.conn.execute(
             f"""DELETE FROM paper_trading_checkpoints
@@ -352,7 +271,6 @@ class StatePersistence:
         return cursor.rowcount
 
     def row_to_checkpoint(self, row: sqlite3.Row) -> StateCheckpoint:
-        """Convert database row to StateCheckpoint."""
         return StateCheckpoint(
             trader_id=row["trader_id"],
             positions=json.loads(row["positions"]),
@@ -372,7 +290,6 @@ class StatePersistence:
 
         Args:
             state_callback: Callable that returns current StateCheckpoint.
-                Can be sync or async.
             executor: Single-worker executor that owns every write (R19). The
                 capture runs on the loop, the save + prune on the executor, so
                 capture order = write order.
@@ -385,7 +302,6 @@ class StatePersistence:
         )
 
     async def stop_periodic_checkpointing(self) -> None:
-        """Stop periodic checkpointing."""
         self._running = False
         if self._checkpoint_task is not None:
             self._checkpoint_task.cancel()
@@ -403,25 +319,13 @@ class StatePersistence:
         executor: ThreadPoolExecutor | None = None,
         on_saved: Callable[[], None] | None = None,
     ) -> None:
-        """Periodic checkpoint loop.
-
-        Args:
-            state_callback: Callable returning StateCheckpoint.
-            executor: Runs save + prune off the loop (None: inline, as before).
-            on_saved: Called after each save that succeeded.
-        """
         while self._running:
             try:
                 await asyncio.sleep(self._checkpoint_interval)
                 if not self._running:
                     break
 
-                # Get current state
-                if asyncio.iscoroutinefunction(state_callback):
-                    checkpoint = await state_callback()
-                else:
-                    checkpoint = state_callback()
-
+                checkpoint = state_callback()
                 if checkpoint is not None:
                     if executor is None:
                         self._save_and_prune(checkpoint)
@@ -714,27 +618,3 @@ class PaperCommandQueue:
             result=json.loads(result_raw) if result_raw else None,
             error=row["error"],
         )
-
-
-def recover_state(
-    db_path: Path | None = None,
-    trader_id: str = "default",
-) -> StateCheckpoint | None:
-    """Recover state from most recent checkpoint.
-
-    Convenience function for crash recovery. Loads the most recent
-    checkpoint for the given trader, which can then be reconciled
-    with the exchange.
-
-    Args:
-        db_path: Path to SQLite database.
-        trader_id: Trader ID to recover.
-
-    Returns:
-        Most recent StateCheckpoint or None if none exist.
-    """
-    persistence = StatePersistence(db_path, trader_id)
-    try:
-        return persistence.load_latest_checkpoint()
-    finally:
-        persistence.close()

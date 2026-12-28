@@ -109,6 +109,7 @@ from vibe_quant.paper.guard import (
     RiskState,
     TradingGuard,
     TradingGuardConfig,
+    checked_hold,
 )
 from vibe_quant.paper.halt_state import PrestartHalt
 from vibe_quant.paper.journal import VENUE_HOLD_KEY, VENUE_LATCH_KEY, Alert, SessionJournal
@@ -118,15 +119,6 @@ from vibe_quant.paper.kill_switch_monitor import (
     KILL_SWITCH_STARTUP_TIMEOUT_S,
     KILL_SWITCH_WATCH_TICK_S,
     KillSwitchMonitor,
-)
-
-# The halt helpers live in lineage beside resolve(); these two names stay importable
-# from here (tests and operators do ``from vibe_quant.paper.node import ...``).
-from vibe_quant.paper.lineage import (
-    inherited_halt_message as inherited_halt_message,
-)
-from vibe_quant.paper.lineage import (
-    restored_halt_from_status as restored_halt_from_status,
 )
 from vibe_quant.paper.liquidation_watch import (
     FORCE_ORDERS_WEIGHT,
@@ -183,8 +175,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# ValidationRunner._build_strategy_params skips these meta keys.
-_RUN_META_KEYS = frozenset({"sweep", "overfitting_filters"})
 # Backtest-only simulation knobs that must never reach a live strategy.
 _BACKTEST_ONLY_PARAMS = frozenset(
     {
@@ -587,16 +577,6 @@ class NodeStatus:
     """Current status of the paper trading node.
 
     Attributes:
-        state: Current node state.
-        started_at: When node was started.
-        updated_at: Last status update.
-        halt_reason: Reason if halted.
-        error_message: Error message if in error state.
-        positions: Number of open positions.
-        daily_pnl: Daily PnL.
-        total_pnl: Total PnL since start.
-        trades_today: Number of trades today.
-        consecutive_losses: Current consecutive loss count.
         venue_block: Why the venue config check blocks new entries (68m53), shown
             beside ``error_message`` (``shown_message``); no writer of
             ``error_message`` carries it. ``to_dict`` stores the composed text as
@@ -662,10 +642,6 @@ class ResolvedRunConfig:
 
 class OrderRejectedError(Exception):
     """Venue rejected an order (routed through ErrorHandler for halt + alert)."""
-
-
-class OrderDeniedError(Exception):
-    """NT RiskEngine denied an order."""
 
 
 def reject_context_indicators(dsl: StrategyDSL) -> None:
@@ -763,14 +739,6 @@ def validated_run_liquidation(run: dict[str, Any]) -> LiquidationSettings:
         raise ConfigurationError(
             f"Validation run {run.get('id')} has invalid liquidation settings: {exc}"
         ) from exc
-
-
-def validated_run_leverage(run: dict[str, Any]) -> float:
-    """Venue leverage used by ``ValidationRunner._create_venue_config`` for this run.
-
-    A thin wrapper over :func:`validated_run_liquidation` (the single parse rule).
-    """
-    return validated_run_liquidation(run).leverage
 
 
 def validated_leverage_override(value: object) -> int:
@@ -958,7 +926,6 @@ class PaperTradingNode:
         self._connected: bool | None = None
         self._startup_timeout_reported = False
         self._connected_seen_in_stop = False
-        self._kill_reason_seen: str | None = None
         # The kill switch is read on a reader thread that owns its own state-DB
         # handle (T2a/B2); the loop only ever looks at its snapshot. The latch is
         # the one ERROR halt per stale streak.
@@ -1066,11 +1033,6 @@ class PaperTradingNode:
         self._snapshot_failures_logged: set[str] = set()
 
     @property
-    def config(self) -> PaperTradingConfig:
-        """Get node configuration."""
-        return self._config
-
-    @property
     def _venue_block(self) -> str | None:
         """Why the venue config check blocks new entries (68m53); None = not blocking.
 
@@ -1088,23 +1050,7 @@ class PaperTradingNode:
 
     @property
     def status(self) -> NodeStatus:
-        """Get current node status."""
         return self._status
-
-    @property
-    def error_handler(self) -> ErrorHandler:
-        """Get error handler."""
-        return self._error_handler
-
-    @property
-    def guard(self) -> TradingGuard | None:
-        """The trading guard (None before the trading node is built)."""
-        return self._guard
-
-    @property
-    def resolved_config(self) -> ResolvedRunConfig | None:
-        """Effective symbols/params/leverage (after ``_initialize``)."""
-        return self._resolved
 
     # ------------------------------------------------------------- alerts
 
@@ -1766,11 +1712,7 @@ class PaperTradingNode:
         """The RECOVERABLE venue hold (P1-R8, opspt P4): why the wire gate refuses every
         order write now and a halt's close is owed; None = verified now. Never raises
         (a raising state is a hold named after its class)."""
-        try:
-            return self._venue_hold_state()[1]
-        except Exception as exc:
-            logger.error("venue hold check failed (%s); treated as a hold", type(exc).__name__)
-            return f"venue hold check failed ({type(exc).__name__})"
+        return checked_hold(lambda: self._venue_hold_state()[1])
 
     def _venue_connect_open(self) -> bool:
         """R67: NT's connect-time leverage/margin-type writes pass only before the first
@@ -1800,17 +1742,14 @@ class PaperTradingNode:
 
     def _build_guard(self, risk_engine: Any) -> TradingGuard:
         risk = self._config.risk
+        resolved = cast("ResolvedRunConfig", self._resolved)
         return TradingGuard(
             TradingGuardConfig(
                 max_drawdown_pct=risk.max_drawdown_pct,
                 max_daily_loss_pct=risk.max_daily_loss_pct,
                 max_consecutive_losses=risk.max_consecutive_losses,
                 max_position_count=risk.max_position_count,
-                max_margin_pct=float(
-                    self._resolved.max_margin_pct
-                    if self._resolved is not None
-                    else DEFAULT_PAPER_MAX_MARGIN_PCT
-                ),
+                max_margin_pct=float(resolved.max_margin_pct),
             ),
             strategies=self._compiled_strategies,
             risk_engine=risk_engine,
@@ -1911,7 +1850,6 @@ class PaperTradingNode:
         self._kill_read_halted = False
         engaged, reason = snap.engaged, snap.reason
         if not engaged:
-            self._kill_reason_seen = None
             return
         guard = self._guard
         already = (
@@ -1921,7 +1859,6 @@ class PaperTradingNode:
         )
         if not already:
             self.halt(HaltReason.KILL_SWITCH, f"system kill switch: {reason or 'no reason'}")
-        self._kill_reason_seen = reason
 
     def _shutdown_in_progress(self) -> bool:
         """True while the venue is being torn down on an operator stop request.
@@ -2509,7 +2446,7 @@ class PaperTradingNode:
         config_failure: str | None,
         position_problem: str | None,
         position_failure: str | None,
-        unpublishable: str | None = None,
+        unpublishable: str | None,
     ) -> bool:
         """One cycle's outcome once both reads are in: a pass needs both endpoints
         verified in the same cycle (T4). Returns True for a published pass.
@@ -2559,7 +2496,7 @@ class PaperTradingNode:
         when the session's own positions could not be read.
         """
         if reading is None:
-            return f"positions: {failure or 'no answer'}", None
+            return f"positions: {failure}", None
         if reading.unknown:
             text = "unknown position on venue: " + "; ".join(p.describe() for p in reading.unknown)
             self._latch(
@@ -2584,8 +2521,6 @@ class PaperTradingNode:
             why = "not read" if orders is None else orders.unverified
             return f"positions: open orders unverified: {why}", None
         session = self._session_net_positions([s for s in resolved.symbols if s in reading.amounts])
-        if isinstance(session, str):
-            return f"positions: {session}", session
         nt = self._nt_net_positions(list(session))
         if isinstance(nt, str):
             return f"positions: {nt}", nt
@@ -2611,7 +2546,7 @@ class PaperTradingNode:
             for s in unowned:
                 if own_resting.get(s):
                     text += _leftover_text(s, venue[s], session[s], own_resting[s])
-            self._position_drift(text, reading.amounts, session)
+            self._latch(text, kind="position_drift", venue=reading.amounts, bot=session)
             return text, None
         if unverified:
             why = ", ".join(f"{sym} ({why})" for sym, why in unverified.items())
@@ -2622,14 +2557,7 @@ class PaperTradingNode:
         self._venue_reading = (dict(session), dict(nt))  # F7a: re-read at publication
         return None, None
 
-    def _position_drift(
-        self, text: str, venue: dict[str, Decimal], session: dict[str, Decimal]
-    ) -> None:
-        """THE decision on a reading where Binance and the bot's records disagree (user
-        Q7=A: the first such reading latches at once, no confirming read)."""
-        self._latch(text, kind="position_drift", venue=venue, bot=session)
-
-    def _session_net_positions(self, symbols: list[str]) -> dict[str, Decimal] | str:
+    def _session_net_positions(self, symbols: list[str]) -> dict[str, Decimal]:
         """The bot's OWN net position per session symbol (opspt P2: fills of its own
         orders only, never NT's reconciled net, which adopts a hand position)."""
         if self._sync_own_orders():
@@ -2919,14 +2847,13 @@ class PaperTradingNode:
         self._venue_expiry = asyncio.get_running_loop().call_later(
             max(0.0, self._venue_deadline - now), self._venue_expire, self._venue_expiry_gen
         )
-        if not self._venue_latched:
-            released = self._venue_block
-            self._venue_block = None
-            try:
-                self._lift_channel_pause()
-            except Exception as exc:
-                logger.error("venue check lift failed (%s)", type(exc).__name__)
-            self._retell_pause(released=released)
+        released = self._venue_block
+        self._venue_block = None
+        try:
+            self._lift_channel_pause()
+        except Exception as exc:
+            logger.error("venue check lift failed (%s)", type(exc).__name__)
+        self._retell_pause(released=released)
         first, self._venue_passed = not self._venue_passed, True
         if self._venue_hold_alerted:
             self._venue_hold_alerted = False
@@ -3164,16 +3091,15 @@ class PaperTradingNode:
         third-failure alert reports the blocked entries. The verification deadline of
         the last pass is kept.
         """
-        if not self._venue_latched:
-            text = f"venue leverage not published ({diagnostic}); new entries blocked"
-            self._venue_block = text
-            self._block_entries_for_channel(text)
-            self._retell_pause()
-            self._venue_recovering = "publish_failed"
-            why = f"verified leverage not published to the bot ({diagnostic})"
-            self._venue_unpublished = why  # opspt P4: a recoverable hold
-            if self._venue_passed:
-                self._venue_hold_alert(why)
+        text = f"venue leverage not published ({diagnostic}); new entries blocked"
+        self._venue_block = text
+        self._block_entries_for_channel(text)
+        self._retell_pause()
+        self._venue_recovering = "publish_failed"
+        why = f"verified leverage not published to the bot ({diagnostic})"
+        self._venue_unpublished = why  # opspt P4: a recoverable hold
+        if self._venue_passed:
+            self._venue_hold_alert(why)
         self._venue_failed(f"leverage not published: {diagnostic}")
 
     def _venue_failed(self, reason: str) -> None:
@@ -3407,15 +3333,6 @@ class PaperTradingNode:
             text = compose(limit)
         return text
 
-    def _hold_positions_text(
-        self,
-        venue: Mapping[str, Decimal] | None = None,
-        bot: Mapping[str, Decimal] | None = None,
-    ) -> str:
-        """``"BTCUSDT Binance long 1.000, bot long 1.000, stop resting"`` per
-        symbol with a position on either side; never raises."""
-        return _hold_report(self._guard, self._symbol, venue, bot)[0]
-
     # ----------------------------------------------- liquidation watch (T6)
 
     def _now_ms(self) -> int:
@@ -3475,11 +3392,7 @@ class PaperTradingNode:
                 )
 
     def _build_liquidation_watcher(self) -> LiquidationWatcher:
-        """Build the watcher from the node's own Binance config and checkpoint (R50).
-
-        Raises:
-            ConfigurationError: If the run config was not resolved.
-        """
+        """Build the watcher from the node's own Binance config and checkpoint (R50)."""
         resolved = self._resolved
         if resolved is None:
             raise ConfigurationError("run config not resolved before the liquidation watcher")
@@ -3544,9 +3457,7 @@ class PaperTradingNode:
         """
         if not self._journal.has_writer:
             raise RuntimeError("cannot report an exchange liquidation without an event writer")
-        margin_type = (
-            self._resolved.margin_type if self._resolved is not None else DEFAULT_MARGIN_TYPE
-        )
+        margin_type = cast("ResolvedRunConfig", self._resolved).margin_type
         # R47e: the event's own vocabulary ('isolated'/'cross'), not the venue's
         # 'ISOLATED'/'CROSSED' margin type.
         mode = "isolated" if margin_type == "ISOLATED" else "cross"
@@ -4169,36 +4080,28 @@ class PaperTradingNode:
         # the helper; a gate denial still writes without alerting.
         reason = str(event.reason)
         symbol = str(event.instrument_id)
-        if (
-            by_gate
-            and reason.startswith(MARGIN_DENIAL_PREFIX)
-            and symbol not in self._margin_alerted
+        # One alert per symbol until an entry for it passes again (latch set before the
+        # write): a strategy retrying every bar must not flood the operator, but a symbol
+        # that recovers and is then refused again alerts anew.
+        for prefix, alerted, kind, label in (
+            (MARGIN_DENIAL_PREFIX, self._margin_alerted, "warning", "Entry refused (margin limit)"),
+            (
+                ENTRY_CHECK_FAILED_PREFIX,
+                self._entry_check_alerted,
+                "error",
+                "Entry check failed (order denied)",
+            ),
         ):
-            # One alert per symbol until an entry for it passes again (latch set before the
-            # write, like every per-tick report).
-            self._margin_alerted.add(symbol)
-            self._journal.record(
-                EventType.ORDER,
-                payload,
-                alert=Alert("warning", f"Entry refused (margin limit): {reason}\n{symbol}"),
-                timestamp=timestamp,
-            )
-        elif (
-            by_gate
-            and reason.startswith(ENTRY_CHECK_FAILED_PREFIX)
-            and symbol not in self._entry_check_alerted
-        ):
-            # One alert per symbol until an entry for it passes again (latch set before the
-            # write): a strategy retrying every bar must not flood the operator, but a
-            # symbol whose entry check recovers and then fails again alerts anew.
-            self._entry_check_alerted.add(symbol)
-            self._journal.record(
-                EventType.ORDER,
-                payload,
-                alert=Alert("error", f"Entry check failed (order denied): {reason}\n{symbol}"),
-                timestamp=timestamp,
-            )
-        elif not by_gate:
+            if by_gate and reason.startswith(prefix) and symbol not in alerted:
+                alerted.add(symbol)
+                self._journal.record(
+                    EventType.ORDER,
+                    payload,
+                    alert=Alert(kind, f"{label}: {reason}\n{symbol}"),
+                    timestamp=timestamp,
+                )
+                return
+        if not by_gate:
             self._journal.record(
                 EventType.ORDER,
                 payload,
@@ -4657,8 +4560,7 @@ class PaperTradingNode:
         self._restored_watch_ms = inheritance.watch_ms
         self._ownership = OwnershipLedger.restore(inheritance.ownership)
         if inheritance.unreadable is not None:
-            # Resolve failed closed (R18/R19): the same status the except branch of
-            # the old inline restore set, and the failure event it returned below.
+            # Resolve failed closed (R18/R19): HALTED status, and the failure event below.
             assert inheritance.halt is not None
             self._status.state = NodeState.HALTED
             self._status.halt_reason = HaltReason.ERROR
@@ -4674,10 +4576,6 @@ class PaperTradingNode:
             inheritance.log_restored()
 
     # ------------------------------------------------------------ lifecycle
-
-    def _close_all_positions(self) -> CloseAllResult:
-        """Backward-compatible alias for :meth:`close_all_positions`."""
-        return self.close_all_positions()
 
     def close_all_positions(self) -> CloseAllResult:
         """Flatten every position (reduce-only) and cancel orders; keep running."""
@@ -4709,11 +4607,6 @@ class PaperTradingNode:
         return result
 
     async def _initialize(self) -> None:
-        """Initialize node components.
-
-        Raises:
-            ConfigurationError: If initialization fails.
-        """
         self._status.state = NodeState.INITIALIZING
         self._status.updated_at = datetime.now(UTC)
 
@@ -4767,8 +4660,7 @@ class PaperTradingNode:
             },
         )
         self._warn_margin_cushion(resolved)
-        # ogd37: the first lines must land, or the log is unwritable and start is refused
-        # (what a synchronous write used to do by raising).
+        # ogd37: the first lines must land, or the log is unwritable and start is refused.
         if not await wait_future(self._journal.event_log.barrier(), EVENT_STARTUP_WAIT_S):
             raise ConfigurationError(
                 f"paper event log not writable within {EVENT_STARTUP_WAIT_S:g} s; refusing to start"
@@ -5231,7 +5123,6 @@ class PaperTradingNode:
             )
 
     async def _shutdown(self) -> None:
-        """Graceful shutdown of node components."""
         # 68m53 (R4): the verifier first (initialization failure or cancellation paths).
         self._mark_stopping()
         await self._stop_venue_check()
@@ -5478,13 +5369,6 @@ class PaperTradingNode:
             return False, f"resume re-paused, still paused: {held}{note}"
         return ok, text
 
-    def resume_from_halt(self) -> bool:
-        """Resume trading from halted state (operator-resumable halts only)."""
-        if self._status.state != NodeState.HALTED:
-            return False
-        ok, _ = self.resume()
-        return ok
-
     def handle_error(
         self,
         error: BaseException,
@@ -5500,7 +5384,6 @@ class PaperTradingNode:
 
 
 async def run_paper_trading(config: PaperTradingConfig) -> None:
-    """Run paper trading with the given configuration."""
     node = PaperTradingNode(config)
     await node.start()
 
@@ -5513,7 +5396,6 @@ __all__ = [
     "ResolvedRunConfig",
     "run_paper_trading",
     "validated_leverage_override",
-    "validated_run_leverage",
     "validated_run_liquidation",
     "validated_run_strategy_params",
 ]

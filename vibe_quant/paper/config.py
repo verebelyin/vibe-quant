@@ -13,12 +13,10 @@ config files or the API:
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 from vibe_quant.liquidation_settings import LiquidationConfigError, LiquidationSettings
 from vibe_quant.margin_limit import DEFAULT_PAPER_MAX_MARGIN_PCT
@@ -30,10 +28,6 @@ from vibe_quant.sizing_settings import (
 )
 from vibe_quant.utils import log_dir
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-# Environment variable names
 ENV_BINANCE_API_KEY = "BINANCE_API_KEY"
 ENV_BINANCE_API_SECRET = "BINANCE_API_SECRET"
 ENV_BINANCE_TESTNET_API_KEY = "BINANCE_TESTNET_API_KEY"
@@ -52,16 +46,13 @@ DEFAULT_VALIDATION_LEVERAGE = 10
 #: shared wallet = cross margin).
 DEFAULT_MARGIN_TYPE = "CROSSED"
 
-#: Sizing methods the compiled strategies actually implement. Kelly/ATR sizers
-#: exist in ``vibe_quant.risk.sizing`` but are not wired into generated
-#: strategies, so accepting them would silently trade fixed-fractional.
+#: Sizing methods the compiled strategies actually implement. Accepting another
+#: name would silently trade fixed-fractional.
 SUPPORTED_SIZING_METHODS = frozenset({"fixed_fractional"})
 
 
 class ConfigurationError(Exception):
     """Error in paper trading configuration."""
-
-    pass
 
 
 def credential_env_names(testnet: bool) -> tuple[str, str]:
@@ -191,39 +182,12 @@ def is_valid_trader_id(trader_id: str) -> bool:
 
 @dataclass(frozen=True)
 class BinanceTestnetConfig:
-    """Configuration for Binance connection.
-
-    Attributes:
-        api_key: Binance API key (from env).
-        api_secret: Binance API secret (from env).
-        testnet: If True, use Binance testnet. Defaults to True.
-        account_type: Account type (USDT_FUTURES for perpetuals).
-    """
+    """Configuration for Binance connection."""
 
     api_key: str = field(repr=False)
     api_secret: str = field(repr=False)
     testnet: bool = True
     account_type: str = "USDT_FUTURES"
-
-    @classmethod
-    def from_env(cls, testnet: bool = True) -> BinanceTestnetConfig:
-        """Create config from environment variables.
-
-        Testnet reads ``BINANCE_TESTNET_API_*``; live reads ``BINANCE_API_*``.
-
-        Raises:
-            ConfigurationError: If required env vars are missing.
-        """
-        key_var, secret_var = credential_env_names(testnet)
-        api_key = os.getenv(key_var)
-        api_secret = os.getenv(secret_var)
-
-        if not api_key:
-            raise ConfigurationError(f"Missing {key_var} environment variable")
-        if not api_secret:
-            raise ConfigurationError(f"Missing {secret_var} environment variable")
-
-        return cls(api_key=api_key, api_secret=api_secret, testnet=testnet)
 
 
 @dataclass
@@ -241,7 +205,6 @@ class SizingModuleConfig:
         max_margin_pct: Margin cushion the guard enforces, fraction of equity in (0, 1]
             (override). ``None`` = the validation run's recorded value, else 50%.
         risk_per_trade: Risk per trade as fraction of equity (override).
-        kelly_fraction: Unused until Kelly sizing is wired into strategies.
         atr_multiplier: Unused until ATR sizing is wired into strategies.
     """
 
@@ -250,7 +213,6 @@ class SizingModuleConfig:
     max_position_pct: Decimal | None = None
     max_margin_pct: Decimal | None = None
     risk_per_trade: Decimal | None = None
-    kelly_fraction: Decimal = field(default_factory=lambda: Decimal("0.5"))
     atr_multiplier: Decimal = field(default_factory=lambda: Decimal("2.0"))
 
 
@@ -263,18 +225,12 @@ class RiskModuleConfig:
         max_daily_loss_pct: Loss vs. UTC-day starting equity that halts until next UTC day.
         max_consecutive_losses: Consecutive losing positions that halt.
         max_position_count: Maximum concurrent open positions (gate-enforced).
-        max_portfolio_drawdown_pct: Not enforced (single-account node: same as max_drawdown_pct).
-        max_total_exposure_pct: Superseded by ``sizing.max_margin_pct``; not read.
-        max_single_instrument_pct: Superseded by ``sizing.max_margin_pct``; not read.
     """
 
     max_drawdown_pct: Decimal = field(default_factory=lambda: Decimal("0.15"))
     max_daily_loss_pct: Decimal = field(default_factory=lambda: Decimal("0.02"))
     max_consecutive_losses: int = 10
     max_position_count: int = 5
-    max_portfolio_drawdown_pct: Decimal = field(default_factory=lambda: Decimal("0.20"))
-    max_total_exposure_pct: Decimal = field(default_factory=lambda: Decimal("0.50"))
-    max_single_instrument_pct: Decimal = field(default_factory=lambda: Decimal("0.30"))
 
 
 def account_id(binance: BinanceTestnetConfig) -> str:
@@ -334,11 +290,6 @@ class PaperTradingConfig:
     trade_alerts: bool = False
 
     def validate(self) -> list[str]:
-        """Validate configuration.
-
-        Returns:
-            List of validation error messages (empty if valid).
-        """
         errors: list[str] = []
 
         if not self.trader_id:
@@ -404,91 +355,3 @@ class PaperTradingConfig:
             errors.append(f"Binance credentials missing: set {key_var} and {secret_var}")
 
         return errors
-
-    @classmethod
-    def create(
-        cls,
-        trader_id: str,
-        symbols: Sequence[str],
-        strategy_id: int,
-        testnet: bool = True,
-        db_path: Path | None = None,
-    ) -> PaperTradingConfig:
-        """Create paper trading config with defaults (credentials from env).
-
-        Raises:
-            ConfigurationError: If configuration is invalid.
-        """
-        binance = BinanceTestnetConfig.from_env(testnet=testnet)
-
-        config = cls(
-            trader_id=trader_id,
-            binance=binance,
-            symbols=list(symbols),
-            strategy_id=strategy_id,
-            db_path=db_path,
-        )
-
-        errors = config.validate()
-        if errors:
-            raise ConfigurationError(f"Invalid configuration: {'; '.join(errors)}")
-
-        return config
-
-
-def create_trading_node_config(config: PaperTradingConfig) -> dict[str, Any]:
-    """Summarise the TradingNode configuration as a JSON-safe dict (no secrets).
-
-    Used for logging/inspection only; the node builds the real NautilusTrader
-    ``TradingNodeConfig`` itself.
-    """
-    return {
-        "trader_id": config.trader_id,
-        "data_clients": {
-            "BINANCE": {
-                "account_type": config.binance.account_type,
-                "testnet": config.binance.testnet,
-            },
-        },
-        "exec_clients": {
-            "BINANCE": {
-                "account_type": config.binance.account_type,
-                "testnet": config.binance.testnet,
-                "leverage": config.leverage,
-                "margin_type": config.margin_type,
-            },
-        },
-        "symbols": config.symbols,
-        "strategy_id": config.strategy_id,
-        "validation_run_id": config.validation_run_id,
-        "sizing": {
-            "method": config.sizing.method,
-            "max_leverage": str(config.sizing.max_leverage),
-            "max_position_pct": (
-                str(config.sizing.max_position_pct)
-                if config.sizing.max_position_pct is not None
-                else None
-            ),
-            "max_margin_pct": (
-                str(config.sizing.max_margin_pct)
-                if config.sizing.max_margin_pct is not None
-                else None
-            ),
-            "risk_per_trade": (
-                str(config.sizing.risk_per_trade)
-                if config.sizing.risk_per_trade is not None
-                else None
-            ),
-        },
-        "risk": {
-            "max_drawdown_pct": str(config.risk.max_drawdown_pct),
-            "max_daily_loss_pct": str(config.risk.max_daily_loss_pct),
-            "max_consecutive_losses": config.risk.max_consecutive_losses,
-            "max_position_count": config.risk.max_position_count,
-        },
-        "persistence": {
-            "db_path": str(config.db_path) if config.db_path else None,
-            "logs_path": str(config.logs_path),
-            "state_interval": config.state_persistence_interval,
-        },
-    }

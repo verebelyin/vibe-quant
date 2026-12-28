@@ -94,7 +94,6 @@ NOT_OWN_REFUSED = "VQ cancel refused: the order is not the bot's own"
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
-    from typing import Never
 
     from nautilus_trader.execution.messages import CancelAllOrders
 
@@ -298,7 +297,7 @@ def _require_is_own(is_own: object) -> Callable[[str], bool]:
 def install_write_gate(
     exec_client: Any,
     hold: Callable[[], str | None],
-    *legacy: Never,
+    *,
     is_own: Callable[[str], bool],
     unchecked: Callable[[], str | None] | None = None,
     connect_open: Callable[[], bool] | None = None,
@@ -313,9 +312,7 @@ def install_write_gate(
 
     ``is_own`` is keyword-only on purpose (B3): the previous positional signature let an
     old ``install_write_gate(client, hold, unchecked)`` call bind the callback to ``is_own``
-    and silently drop the recoverable hold. ``*legacy: Never`` types the third positional
-    argument as impossible (mypy rejects the shape) and the runtime raises a TypeError that
-    names it.
+    and silently drop the recoverable hold. Python now refuses that call with a TypeError.
 
     Everything is validated before the client is touched: a missing ``is_own`` is a
     ``TypeError`` at the call and a non-callable one a ``TypeError`` from
@@ -324,11 +321,6 @@ def install_write_gate(
     ConfigurationError when the client is not a Binance futures execution client or its
     transport has no ``request``.
     """
-    if legacy:
-        raise TypeError(
-            "install_write_gate() takes 2 positional arguments; is_own, unchecked and "
-            "connect_open are keyword-only"
-        )
     is_own = _require_is_own(is_own)
     http = getattr(exec_client, "_http_client", None)
     inner = getattr(http, "_client", None)
@@ -412,7 +404,6 @@ def _own(is_own: Callable[[str], bool], order: Any) -> bool:
 __all__ = [
     "BINANCE_FUTURES_DEFAULT_QUOTA",
     "BINANCE_FUTURES_QUOTAS",
-    "WIRE_HOLD_PREFIX",
     "UNCHECKED_ALLOWED_PATHS",
     "QuotaLimiter",
     "WriteGate",
