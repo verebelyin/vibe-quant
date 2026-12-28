@@ -1280,6 +1280,44 @@ class TestDependencyEnvs:
         assert all(c[0].startswith(venv_bin) for c in tools), tools
         assert by["exactness"].status == "PASS" and by["ruff"].status == "PASS"
 
+    def test_sync_never_writes_main_venv_after_uv_saw_the_link(self, tmp_path: Path) -> None:
+        """Real uv: a `uv` call made while .venv is still worktree.sh's link to main's venv must
+        not steer a later sync of the worktree into main's venv."""
+        main, wt = tmp_path / "main", tmp_path / "wt"
+        for root in (main, wt):
+            root.mkdir()
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "x"\nversion = "0"\nrequires-python = ">=3.13"\n'
+            )
+
+        def uv(root: Path, *args: str) -> None:
+            env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+            subprocess.run(
+                ["uv", *args, "-q", "--offline"], cwd=root, env=env, check=True, timeout=60
+            )
+
+        uv(main, "sync", "--python", sys.executable)
+        shutil.copy(main / "uv.lock", wt / "uv.lock")
+        (wt / ".venv").symlink_to(main / ".venv")
+        uv(wt, "lock", "--check")
+        (wt / "pyproject.toml").write_text(
+            (wt / "pyproject.toml").read_text() + "[project.optional-dependencies]\ndev = []\n"
+        )
+        uv(wt, "lock")
+        cfg = _cfg(main, wt)
+        assert swarm_check.sync_python_env(cfg, swarm_check.real_run)[0].status == "PASS"
+        # a package neither lock holds: uv removes it from the venv it syncs, and only there
+        extras = []
+        for root in (main, wt):
+            [site] = (root / ".venv" / "lib").glob("python*/site-packages")
+            extra = site / "extra-1.0.dist-info"
+            extra.mkdir()
+            (extra / "METADATA").write_text("Metadata-Version: 2.1\nName: extra\nVersion: 1.0\n")
+            (extra / "RECORD").write_text("extra-1.0.dist-info/METADATA,,\n")
+            extras.append(extra / "METADATA")
+        assert swarm_check.sync_python_env(cfg, swarm_check.real_run)[0].status == "PASS"
+        assert [e.exists() for e in extras] == [True, False]
+
     def test_same_lock_keeps_main_venv(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         for root in (tmp_path, repo):

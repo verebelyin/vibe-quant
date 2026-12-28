@@ -2599,8 +2599,10 @@ def sync_python_env(cfg: Config, run: RunFn) -> tuple[Check, Path]:
     venv = root / VENV
     _unlink_shared(venv)  # a sync through worktree.sh's link would rewrite MAIN's venv
     python = cfg.main_root / VENV / "bin" / "python"
+    # --refresh: uv caches what <worktree>/.venv/bin/python resolved to while it was still the
+    # link to main's venv; without it a later sync writes into MAIN's venv.
     rc, out = run(
-        ["uv", "sync", "--all-extras", "--locked", "--python", str(python)],
+        ["uv", "sync", "--all-extras", "--locked", "--refresh", "--python", str(python)],
         cfg.worktree,
         {"UV_PROJECT_ENVIRONMENT": str(venv)},
         TEST_TIMEOUT,
