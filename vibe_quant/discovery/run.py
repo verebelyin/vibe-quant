@@ -364,13 +364,10 @@ class BacktestAdapter(Protocol):
 
 
 @dataclass(frozen=True)
-class NTBacktests:
-    """The real NautilusTrader adapter."""
+class _CellBacktests:
+    """The cell functions both adapters build the same way."""
 
-    mock: bool = False
-
-    def data_available(self, symbols: list[str]) -> bool:
-        return _check_data_available(symbols)
+    mock: bool
 
     def cell_fns(
         self,
@@ -388,7 +385,7 @@ class NTBacktests:
         evaluator: str,
     ) -> _CellFns:
         return _make_cell_fns(
-            use_mock=False,
+            use_mock=self.mock,
             symbols=symbols,
             timeframe=timeframe,
             symbol_agg=symbol_agg,
@@ -404,6 +401,16 @@ class NTBacktests:
             needs_factory=needs_factory,
             evaluator=evaluator,
         )
+
+
+@dataclass(frozen=True)
+class NTBacktests(_CellBacktests):
+    """The real NautilusTrader adapter."""
+
+    mock: bool = False
+
+    def data_available(self, symbols: list[str]) -> bool:
+        return _check_data_available(symbols)
 
     def nt_fn(
         self,
@@ -429,46 +436,13 @@ class NTBacktests:
 
 
 @dataclass(frozen=True)
-class MockBacktests:
+class MockBacktests(_CellBacktests):
     """The synthetic adapter: no catalog, no engine."""
 
     mock: bool = True
 
     def data_available(self, symbols: list[str]) -> bool:
         return True
-
-    def cell_fns(
-        self,
-        *,
-        symbols: list[str],
-        timeframe: str,
-        symbol_agg: SymbolAgg,
-        launch: LaunchSettings,
-        train_start: str,
-        train_end: str,
-        eval_windows: list[tuple[str, str]] | None,
-        min_trades: int,
-        holdout: tuple[str, str] | None,
-        needs_factory: bool,
-        evaluator: str,
-    ) -> _CellFns:
-        return _make_cell_fns(
-            use_mock=True,
-            symbols=symbols,
-            timeframe=timeframe,
-            symbol_agg=symbol_agg,
-            fee_schedule=launch.fee_schedule,
-            entry_order=launch.entry_order,
-            liquidation=launch.liquidation,
-            sizing=launch.sizing,
-            train_start=train_start,
-            train_end=train_end,
-            eval_windows=eval_windows,
-            min_trades=min_trades,
-            holdout=holdout,
-            needs_factory=needs_factory,
-            evaluator=evaluator,
-        )
 
     def nt_fn(
         self,
@@ -571,17 +545,8 @@ def run_discovery(
         # The entry-order mode comes from the run parameters: post-only is
         # validation-only and NTBacktestFn refuses it before any engine runs.
         fee_schedule = spec.fee_schedule()
-        raw_run_params = run.get("parameters") or {}
-        if isinstance(raw_run_params, str):
-            import json as _json
-
-            try:
-                raw_run_params = _json.loads(raw_run_params)
-            except (ValueError, TypeError):
-                raw_run_params = {}
-        if not isinstance(raw_run_params, dict):
-            raw_run_params = {}
-        entry_order = str(raw_run_params.get("entry_order", "market"))
+        parameters = run.get("parameters")  # not an object: .get fails the run
+        entry_order = str(({} if parameters is None else parameters).get("entry_order", "market"))
         logger.info("Discovery fee schedule: %s", fee_schedule.to_notes())
 
         # Run-level liquidation settings (bead vibe-quant-6wq6w): one leverage
@@ -674,7 +639,14 @@ def run_discovery(
         from vibe_quant.launch_settings import LaunchSettings
 
         run_launch: LaunchSettings | None = (
-            None if cells is not None else spec.launch_settings(entry_order)
+            None
+            if cells is not None
+            else LaunchSettings(
+                fee_schedule=fee_schedule,
+                liquidation=liquidation,
+                sizing=sizing,
+                entry_order=entry_order,
+            )
         )
 
         def launch_for(cell: BankrollCell | None) -> LaunchSettings:
@@ -941,11 +913,7 @@ def run_discovery(
             # the per-candidate rejection reasons and complete cleanly: with
             # honest gates this is a routine outcome, not a crash.
             execution_time = time.perf_counter() - started_at
-            best_gen_fitness = (
-                max((gr.best_fitness for gr in result.generations), default=0.0)
-                if result.generations
-                else 0.0
-            )
+            best_gen_fitness = max((gr.best_fitness for gr in result.generations), default=0.0)
             summary_notes = record.no_champion_notes(
                 run_notes,
                 best_raw_score=best_gen_fitness,
@@ -1050,14 +1018,11 @@ def run_discovery(
                     fallback_return=fitness.total_return,
                 )
             )
-            # Attach holdout metrics if available
             if idx < len(result.holdout_results):
                 hr = result.holdout_results[idx]
                 entry["holdout"] = record.holdout_entry(hr)
-            # Attach cross-window results if available
             if idx < len(result.cross_window_results):
                 entry["cross_window"] = record.cross_window_entry(result.cross_window_results[idx])
-            # Attach WFA rolling results if available
             if idx < len(result.wfa_results):
                 entry["wfa"] = record.wfa_entry(result.wfa_results[idx])
             top_dsls.append(entry)

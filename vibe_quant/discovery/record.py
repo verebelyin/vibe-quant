@@ -158,9 +158,7 @@ def provenance_notes(
             "nt_confirmed": result.fast_tier_confirm.confirmed,
             "nt_fallbacks": fallbacks.summary(),
         }
-    if result.dsr_trials is not None:
-        notes["dsr_trials"] = dsr_trials_note(result, prior_run_ids or [], prior_legacy)
-    elif not use_mock:
+    if result.dsr_trials is not None or not use_mock:
         # B1 (bd vibe-quant-megq1): a --no-dsr run runs no gate, but it must still
         # record n_rule NEW at run_n_eff == raw, or A3 would treat it as a legacy
         # run and never charge its trials. Mock runs are not real trials at all.
@@ -233,7 +231,7 @@ def dsr_trials_note(
 # ---------------------------------------------------------------------------
 
 
-def _window_metrics(hr: HoldoutResult) -> dict[str, object]:
+def _window_metrics(hr: HoldoutResult | FitnessResult) -> dict[str, object]:
     return {
         "sharpe": hr.sharpe_ratio,
         "max_dd": hr.max_drawdown,
@@ -294,13 +292,7 @@ def holdout_entry(hr: HoldoutResult) -> dict[str, object]:
     ``trades_sum``/``symbol_metrics`` (worst mode only) and ``liquidation_count``
     (mode on only) are omitted when unavailable -- never ``null`` (R2).
     """
-    entry: dict[str, object] = {
-        "sharpe": hr.sharpe_ratio,
-        "max_dd": hr.max_drawdown,
-        "pf": hr.profit_factor,
-        "trades": hr.total_trades,
-        "return_pct": hr.total_return,
-    }
+    entry = _window_metrics(hr)
     if hr.trades_sum is not None:
         entry["trades_sum"] = hr.trades_sum
         entry["symbol_metrics"] = hr.symbol_metrics
@@ -333,11 +325,7 @@ def champion_entry(
         "dsl": dsl,
         "chromosome": chromosome_to_serializable(chrom),
         "score": fitness.adjusted_score,
-        "sharpe": fitness.sharpe_ratio,
-        "max_dd": fitness.max_drawdown,
-        "pf": fitness.profit_factor,
-        "trades": fitness.total_trades,
-        "return_pct": fitness.total_return,
+        **_window_metrics(fitness),
     }
     if dsr is not None:
         entry["dsr"] = dsr
@@ -750,7 +738,6 @@ class DiscoveryRecord:
             ``SizingSettings.to_params()`` of the parent (``{}`` when the parent ran at
             the defaults).
         """
-        from vibe_quant.liquidation_settings import DEFAULT_LEVERAGE
         from vibe_quant.sizing_settings import SizingSettings
 
         payload = self.payload

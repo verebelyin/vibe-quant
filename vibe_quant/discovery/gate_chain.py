@@ -56,15 +56,7 @@ type Candidate = tuple[StrategyChromosome, FitnessResult]
 
 @dataclass(frozen=True, slots=True)
 class HoldoutResult:
-    """Metrics of one strategy on one (holdout / shifted / rolling) window.
-
-    Attributes:
-        sharpe_ratio: Sharpe ratio.
-        max_drawdown: Max drawdown.
-        profit_factor: Profit factor.
-        total_trades: Trade count.
-        total_return: Total return.
-    """
+    """Metrics of one strategy on one (holdout / shifted / rolling) window."""
 
     sharpe_ratio: float
     max_drawdown: float
@@ -87,8 +79,6 @@ class CrossWindowResult:
     Attributes:
         window_results: Per SHIFTED window metrics (the in-sample training
             window is excluded -- it never counts as a pass).
-        windows_passed: Number of shifted windows that passed.
-        total_windows: Number of shifted windows evaluated.
         passed: Whether ``windows_passed >= required`` shifted windows.
         window_dates: (start, end) per shifted window, parallel to results.
         offsets_months: Month offset per shifted window, parallel to results.
@@ -113,7 +103,6 @@ class WFARollingResult:
         window_dates: (start, end) for each rolling window.
         windows_profitable: Number of windows with total_return > 0.
         windows_sharpe_positive: Number of windows with sharpe > 0.
-        total_windows: Total rolling windows.
         consistency: Fraction of profitable (return-based) windows — the gate.
         sharpe_consistency: Fraction of sharpe-positive windows — exposure only.
         passed: Whether consistency >= wfa_min_consistency (return-based).
@@ -376,10 +365,6 @@ def rejection_record(
 # Gate 1: guardrail screen and its rejection ledger
 # ---------------------------------------------------------------------------
 
-# Informational N_eff eigendecomposition (never gates) is O(m^3): cap the series
-# count it runs on so a large retained pool cannot stall the run (bd yul7u.30).
-_NEFF_MAX_SERIES: int = 500
-
 
 @dataclass(frozen=True, slots=True)
 class TrialBudget:
@@ -516,7 +501,6 @@ class GateChain:
         strategy can achieve (see vibe-quant-fici).
 
         Args:
-            candidates: Candidates to check.
             budget: The trial counts for this run (or pooled re-check).
         """
         guardrail_cfg = GuardrailConfig(
@@ -692,7 +676,7 @@ class GateChain:
             for _, fr in entries
             if fr.mtm_daily_returns is not None and len(fr.mtm_daily_returns) >= 2
         ]
-        eff = effective_trials(raw_rows, budget.total_evaluated, max_series=_NEFF_MAX_SERIES)
+        eff = effective_trials(raw_rows, budget.total_evaluated)
         return {
             "raw": eff.raw,
             "non_flat": eff.non_flat,
@@ -910,13 +894,7 @@ class GateChain:
         # numbers (the pooled series itself is sorted once in _aggregate_pooled)
         symbols = sorted(fn.symbols) if self.config.symbol_agg == "pooled" else list(fn.symbols)
         try:
-            if self._evidence.buy_hold_closes_fn is not None:
-                closes = self._evidence.buy_hold_closes_fn(symbols)
-            else:
-                from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
-                from vibe_quant.discovery.buyhold import load_daily_closes
-
-                closes = load_daily_closes(symbols, DEFAULT_CATALOG_PATH)
+            closes = self._benchmark_closes(symbols)
         except Exception as exc:
             reason = f"Buy-hold: benchmark closes unavailable: {exc}"
             logger.warning(
@@ -938,6 +916,15 @@ class GateChain:
         self._buy_hold_gate = {"enforced": True}
         logger.info("Buy-hold gate: %d/%d passed", len(kept), len(candidates))
         return kept
+
+    def _benchmark_closes(self, symbols: list[str]) -> dict[str, dict[int, float]]:
+        """Daily closes per symbol: the injected fn, else the catalog. May raise: callers fail closed."""
+        if self._evidence.buy_hold_closes_fn is not None:
+            return self._evidence.buy_hold_closes_fn(symbols)
+        from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
+        from vibe_quant.discovery.buyhold import load_daily_closes
+
+        return load_daily_closes(symbols, DEFAULT_CATALOG_PATH)
 
     def _buy_hold_verdict(
         self,
@@ -1006,13 +993,7 @@ class GateChain:
         closes: dict[str, dict[int, float]] = {}
         if problem is None:
             try:
-                if self._evidence.buy_hold_closes_fn is not None:
-                    closes = self._evidence.buy_hold_closes_fn(symbols)
-                else:
-                    from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
-                    from vibe_quant.discovery.buyhold import load_daily_closes
-
-                    closes = load_daily_closes(symbols, DEFAULT_CATALOG_PATH)
+                closes = self._benchmark_closes(symbols)
             except Exception as exc:
                 problem = f"Timing null: benchmark closes unavailable: {type(exc).__name__}"
                 logger.warning(
@@ -1151,6 +1132,19 @@ class GateChain:
 
         return results
 
+    def _window_result(
+        self, chrom: StrategyChromosome, start: str, end: str, label: str
+    ) -> HoldoutResult:
+        """``chrom`` on one window; a crash is ``FAILED_WINDOW``, missing data ends the run."""
+        assert self._evidence.backtest_fn_factory is not None
+        try:
+            return metrics_to_holdout_result(self._evidence.backtest_fn_factory(start, end)(chrom))
+        except DataUnavailableError:
+            raise
+        except Exception:
+            logger.warning("%s eval failed: %s", label, chrom.uid, exc_info=True)
+            return FAILED_WINDOW
+
     def evaluate_cross_windows(
         self, candidates: list[Candidate]
     ) -> tuple[list[CrossWindowResult], str | None]:
@@ -1191,20 +1185,7 @@ class GateChain:
             window_hrs: list[HoldoutResult] = []
             passes = 0
             for months, ws, we in windows:
-                try:
-                    hr = metrics_to_holdout_result(
-                        self._evidence.backtest_fn_factory(ws, we)(chrom)
-                    )
-                except DataUnavailableError:
-                    raise
-                except Exception:
-                    logger.warning(
-                        "Cross-window eval failed: %s window +%dmo",
-                        chrom.uid,
-                        months,
-                        exc_info=True,
-                    )
-                    hr = FAILED_WINDOW
+                hr = self._window_result(chrom, ws, we, f"Cross-window +{months}mo")
                 window_hrs.append(hr)
                 if hr.total_return > 0 and hr.sharpe_ratio >= min_sharpe:
                     passes += 1
@@ -1289,15 +1270,7 @@ class GateChain:
             sharpe_positive = 0
 
             for ws, we in windows:
-                try:
-                    hr = metrics_to_holdout_result(
-                        self._evidence.backtest_fn_factory(ws, we)(chrom)
-                    )
-                except DataUnavailableError:
-                    raise
-                except Exception:
-                    logger.warning("WFA eval failed: %s", chrom.uid, exc_info=True)
-                    hr = FAILED_WINDOW
+                hr = self._window_result(chrom, ws, we, "WFA")
                 oos_results.append(hr)
                 if hr.total_return > 0:
                     profitable += 1
@@ -1349,7 +1322,7 @@ class GateChain:
 
 
 # ---------------------------------------------------------------------------
-# Promote opposing-regime gate (moved from api/routers/discovery.py)
+# Promote opposing-regime gate
 # ---------------------------------------------------------------------------
 
 REGIME_RETURN_THRESHOLD: float = 0.05
@@ -1555,7 +1528,7 @@ def _shifted_windows_with_dates(
 
 
 # ---------------------------------------------------------------------------
-# Promote-time DSR re-check verdict (moved from overfitting/pipeline.py)
+# Promote-time DSR re-check verdict
 # ---------------------------------------------------------------------------
 
 

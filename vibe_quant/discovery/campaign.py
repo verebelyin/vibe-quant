@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import sys
 import time
 import uuid
@@ -105,7 +106,7 @@ class RegimeCrossConfig:
     @classmethod
     def from_yaml(cls, path: Path | str) -> RegimeCrossConfig:
         """Parse a YAML campaign config. Raises ValueError on missing fields."""
-        import yaml  # deferred: pyyaml is already a dep but keep import local
+        import yaml
 
         raw = yaml.safe_load(Path(path).read_text())
         if not isinstance(raw, dict):
@@ -214,15 +215,13 @@ def _run_job_via_manager(
     cmd: list[str],
     job_manager: BacktestJobManager,
     log_path: Path | None,
-    poll_interval: float = 1.0,
 ) -> int:
     """Launch ``cmd`` through ``job_manager`` and block until it exits.
 
     Registers the run in ``background_jobs`` so it's visible in the UI
     active-jobs panel and reachable by the per-run kill endpoints. Polls
     ``is_process_alive`` on the returned PID and returns 0 on
-    ``COMPLETED`` status, 1 otherwise — preserving the ``subprocess.run``
-    contract the campaign runner was written against.
+    ``COMPLETED`` status, 1 otherwise.
     """
     logger.info("launching: %s", " ".join(cmd))
     log_file: str | None = None
@@ -234,7 +233,7 @@ def _run_job_via_manager(
     logger.info("campaign job registered: run_id=%d pid=%d type=%s", run_id, pid, job_type)
 
     while job_manager.is_process_alive(pid):
-        time.sleep(poll_interval)
+        time.sleep(1.0)
 
     # Flip status from RUNNING → FAILED if subprocess died without
     # calling mark_completed. No-op if subprocess already recorded final
@@ -248,7 +247,6 @@ def run_discovery_subprocess(
     config: RegimeCrossConfig,
     window: TrainWindow,
     job_manager: BacktestJobManager,
-    python_bin: str = sys.executable,
     log_dir: Path | str | None = None,
     *,
     stored_parameters: Mapping[str, object] | None = None,
@@ -260,7 +258,7 @@ def run_discovery_subprocess(
     basis the row recorded, even when the caller's ``extra_discovery_args`` omit the flag.
     """
     cmd = [
-        python_bin,
+        sys.executable,
         "-m",
         "vibe_quant.discovery",
         "--run-id",
@@ -348,7 +346,7 @@ def extract_top_chromosomes(
     return list(tops[:top_k])
 
 
-def plan_oos_validations(plan: CampaignPlan, state: StateManager) -> CampaignPlan:
+def plan_oos_validations(plan: CampaignPlan, state: StateManager) -> None:
     """For each discovery's survivors, create a strategy + OOS run per OOS window.
 
     Mutates ``plan.oos_runs`` in place. Safe to re-call — existing OOS
@@ -379,11 +377,11 @@ def plan_oos_validations(plan: CampaignPlan, state: StateManager) -> CampaignPla
                     ),
                     strategy_type="regime_cross",
                 )
-            except Exception as exc:  # noqa: BLE001 — UNIQUE violation on rerun
+            except sqlite3.IntegrityError as exc:  # UNIQUE name on rerun
                 logger.info("strategy %s already exists, reusing (%s)", strategy_name, exc)
                 existing_id = state.get_strategy_id_by_name(strategy_name)
                 if existing_id is None:
-                    continue
+                    raise
                 strategy_id = existing_id
 
             for oos in plan.config.oos_windows:
@@ -419,17 +417,14 @@ def plan_oos_validations(plan: CampaignPlan, state: StateManager) -> CampaignPla
                     run_id,
                 )
 
-    return plan
-
 
 def run_oos_subprocess(
     run_id: int,
     job_manager: BacktestJobManager,
-    python_bin: str = sys.executable,
     log_dir: Path | str | None = None,
 ) -> int:
     """Launch a single validation (OOS) tracked subprocess. Returns exit code."""
-    cmd = [python_bin, "-m", "vibe_quant.validation", "--run-id", str(run_id)]
+    cmd = [sys.executable, "-m", "vibe_quant.validation", "--run-id", str(run_id)]
     log_path = Path(log_dir) / f"regime_cross_oos_{run_id}.log" if log_dir else None
     rc = _run_job_via_manager(run_id, "validation", cmd, job_manager, log_path)
     logger.info("oos run_id=%d exit=%d", run_id, rc)
@@ -442,7 +437,7 @@ def run_campaign(
     log_dir: Path | str | None = None,
     skip_existing: bool = True,
     job_manager: BacktestJobManager | None = None,
-) -> CampaignPlan:
+) -> None:
     """Execute discoveries then OOS validations sequentially.
 
     When ``skip_existing`` is true, any run already marked ``completed``
@@ -488,8 +483,6 @@ def run_campaign(
         if owns_manager:
             manager.close()
 
-    return plan
-
 
 def _run_completed(run_id: int, state: StateManager) -> bool:
     return state.get_backtest_run_status(run_id) == "completed"
@@ -506,13 +499,10 @@ class MatrixCell:
     total_return: float | None = None
     max_drawdown: float | None = None
     total_trades: int | None = None
-    oos_run_id: int | None = None
 
 
 @dataclass(slots=True)
 class MatrixReport:
-    """Aggregated campaign report."""
-
     campaign_id: str
     campaign_name: str
     cells: list[MatrixCell] = field(default_factory=list)
@@ -550,10 +540,7 @@ def build_matrix_report(campaign_id: str, state: StateManager) -> MatrixReport:
     cells: list[MatrixCell] = []
     campaign_name = ""
     for row in rows:
-        try:
-            params = json.loads(row[1]) if row[1] else {}
-        except json.JSONDecodeError:
-            continue
+        params = json.loads(row[1] or "{}")
         if not campaign_name:
             campaign_name = str(params.get("campaign_name", ""))
         cells.append(
@@ -565,7 +552,6 @@ def build_matrix_report(campaign_id: str, state: StateManager) -> MatrixReport:
                 total_return=float(row[3]) if row[3] is not None else None,
                 max_drawdown=float(row[4]) if row[4] is not None else None,
                 total_trades=int(row[5]) if row[5] is not None else None,
-                oos_run_id=int(row[0]),
             )
         )
     return MatrixReport(campaign_id=campaign_id, campaign_name=campaign_name, cells=cells)

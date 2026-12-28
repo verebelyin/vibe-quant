@@ -350,9 +350,6 @@ def _substitute_node(node: object, values: Mapping[str, ParamValue]) -> object:
             if not isinstance(key, str):
                 msg = f"mapping key must be a string, got {key!r}"
                 raise PortError(msg)
-            if _PLACEHOLDER_RE.search(key):
-                msg = f"placeholder not allowed in mapping key: {key!r}"
-                raise PortError(msg)
             rendered[key] = _substitute_node(child, values)
         return rendered
     if isinstance(node, (list, tuple)):
@@ -422,15 +419,11 @@ class Port:
         """Declared default for every param."""
         return {param.name: param.default for param in self.params}
 
-    def check_values(self, values: Mapping[str, object]) -> None:
-        """Raise ``PortError`` unless ``values`` is in domain and satisfies constraints."""
-        self.canonical_values(values)
-
     def satisfies_constraints(self, values: Mapping[str, object]) -> bool:
         """Whether ``values`` satisfies every declared constraint.
 
         In-domain operands are compared in their canonical (snapped) form, the
-        same form ``render`` and ``check_values`` use.
+        same form ``render`` and ``canonical_values`` use.
         """
         by_name = {param.name: param for param in self.params}
 

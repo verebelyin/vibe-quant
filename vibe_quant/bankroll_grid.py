@@ -184,8 +184,3 @@ def reject_run_level_with_grid(
         or max_margin_pct is not None
     ):
         raise BankrollGridError(RUN_LEVEL_CONFLICT)
-
-
-def bankroll_grid_note(cells: Sequence[BankrollCell]) -> dict[str, object]:
-    """``notes.bankroll_grid``: every cell tried and how many."""
-    return {"cells": [c.to_note() for c in cells], "n_cells": len(cells)}

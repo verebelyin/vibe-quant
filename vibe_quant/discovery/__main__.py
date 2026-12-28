@@ -1,5 +1,3 @@
-"""Discovery pipeline CLI entrypoint."""
-
 from __future__ import annotations
 
 import logging
@@ -8,8 +6,6 @@ from pathlib import Path
 
 import vibe_quant.discovery.run as discovery_run
 from vibe_quant.discovery.run_spec import build_parser, check_launch_leverage, check_launch_port
-
-logger = logging.getLogger(__name__)
 
 
 def main() -> int:

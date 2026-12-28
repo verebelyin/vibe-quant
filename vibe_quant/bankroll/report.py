@@ -50,7 +50,7 @@ import shutil
 import signal
 import tempfile
 import time
-from concurrent.futures import Executor, Future, ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -202,7 +202,7 @@ def variant_input_of(inputs: Mapping[str, Any]) -> VariantInput:
     from vibe_quant.validation.variant import VariantInput
 
     return VariantInput(
-        strategy_name=str(inputs.get("strategy_name", "strategy")),
+        strategy_name=str(inputs["strategy_name"]),
         dsl_json=str(inputs["dsl_json"]),
         run_config_json=json.dumps(run_config_of(inputs)),
         parent_identity=dict(inputs["parent_identity"]),
@@ -618,7 +618,7 @@ def build_report(
 
 # --- the margin sweep (stage 2) -------------------------------------------------------
 
-MarginKey = tuple[str, LiquidationMode, float, float]
+MarginKey = tuple[LiquidationMode, float, float]
 
 
 def _sweep_stub(status: Literal["skipped", "failed"], reason: str,
@@ -664,7 +664,7 @@ def _margin_sweep(
     identity = inputs["parent_identity"]
     cells = build_cells(request.sweep_modes, request.sweep_leverages, request.sweep_margin_limits)
     margin = plan_margin_cells(params, size_plan, cells, symbols)
-    keys: list[MarginKey] = [("margin", c.mode, c.leverage, c.max_margin_pct) for c in margin]
+    keys: list[MarginKey] = [(c.mode, c.leverage, c.max_margin_pct) for c in margin]
     runs = run_jobs([(key, c.overrides) for key, c in zip(keys, margin, strict=True)
                      if c.status == "planned" and not c.reused])  # fmt: skip
     balance = _starting_balance(identity)
@@ -833,9 +833,8 @@ def _run_cells[K: Hashable](
     jobs: Sequence[tuple[K, Mapping[str, object]]],
 ) -> dict[K, CellRun]:
     """Run ``jobs`` (key, overrides) at most ``pool.workers`` at a time; fence-check before
-    handing out each. Size cells are keyed by ``k``, margin cells by ``("margin", mode,
-    leverage, margin limit)``; ``clones`` numbers the engines' private catalogs across
-    both stages.
+    handing out each. Size cells are keyed by ``k``, margin cells by ``(mode, leverage,
+    margin limit)``; ``clones`` numbers the engines' private catalogs across both stages.
 
     A dead worker breaks every cell in flight with it: each broken cell re-runs alone on a
     fresh pool, and one that breaks alone is that cell's failed row (C23).
@@ -874,7 +873,7 @@ def _run_batch[K: Hashable](
             catalog = clone_for_engine(snapshot, snapshot.root / f"w{next(clones)}" / "catalog")
             fut, executor = pool.submit(inp, job[1], catalog, snapshot.archive)
             pending[fut] = (job, executor)
-        done = next(iter(_wait_any(pending)))
+        done = next(iter(wait(pending, return_when=FIRST_COMPLETED).done))
         job, executor = pending.pop(done)
         try:
             runs[job[0]] = done.result()
@@ -882,12 +881,6 @@ def _run_batch[K: Hashable](
             broken.append((job, exc))
             pool.rebuild(executor)
     return broken
-
-
-def _wait_any(pending: Mapping[Future[CellRun], object]) -> set[Future[CellRun]]:
-    from concurrent.futures import FIRST_COMPLETED, wait
-
-    return wait(list(pending), return_when=FIRST_COMPLETED).done
 
 
 def _raise_exit(signum: int, _frame: object) -> None:
@@ -921,7 +914,7 @@ def run_report(
             return 2
         jobs, stop_heartbeat = run_with_heartbeat(job_id, db_path)
         return _owned_run(state, jobs, report_id, job_id, pid,
-                          _Sources(Path(catalog), Path(archive), Path(scratch)))  # fmt: skip
+                          _Sources(catalog, archive, scratch))  # fmt: skip
     finally:
         if stop_heartbeat is not None:
             stop_heartbeat()

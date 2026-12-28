@@ -169,7 +169,7 @@ def _switch_type(block: ExitBlock) -> ExitBlock:
 def _perturb_value(value: float | None, bounds: tuple[float, float] | None) -> float | None:
     if value is None or bounds is None:
         return value
-    return round(_perturb(value, 0.2, bounds[0], bounds[1]), 2)
+    return round(_perturb(value, bounds[0], bounds[1]), 2)
 
 
 def _perturb_block(block: ExitBlock) -> ExitBlock:
@@ -178,7 +178,7 @@ def _perturb_block(block: ExitBlock) -> ExitBlock:
     target_value = _perturb_value(block.target_value, _target_range(block.target_type))
     atr_period = block.atr_period
     if atr_period is not None:
-        atr_period = round(_perturb(atr_period, 0.2, ATR_PERIOD[0], ATR_PERIOD[1]))
+        atr_period = round(_perturb(atr_period, ATR_PERIOD[0], ATR_PERIOD[1]))
     return replace(block, stop_value=stop_value, target_value=target_value, atr_period=atr_period)
 
 
@@ -198,7 +198,7 @@ def _mutate_max_bars(max_bars: int | None, rate: float, timeframe: str) -> int |
         return random.randint(lo, hi)
     if random.random() < TYPE_SWITCH_P:
         return None
-    return round(_perturb(max_bars, 0.2, lo, hi))
+    return round(_perturb(max_bars, lo, hi))
 
 
 def mutate_rules(rules: ExitRules, rate: float, timeframe: str) -> ExitRules:

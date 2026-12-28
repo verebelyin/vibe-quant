@@ -27,9 +27,6 @@ from vibe_quant.discovery.config_check import (
     DiscoveryConfigError,
     cross_window_months_problems,
 )
-from vibe_quant.discovery.config_check import (
-    assert_windows_outside_holdout as assert_windows_outside_holdout,  # re-export
-)
 from vibe_quant.discovery.exit_genes import rules_summary, sync_rules
 from vibe_quant.discovery.fitness import (
     PLATEAU_MAX_NEIGHBOURS,
@@ -48,7 +45,6 @@ from vibe_quant.discovery.gate_chain import (
     TrialBudget,
     cross_window_ranges,
     dsr_requires_returns,
-    holdout_min_trades,
     pooled_symbol_gate_reasons,
     wfa_window_ranges,
     worst_symbol_gate_reasons,
@@ -89,7 +85,6 @@ if TYPE_CHECKING:
 
     from vibe_quant.discovery.backtest_fn import CapturedRun
     from vibe_quant.discovery.operators import Direction
-    from vibe_quant.discovery.param_genome import GenomeOps
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +115,7 @@ class _PipelineOps(Protocol):
 
 
 class LegacyGenomeOps:
-    """Today's chromosome operators behind the ``GenomeOps`` surface.
+    """Today's chromosome operators behind the ``_PipelineOps`` surface.
 
     One call per operator, in the order the pipeline always made them, so a legacy run
     draws the same random numbers. The names resolve through THIS module's globals at
@@ -388,8 +383,6 @@ class GenerationResult:
         best_fitness: Highest adjusted_score in this generation.
         mean_fitness: Mean adjusted_score across the population.
         worst_fitness: Lowest adjusted_score in this generation.
-        best_chromosome: Chromosome with the highest fitness.
-        population_size: Number of individuals evaluated.
         num_passed_filters: Count of individuals that passed overfitting filters.
     """
 
@@ -536,13 +529,6 @@ def _select_diverse_top_k(
     fingerprint skip is an extra condition on top of the distance rule: scan
     order and the distance test are unchanged.
 
-    Args:
-        scored: List of (chromosome, fitness) tuples, sorted by fitness desc.
-        top_k: Maximum number of strategies to select.
-        min_distance: Minimum Gower distance to all selected strategies.
-
-    Returns:
-        List of up to top_k diverse (chromosome, fitness) tuples.
     """
     from vibe_quant.discovery.distance import chromosome_distance
 
@@ -675,7 +661,7 @@ class DiscoveryPipeline:
         | None = None,
         seed_chromosomes: list[StrategyChromosome] | None = None,
         buy_hold_closes_fn: Callable[[list[str]], dict[str, dict[int, float]]] | None = None,
-        genome_ops: GenomeOps | None = None,
+        genome_ops: ParamOps | None = None,
         timing_null_capture_fn: Callable[[StrategyChromosome], CapturedRun] | None = None,
     ) -> None:
         """``genome_ops`` evolves a port's own params (``ParamOps``); ``None`` = the legacy chromosome.
@@ -900,7 +886,7 @@ class DiscoveryPipeline:
         # Workers run NTScreeningRunner with default paths; check the same ones.
         aux_data.configure(aux_data.archive_path(), DEFAULT_CATALOG_PATH)
         names = list(INDICATOR_POOL) if self._param_ops is None else self._port_indicator_types()
-        aux_data.preflight(names, cfg.symbols, cfg.start_date, end or cfg.end_date)
+        aux_data.preflight(names, cfg.symbols, cfg.start_date, end)
 
     def _ops_is_legacy(self) -> bool:
         return isinstance(self._ops, LegacyGenomeOps)
@@ -1270,7 +1256,6 @@ class DiscoveryPipeline:
         population = self._ops.initialize(cfg.population_size, self._seed_chromosomes)
         known: list[FitnessResult | None] = [None] * len(population)
         generation_results: list[GenerationResult] = []
-        last_fitness_results: list[FitnessResult] = []
 
         self._fitness_cache = {}
         self._total_evaluated = 0
@@ -1324,14 +1309,10 @@ class DiscoveryPipeline:
                 for i, fr in zip(todo, fresh, strict=True):
                     known[i] = fr
             fitness_results = [fr for fr in known if fr is not None]
-            if len(fitness_results) != len(population):  # pragma: no cover - invariant
-                msg = "fitness/population misalignment after evaluation"
-                raise RuntimeError(msg)
             if cfg.fitness == "v2":
                 # also the last generation: its leaders are scored before the top-K is read
                 fitness_results = self._apply_plateau(population, gen)
                 known[:] = fitness_results
-            last_fitness_results = fitness_results
             total_evaluated = self._total_evaluated
 
             gen_elapsed = time.monotonic() - phase_start
@@ -1461,9 +1442,6 @@ class DiscoveryPipeline:
                 len(top_strategies),
                 len(top_strategies_raw),
             )
-        if last_fitness_results:
-            exported = self._export_top_strategies(population, last_fitness_results)
-            logger.debug("Exported %d top strategy DSL dicts", len(exported))
 
         # Log empirical Sharpe distribution across GA evaluations (diagnostic only).
         # NOTE: NOT passed to DSR — cross-strategy Sharpe dispersion is a category
@@ -1499,7 +1477,7 @@ class DiscoveryPipeline:
 
         # Final summary
         total_time = time.monotonic() - pipeline_start
-        avg_gen_time = total_time / len(generation_results) if generation_results else 0
+        avg_gen_time = total_time / len(generation_results)
 
         logger.info(
             "=== DISCOVERY COMPLETE: %.0fs total (%.1fs/gen avg) | %d gens | %d evaluated | converged=%s ===",
@@ -1511,21 +1489,20 @@ class DiscoveryPipeline:
         )
 
         # Evolution timeline: how best score progressed across generations
-        if generation_results:
-            timeline = " → ".join(f"{gr.best_fitness:.3f}" for gr in generation_results)
-            logger.info("  Evolution: %s", timeline)
+        timeline = " → ".join(f"{gr.best_fitness:.3f}" for gr in generation_results)
+        logger.info("  Evolution: %s", timeline)
 
-            # Find which generation found the overall best
-            best_gen_idx = max(
-                range(len(generation_results)), key=lambda i: generation_results[i].best_fitness
-            )
-            logger.info(
-                "  Peak gen: %d/%d (score=%.4f, %s of total time)",
-                best_gen_idx + 1,
-                len(generation_results),
-                generation_results[best_gen_idx].best_fitness,
-                f"{(best_gen_idx + 1) / len(generation_results) * 100:.0f}%",
-            )
+        # Find which generation found the overall best
+        best_gen_idx = max(
+            range(len(generation_results)), key=lambda i: generation_results[i].best_fitness
+        )
+        logger.info(
+            "  Peak gen: %d/%d (score=%.4f, %s of total time)",
+            best_gen_idx + 1,
+            len(generation_results),
+            generation_results[best_gen_idx].best_fitness,
+            f"{(best_gen_idx + 1) / len(generation_results) * 100:.0f}%",
+        )
 
         self._log_top_strategies(top_strategies)
 
@@ -1593,10 +1570,6 @@ class DiscoveryPipeline:
         self._fast_tier_confirm = FastTierConfirm(len(todo))
         logger.info("Fast tier confirm: %d genomes re-run on NT, all identical", len(todo))
         return [(chrom, nt_by_key[self._dsl_key(chrom)]) for chrom, _ in top_strategies]
-
-    def holdout_min_trades(self) -> int:
-        """Holdout trade floor (explicit, or half the train-gate trade rate)."""
-        return holdout_min_trades(self.config)
 
     def _apply_validation_gates(
         self,
@@ -1723,7 +1696,7 @@ class DiscoveryPipeline:
 
         score_std = (sum((s - gen_result.mean_fitness) ** 2 for s in scores) / len(scores)) ** 0.5
         zero_count = sum(1 for s in scores if s <= 0)
-        median_score = statistics.median(scores) if scores else 0.0
+        median_score = statistics.median(scores)
 
         active = [fr for fr in fitness_results if fr.total_trades > 0]
         all_sharpes = [fr.sharpe_ratio for fr in active]
@@ -1857,7 +1830,7 @@ class DiscoveryPipeline:
                     genome_summary(chrom),
                 )
                 continue
-            _dir = chrom.direction.value if hasattr(chrom.direction, "value") else chrom.direction
+            _dir = chrom.direction.value
             short_entry = [g.indicator_type for g in chrom.short_entry_genes]
             short_exit = [g.indicator_type for g in chrom.short_exit_genes]
             short_suffix = (
@@ -1902,9 +1875,7 @@ class DiscoveryPipeline:
                         i,
                         gene.indicator_type,
                         ", ".join(f"{k}={v}" for k, v in gene.parameters.items()),
-                        gene.condition.value
-                        if hasattr(gene.condition, "value")
-                        else gene.condition,
+                        gene.condition.value,
                         gene.threshold,
                         f" sub={gene.sub_value}" if gene.sub_value else "",
                     )
@@ -1932,18 +1903,15 @@ class DiscoveryPipeline:
         from vibe_quant.discovery.diversity import (
             inject_random_immigrants,
             population_entropy,
-            should_inject_immigrants,
         )
 
         entropy = population_entropy(population)
-        if not should_inject_immigrants(entropy, threshold=cfg.entropy_threshold):
+        if not entropy < cfg.entropy_threshold:  # a NaN threshold turns immigrants off
             return population, known
         new_pop = inject_random_immigrants(
             population,
-            None,
+            self._ops.random,
             fraction=cfg.immigrant_fraction,
-            direction_constraint=self._direction_constraint,
-            random_fn=self._ops.random,
             protected=range(min(self._elite_slots(), len(population))),
         )
         replaced = [
@@ -1968,9 +1936,6 @@ class DiscoveryPipeline:
     ) -> tuple[list[StrategyChromosome], list[FitnessResult | None]]:
         """Produce next generation via crowding or classic tournament.
 
-        Args:
-            population: Current generation chromosomes.
-            fitness_results: Parallel fitness results.
 
         Returns:
             (new population, parallel known fitness). ``None`` = not yet
@@ -2078,12 +2043,10 @@ class DiscoveryPipeline:
            parents' scores in as offspring fitness let every child win and
            removed all selection pressure).
         """
-        cfg = self.config
         scores = [fr.adjusted_score for fr in fitness_results]
 
-        n_elite = min(1, cfg.elite_count)
         elite_indices: list[int] = []
-        if n_elite:
+        if self._elite_slots():
             elite_indices = [max(range(len(scores)), key=lambda i: scores[i])]
 
         new_pop: list[StrategyChromosome] = [population[i].clone() for i in elite_indices]
@@ -2133,15 +2096,6 @@ class DiscoveryPipeline:
             new_pop.append(population[last].clone())
             new_known.append(fitness_results[last])
 
-        # Trim to population size
-        if len(new_pop) > cfg.population_size:
-            new_pop = new_pop[: cfg.population_size]
-            new_known = new_known[: cfg.population_size]
-        # Pad if somehow short
-        while len(new_pop) < cfg.population_size:
-            new_pop.append(self._ops.random())
-            new_known.append(None)
-
         if retries > 0 or random_fallbacks > 0:
             logger.info(
                 "  Evolution: %d mutation retries, %d random fallbacks",
@@ -2170,11 +2124,6 @@ class DiscoveryPipeline:
         Requires at least 2*n generations to avoid false convergence from
         unusually good random initialization.
 
-        Args:
-            generation_results: All generation results so far.
-
-        Returns:
-            True if no improvement for convergence_generations consecutive gens.
         """
         n = self.config.convergence_generations
         if len(generation_results) < 2 * n:
@@ -2184,32 +2133,3 @@ class DiscoveryPipeline:
         best_before = max(gr.best_fitness for gr in generation_results[:-n])
         best_recent = max(gr.best_fitness for gr in recent)
         return best_recent <= best_before
-
-    def _export_top_strategies(
-        self,
-        population: list[StrategyChromosome],
-        fitness_results: list[FitnessResult],
-    ) -> list[dict[str, object]]:
-        """Export top K strategies as DSL-compatible YAML dicts.
-
-        Uses genome.chromosome_to_dsl for conversion (single source of truth).
-
-        Args:
-            population: Current population.
-            fitness_results: Parallel fitness results.
-
-        Returns:
-            List of DSL YAML dicts for the top-K strategies.
-        """
-        scores = [fr.adjusted_score for fr in fitness_results]
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
-        top_indices = ranked[: self.config.top_k]
-
-        dsl_dicts: list[dict[str, object]] = []
-        for idx in top_indices:
-            chrom = population[idx]
-            dsl = chromosome_to_dsl(chrom)
-            # Override timeframe from pipeline config
-            dsl["timeframe"] = self.config.timeframe
-            dsl_dicts.append(dsl)
-        return dsl_dicts

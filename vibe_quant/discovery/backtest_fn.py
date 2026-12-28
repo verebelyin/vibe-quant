@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.liquidation_settings import LiquidationSettings
+from vibe_quant.metrics import finite_or_none
 from vibe_quant.sizing_settings import SizingSettings
 
 if TYPE_CHECKING:
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from vibe_quant.fees import FeeSchedule
     from vibe_quant.metrics import DailyReturns
     from vibe_quant.screening.nt_runner import NTScreeningRunner
+    from vibe_quant.screening.types import BacktestMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +48,6 @@ class PooledSeriesError(ValueError):
 # Default settings for a callable built without one: mode off (B008 wants a
 # module-level singleton, not a call in the signature default).
 _LIQUIDATION_OFF = LiquidationSettings()
-
-
-def _finite_or_none(value: float | int) -> float | None:
-    """NaN/inf -> None so persisted JSON stays valid."""
-    v = float(value)
-    return v if v == v and v not in (float("inf"), float("-inf")) else None
 
 
 def _sum_fee_fields(results: list[dict[str, float | int]]) -> dict[str, Any]:
@@ -78,11 +74,11 @@ def _result_cost_fields(result: Any, runner: NTScreeningRunner) -> dict[str, Any
     aggregates sum fees/gross and fitness derives the ratios, never an averaged ratio.
     """
     return {
-        "total_fees": float(getattr(result, "total_fees", 0.0)),
-        "gross_pnl": float(getattr(result, "gross_pnl", 0.0)),
+        "total_fees": float(result.total_fees),
+        "gross_pnl": float(result.gross_pnl),
         "starting_balance": float(runner.last_starting_balance),
         "days": int(runner.last_days),
-        "cost_edge": getattr(result, "cost_edge", None),
+        "cost_edge": result.cost_edge,
     }
 
 
@@ -256,7 +252,7 @@ class NTBacktestFn:
                 liquidation=self.liquidation,
                 sizing=self.sizing,
             ),
-            pta_precompute=getattr(self, "pta_precompute", True),
+            pta_precompute=self.pta_precompute,
             **capture,
         )
 
@@ -336,40 +332,42 @@ class NTBacktestFn:
         if sink is not None:  # timing-null capture re-run only
             sink.append((runner.last_trade_spans, float(runner.last_starting_balance)))
 
+        out = self._result_row(result, runner)
+        if self.symbol_agg == "pooled":
+            # The pooled profit factor's input (one PF over every coin's trades).
+            out["trade_pnls"] = tuple(runner.last_trade_pnls)  # type: ignore[assignment]
+        return out
+
+    def _result_row(
+        self, result: BacktestMetrics, runner: NTScreeningRunner
+    ) -> dict[str, float | int]:
+        """One run's metrics as the evaluator's row (shared with the fast tier)."""
         out: dict[str, float | int] = {
             "sharpe_ratio": result.sharpe_ratio if result.sharpe_ratio != float("-inf") else -1.0,
             "max_drawdown": result.max_drawdown,
             "profit_factor": result.profit_factor,
             "total_trades": result.total_trades,
-            "total_return": getattr(result, "total_return", 0.0),
-            "skewness": getattr(result, "skewness", 0.0),
-            "kurtosis": getattr(result, "kurtosis", 3.0),
-            "trade_returns": getattr(result, "trade_returns", ()),  # type: ignore[arg-type,dict-item]
+            "total_return": result.total_return,
+            "skewness": result.skewness,
+            "kurtosis": result.kurtosis,
+            "trade_returns": result.trade_returns,  # type: ignore[dict-item]
         }
         if self.collect_daily_returns:
             # Full dense series INCLUDING day 0; trimmed by _chain_window_series.
             out["mtm_daily_returns"] = runner.last_mtm_daily_returns  # type: ignore[assignment]
-        if self.symbol_agg == "pooled":
-            # The pooled profit factor's input (one PF over every coin's trades).
-            out["trade_pnls"] = tuple(runner.last_trade_pnls)  # type: ignore[assignment]
         out.update(_result_cost_fields(result, runner))
         if self.liquidation.on:
             # Report-only liquidation accounting (bead vibe-quant-2gyk1.1.9): the
             # keys exist ONLY when the mode is on (R4); the aggregates sum them.
-            out["liquidation_count"] = int(getattr(result, "liquidation_count", 0))
-            out["liquidation_forfeited"] = float(getattr(result, "liquidation_forfeited", 0.0))
+            out["liquidation_count"] = int(result.liquidation_count)
+            out["liquidation_forfeited"] = float(result.liquidation_forfeited)
         return out
 
     @staticmethod
-    def _chain_window_series(
-        results: list[dict[str, float | int]], key: str = "mtm_daily_returns"
-    ) -> DailyReturns | None:
-        """One daily series over consecutive windows, keyed like a continuous run.
+    def _chain_window_series(results: list[dict[str, float | int]]) -> DailyReturns | None:
+        """One ``mtm_daily_returns`` series over consecutive windows, keyed like a continuous run.
 
-        ``key`` selects the series dict key (the market-valued
-        ``"mtm_daily_returns"``); every window shares the day grid and the
-        chaining. A
-        continuous run's series starts the day AFTER its first day (NT's
+        A continuous run's series starts the day AFTER its first day (NT's
         Sharpe convention), so the first window drops its day-0 return and
         every later window keeps it (its return vs that window's fresh
         balance): the chain covers exactly the days of one continuous
@@ -378,7 +376,7 @@ class NTBacktestFn:
         """
         from vibe_quant.metrics import concat_daily_returns
 
-        parts = cast("list[DailyReturns | None]", [r.get(key) for r in results])
+        parts = cast("list[DailyReturns | None]", [r.get("mtm_daily_returns") for r in results])
         if not parts or parts[0] is None:
             return None
         parts[0] = parts[0].without_first_day()
@@ -396,7 +394,7 @@ class NTBacktestFn:
     @staticmethod
     def _aggregate_multi_window(
         results: list[dict[str, float | int]],
-        min_trades: int = 0,
+        min_trades: int,
     ) -> dict[str, float | int]:
         """Aggregate per-window metrics as WORST-of-N.
 
@@ -423,6 +421,14 @@ class NTBacktestFn:
         window_min = NTBacktestFn.per_window_min_trades(min_trades, n)
         # Each window's raw return (NaN kept): the fitness v2 window factor counts the positive ones.
         window_returns = tuple(float(r.get("total_return", 0.0)) for r in results)
+        common: dict[str, Any] = {
+            "window_trades": tuple(per_window_trades),
+            "window_returns": window_returns,
+            **_sum_fee_fields(results),
+            **_sum_liquidation_fields(results),
+            "starting_balance": float(results[0].get("starting_balance", 0.0)),
+            "days": sum(int(r.get("days", 0)) for r in results),
+        }
 
         if any(t < window_min for t in per_window_trades):
             return {
@@ -431,12 +437,7 @@ class NTBacktestFn:
                 "profit_factor": 0.0,
                 "total_trades": total_trades_sum,
                 "total_return": 0.0,
-                "window_trades": tuple(per_window_trades),  # type: ignore[dict-item]
-                "window_returns": window_returns,  # type: ignore[dict-item]
-                **_sum_fee_fields(results),
-                **_sum_liquidation_fields(results),
-                "starting_balance": float(results[0].get("starting_balance", 0.0)),
-                "days": sum(int(r.get("days", 0)) for r in results),
+                **common,
             }
 
         def _finite_or(value: float, fallback: float) -> float:
@@ -461,12 +462,7 @@ class NTBacktestFn:
                 (r.get("trade_returns", ()) for r in results),
                 (),  # type: ignore[arg-type]
             ),
-            "window_trades": tuple(per_window_trades),  # type: ignore[dict-item]
-            "window_returns": window_returns,  # type: ignore[dict-item]
-            **_sum_fee_fields(results),
-            **_sum_liquidation_fields(results),
-            "starting_balance": float(results[0].get("starting_balance", 0.0)),
-            "days": sum(int(r.get("days", 0)) for r in results),
+            **common,
         }
 
     @staticmethod
@@ -519,11 +515,7 @@ class NTBacktestFn:
                 # trade gate, so fitness is exactly 0 whatever the rest do.
                 ret = float(res.get("total_return", 0.0))
                 low_trades = int(res["total_trades"]) < window_min
-                if (
-                    (low_trades or not (ret > 0))
-                    and idx < n_windows - 1
-                    and not getattr(self, "full_windows", False)
-                ):
+                if (low_trades or not (ret > 0)) and idx < n_windows - 1 and not self.full_windows:
                     logger.debug(
                         "Early exit %s at window %d/%d: %s",
                         chromosome.uid,
@@ -534,15 +526,11 @@ class NTBacktestFn:
                     return self._early_exit_result(results, idx, low_trades)
             agg = self._aggregate_multi_window(results, self.min_trades)
             if self.collect_daily_returns:
-                agg["mtm_daily_returns"] = self._chain_window_series(  # type: ignore[assignment]
-                    results, key="mtm_daily_returns"
-                )
+                agg["mtm_daily_returns"] = self._chain_window_series(results)  # type: ignore[assignment]
             return agg
         res = self._run_single(chromosome, self.start_date, self.end_date, **kw)
         if self.collect_daily_returns:
-            res["mtm_daily_returns"] = self._chain_window_series(  # type: ignore[assignment]
-                [res], key="mtm_daily_returns"
-            )
+            res["mtm_daily_returns"] = self._chain_window_series([res])  # type: ignore[assignment]
         return res
 
     @staticmethod
@@ -597,9 +585,9 @@ class NTBacktestFn:
             "symbol_results": dict(zip(symbols, results, strict=True)),  # type: ignore[dict-item]
             "symbol_metrics": {  # type: ignore[dict-item]
                 sym: {
-                    "sharpe": _finite_or_none(r["sharpe_ratio"]),
+                    "sharpe": finite_or_none(r["sharpe_ratio"]),
                     "trades": int(r["total_trades"]),
-                    "return": _finite_or_none(r.get("total_return", 0.0)),
+                    "return": finite_or_none(r.get("total_return", 0.0)),
                 }
                 for sym, r in zip(symbols, results, strict=True)
             },
@@ -738,7 +726,7 @@ class NTBacktestFn:
         _s, skewness, kurtosis = daily_sharpe_inputs(body.values)
         return {
             "sharpe_ratio": sharpe,
-            "max_drawdown": min(max(dd, 0.0), 1.0),
+            "max_drawdown": min(dd, 1.0),
             "profit_factor": profit_factor(
                 p for r in parts for p in cast("tuple[float, ...]", r.get("trade_pnls", ()))
             ),
@@ -810,9 +798,9 @@ class NTBacktestFn:
                 {(body.first_day + i) * _DAY_NS: v for i, v in enumerate(body.values)}
             )[0]
             metrics[sym] = {
-                "sharpe": _finite_or_none(sharpe),
+                "sharpe": finite_or_none(sharpe),
                 "trades": trades,
-                "return": _finite_or_none(equity - 1.0),
+                "return": finite_or_none(equity - 1.0),
             }
         agg["mtm_daily_returns"] = series  # type: ignore[assignment]
         agg["trade_returns"] = tuple(series.values)  # type: ignore[assignment]
@@ -839,8 +827,7 @@ class NTBacktestFn:
             "max_drawdown": 1.0,
             "profit_factor": 0.0,
             "total_trades": 0,
-            # Marker only (numbers unchanged): lets the pipeline tell a
-            # crashed evaluation from a genuinely bad strategy.
+            # Lets the pipeline tell a crashed evaluation from a genuinely bad strategy.
             "error": desc,  # type: ignore[dict-item]
         }
 
@@ -923,15 +910,6 @@ def full_range_headline(
             needed -- i.e. single-window discovery with no train/test split (and
             mock mode), where the GA fitness already IS the continuous full-range
             metric. In that case the ``fallback_*`` values are echoed verbatim.
-        fallback_sharpe: GA-fitness Sharpe to fall back on.
-        fallback_trades: GA-fitness trade count to fall back on.
-        fallback_max_dd: GA-fitness max drawdown to fall back on.
-        fallback_pf: GA-fitness profit factor to fall back on.
-        fallback_return: GA-fitness total return to fall back on.
-
-    Returns:
-        ``{full_range_sharpe, full_range_trades, full_range_max_dd,
-        full_range_pf, full_range_return_pct}``.
     """
     if full_range_metrics is not None:
         head: dict[str, float | int] = {

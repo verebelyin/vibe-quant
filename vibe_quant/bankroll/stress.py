@@ -35,9 +35,6 @@ if TYPE_CHECKING:
 
     from vibe_quant.bankroll_grid import BankrollCell
 
-RISK_LIMIT: float = MAX_RISK_PER_TRADE
-"""The sizing-budget limit a cell's risk is held at (the shared 50% admission limit)."""
-
 CellStatus = Literal["planned", "not_runnable"]
 RowStatus = Literal["ok", "failed", "not_runnable"]
 
@@ -73,7 +70,7 @@ def plan_cells(
     for k in multiples:
         cap = parent.max_position_pct * k
         requested = parent.risk_per_trade * k
-        effective = min(requested, RISK_LIMIT)
+        effective = min(requested, MAX_RISK_PER_TRADE)
         overrides: dict[str, object] = {
             "max_position_pct": cap,
             "risk_per_trade": effective,
@@ -96,7 +93,7 @@ def plan_cells(
                 effective_cap=cap,
                 leverage=leverage,
                 mode=mode,
-                risk_held_at_limit=requested > RISK_LIMIT,
+                risk_held_at_limit=requested > MAX_RISK_PER_TRADE,
                 overrides=overrides if error is None else {},
                 error=error,
             )

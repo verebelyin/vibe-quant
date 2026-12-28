@@ -143,13 +143,8 @@ def _adverse_notional(side: int, notional: float, x: float) -> float:
 
 
 def cross_move(wallet: float, legs: Sequence[tuple[int, float, TierTable]]) -> Outcome:
-    """A cross book of ``(side, notional, table)`` legs, all moving adversely by one ``x``.
-
-    Raises:
-        ValueError: a mixed long/short book still stands at ``x = 1``, where its long legs
-            are worthless (the uniform-move model ends there; :func:`cell_move` builds
-            single-side books only).
-    """
+    """A cross book of ``(side, notional, table)`` legs, all moving adversely by one ``x``
+    (single-side books only, as :func:`cell_move` builds them)."""
     if any(notional >= table.brackets[-1].cap for _, notional, table in legs):
         return _TIER_OVERFLOW
     if len(legs) == 1:
@@ -188,9 +183,6 @@ def cross_move(wallet: float, legs: Sequence[tuple[int, float, TierTable]]) -> O
             c1 -= notional + notional * (1 if side == -1 else -1) * bracket.mmr
         if c0 + c1 * hi <= 0:
             return ("ok", -c0 / c1, None)
-    if has_long and not all_long:
-        msg = "a mixed long/short cross book survives a full adverse move (x = 1)"
-        raise ValueError(msg)
     return _TIER_OVERFLOW
 
 
@@ -207,7 +199,7 @@ def _books(symbols: list[str], notional: float, book: Book) -> list[tuple[tuple[
     for full in combinations(symbols, book.positions):
         legs = tuple((s, notional) for s in full)
         rest = [s for s in symbols if s not in full]
-        if book.remainder > 0 and rest:
+        if book.remainder > 0:
             out += [(*legs, (s, book.remainder)) for s in rest]
         else:
             out.append(legs)

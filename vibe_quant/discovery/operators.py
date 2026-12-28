@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Indicator pool -- canonical source is genome.INDICATOR_POOL (IndicatorDef).
 # This flat dict is derived at import time for operators that only need
-# param ranges. Extra indicators not in genome are appended below.
+# param ranges.
 # ---------------------------------------------------------------------------
 
 
@@ -40,27 +40,11 @@ def _full_genome_pool() -> dict[str, IndicatorDef]:
 
 
 def _build_indicator_pool() -> dict[str, dict[str, tuple[float, float]]]:
-    """Build flat indicator pool from genome's IndicatorDef objects + extras."""
+    """Build flat indicator pool from genome's IndicatorDef objects."""
     # Lazy import to avoid circular dependency (genome imports from operators)
     _GENOME_POOL = _full_genome_pool()
 
-    pool: dict[str, dict[str, tuple[float, float]]] = {
-        name: dict(ind_def.param_ranges) for name, ind_def in _GENOME_POOL.items()
-    }
-    # Extra oscillator indicators with bounded output ranges.
-    # Price-relative indicators (SMA, WMA, DEMA, TEMA, KC)
-    # are excluded because they require indicator-vs-indicator comparison
-    # (not indicator-vs-threshold) to produce meaningful conditions.
-    # BBANDS and DONCHIAN use normalized sub-values (percent_b, bandwidth, position).
-    _extras: dict[str, dict[str, tuple[float, float]]] = {
-        "CCI": {"period": (10, 50)},
-        "WILLR": {"period": (5, 30)},
-        "ROC": {"period": (5, 30)},
-    }
-    for name, ranges in _extras.items():
-        if name not in pool:
-            pool[name] = ranges
-    return pool
+    return {name: dict(ind_def.param_ranges) for name, ind_def in _GENOME_POOL.items()}
 
 
 # Deferred initialization to break circular import
@@ -79,7 +63,9 @@ def _ensure_pool() -> None:
         INDICATOR_POOL.update(_build_indicator_pool())
         _INDICATOR_NAMES.extend(INDICATOR_POOL.keys())
     if not THRESHOLD_RANGES:
-        THRESHOLD_RANGES.update(_build_threshold_ranges())
+        THRESHOLD_RANGES.update(
+            {name: defn.default_threshold_range for name, defn in _full_genome_pool().items()}
+        )
     if not _MA_NAMES:
         from vibe_quant.discovery.genome import MA_POOL
 
@@ -140,8 +126,6 @@ def validate_indicator_pool(names: Sequence[str]) -> None:
 
 
 class ConditionType(Enum):
-    """Condition types for gene evaluation."""
-
     GT = ">"
     LT = "<"
     GTE = ">="
@@ -173,8 +157,6 @@ _MA_CONDITION_TYPES: list[ConditionType] = [
 
 
 class Direction(Enum):
-    """Trade direction."""
-
     LONG = "long"
     SHORT = "short"
     BOTH = "both"
@@ -182,15 +164,6 @@ class Direction(Enum):
 
 @dataclass(slots=True)
 class StrategyGene:
-    """Single gene: one indicator condition.
-
-    Attributes:
-        indicator_type: Indicator name from INDICATOR_POOL.
-        parameters: Indicator parameter values.
-        condition: Comparison condition type.
-        threshold: Threshold value for the condition.
-    """
-
     indicator_type: str
     parameters: dict[str, float]
     condition: ConditionType
@@ -235,11 +208,6 @@ class PriceVsMAConditionGene:
     op: ConditionType
     parameters_slow: dict[str, float] | None = None
 
-    @property
-    def is_ma_cross(self) -> bool:
-        """True when this gene compares two MAs of the same type."""
-        return self.parameters_slow is not None
-
     def clone(self) -> PriceVsMAConditionGene:
         """Deep-copy this gene."""
         return PriceVsMAConditionGene(
@@ -272,16 +240,6 @@ TP_RANGE = (0.5, 20.0)  # take-profit % range
 
 @dataclass(slots=True)
 class StrategyChromosome:
-    """Full chromosome encoding a strategy.
-
-    Attributes:
-        entry_genes: Genes for entry conditions (1-5).
-        exit_genes: Genes for exit conditions (1-3).
-        stop_loss_pct: Stop-loss percentage.
-        take_profit_pct: Take-profit percentage.
-        direction: Trade direction.
-    """
-
     entry_genes: list[StrategyGene]
     exit_genes: list[StrategyGene]
     stop_loss_pct: float
@@ -386,11 +344,6 @@ def _enforce_complexity_cap(chrom: StrategyChromosome) -> None:
         longest.pop()
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _new_uid() -> str:
     """Fresh 12-hex-char chromosome uid."""
     return f"{random.getrandbits(48):012x}"
@@ -405,14 +358,16 @@ def _random_int_in(lo: float, hi: float) -> float:
 
 
 def _random_params(indicator_type: str) -> dict[str, float]:
-    """Generate random parameters for an indicator type.
+    """Generate random parameters for a scalar indicator or an MA from ``MA_POOL``.
 
     Integer-typed params (per the registry ``param_schema``) are sampled as
     whole numbers: the compiler consumes them as ints, so a fractional part
     would be a dead gene (14.2 and 14.9 compile to the same strategy).
     """
+    from vibe_quant.discovery.genome import MA_POOL
+
     _ensure_pool()
-    ranges = INDICATOR_POOL[indicator_type]
+    ranges = INDICATOR_POOL.get(indicator_type) or MA_POOL[indicator_type].param_ranges
     int_params = _INT_PARAMS.get(indicator_type, frozenset())
     params: dict[str, float] = {}
     for name, (lo, hi) in ranges.items():
@@ -503,23 +458,23 @@ def _enforce_param_constraints(indicator_type: str, params: dict[str, float]) ->
 
 # Indicator-specific threshold ranges to avoid impossible conditions
 # that produce 0 trades (the #1 cause of wasted evals).
-# Ranges for INDICATOR_POOL indicators are derived from genome.IndicatorDef;
-# extras (CCI, WILLR, etc.) are defined here directly.
-def _build_threshold_ranges() -> dict[str, tuple[float, float]]:
-    """Build threshold ranges: derive from INDICATOR_POOL + manual extras."""
-    ranges = {name: defn.default_threshold_range for name, defn in _full_genome_pool().items()}
-    return ranges
-
-
-# Deferred initialization (same pattern as INDICATOR_POOL) to break circular import
+# Derived from genome.IndicatorDef; deferred initialization (same pattern as
+# INDICATOR_POOL) to break circular import.
 THRESHOLD_RANGES: dict[str, tuple[float, float]] = {}
 
 
-_PRICE_RELATIVE_INDICATORS = frozenset(
-    {
-        "EMA",
-    }
-)
+def _random_sub_value(indicator_type: str, threshold: float) -> tuple[str | None, float]:
+    """Draw a multi-output indicator's sub-value; returns it with the threshold to use."""
+    if indicator_type == "MACD":
+        return random.choice([None, "signal", "histogram"]), threshold
+    if indicator_type == "BBANDS":
+        sub_value = random.choice(["percent_b", "bandwidth"])
+        if sub_value == "bandwidth":
+            threshold = round(random.uniform(0.0, 0.2), 4)
+        return sub_value, threshold
+    if indicator_type == "DONCHIAN":
+        return "position", threshold
+    return None, threshold
 
 
 def _random_gene() -> StrategyGene:
@@ -531,37 +486,10 @@ def _random_gene() -> StrategyGene:
     _ensure_pool()
     ind = random.choice(_INDICATOR_NAMES)
 
-    # Use indicator-specific threshold ranges
-    if ind in _PRICE_RELATIVE_INDICATORS:
-        # Price-relative indicators: use 0 threshold (compared to price)
-        threshold = 0.0
-        # Prefer crosses_above/crosses_below for price-relative indicators
-        condition = random.choice(
-            [
-                ConditionType.CROSSES_ABOVE,
-                ConditionType.CROSSES_BELOW,
-                ConditionType.GT,
-                ConditionType.LT,
-            ]
-        )
-    elif ind in THRESHOLD_RANGES:
-        lo, hi = THRESHOLD_RANGES[ind]
-        threshold = round(random.uniform(lo, hi), 4)
-        condition = random.choice(_CONDITION_TYPES)
-    else:
-        threshold = round(random.uniform(0, 100), 4)
-        condition = random.choice(_CONDITION_TYPES)
-
-    # Sub-values for multi-output indicators
-    sub_value = None
-    if ind == "MACD":
-        sub_value = random.choice([None, "signal", "histogram"])
-    elif ind == "BBANDS":
-        sub_value = random.choice(["percent_b", "bandwidth"])
-        if sub_value == "bandwidth":
-            threshold = round(random.uniform(0.0, 0.2), 4)
-    elif ind == "DONCHIAN":
-        sub_value = "position"
+    lo, hi = THRESHOLD_RANGES[ind]
+    threshold = round(random.uniform(lo, hi), 4)
+    condition = random.choice(_CONDITION_TYPES)
+    sub_value, threshold = _random_sub_value(ind, threshold)
 
     return canonicalize_gene(
         StrategyGene(
@@ -572,22 +500,6 @@ def _random_gene() -> StrategyGene:
             sub_value=sub_value,
         )
     )
-
-
-def _random_ma_params(indicator_type: str) -> dict[str, float]:
-    """Sample random params for an MA from ``MA_POOL``."""
-    from vibe_quant.discovery.genome import MA_POOL
-
-    _ensure_pool()
-    ma_def = MA_POOL[indicator_type]
-    int_params = _INT_PARAMS.get(indicator_type, ma_def.int_params)
-    params: dict[str, float] = {}
-    for name, (lo, hi) in ma_def.param_ranges.items():
-        if name in int_params:
-            params[name] = _random_int_in(lo, hi)
-        else:
-            params[name] = round(random.uniform(lo, hi), 4)
-    return params
 
 
 # Probability that a freshly-sampled MA gene is an ma-fast-vs-ma-slow
@@ -643,13 +555,12 @@ def _clamp_params_to_ranges(
 
 
 def _perturb_params_in_ranges(
-    params: dict[str, float], ranges: dict[str, tuple[float, float]], sigma: float = 0.2
+    params: dict[str, float], ranges: dict[str, tuple[float, float]]
 ) -> None:
-    """Gaussian-perturb each param that has a range entry, in place."""
     for pname, val in list(params.items()):
         if pname in ranges:
             lo, hi = ranges[pname]
-            params[pname] = _perturb(val, sigma, lo, hi)
+            params[pname] = _perturb(val, lo, hi)
 
 
 def _random_ma_gene() -> PriceVsMAConditionGene:
@@ -661,9 +572,9 @@ def _random_ma_gene() -> PriceVsMAConditionGene:
     """
     _ensure_pool()
     ind = random.choice(_MA_NAMES)
-    base_params = _random_ma_params(ind)
+    base_params = _random_params(ind)
     if random.random() < _MA_CROSS_PROB and _ma_gene_has_period(ind):
-        slow_params = _random_ma_params(ind)
+        slow_params = _random_params(ind)
         gene = PriceVsMAConditionGene(
             indicator_type=ind,
             parameters=base_params,
@@ -679,25 +590,23 @@ def _random_ma_gene() -> PriceVsMAConditionGene:
     )
 
 
-def _perturb(
-    value: float, frac: float = 0.2, lo: float | None = None, hi: float | None = None
-) -> float:
-    """Perturb a value by +/- frac fraction. Optionally clamp to [lo, hi].
+def _perturb(value: float, lo: float | None = None, hi: float | None = None) -> float:
+    """Perturb a value by +/-20 %. Optionally clamp to [lo, hi].
 
-    When value is exactly 0.0 and bounds are provided, uses ``frac * (hi - lo)``
+    When value is exactly 0.0 and bounds are provided, uses ``0.2 * (hi - lo)``
     as the perturbation scale so the result stays proportional to the valid range.
-    When value is 0.0 without bounds, uses ``frac`` as an absolute range so
+    When value is 0.0 without bounds, uses 0.2 as an absolute range so
     genes can mutate away from zero.
     """
     if value == 0.0:
         if lo is not None and hi is not None:
-            # Use fraction of the valid range, not absolute frac
-            scale = (hi - lo) * frac
+            # Use fraction of the valid range, not an absolute step
+            scale = (hi - lo) * 0.2
             result = random.uniform(-scale, scale)
         else:
-            result = random.uniform(-frac, frac)
+            result = random.uniform(-0.2, 0.2)
     else:
-        delta = value * frac
+        delta = value * 0.2
         result = value + random.uniform(-delta, delta)
     if lo is not None and result < lo:
         result = lo
@@ -707,7 +616,6 @@ def _perturb(
 
 
 def _clamp_genes(genes: list[StrategyGene], min_count: int, max_count: int) -> list[StrategyGene]:
-    """Ensure gene list length is within [min_count, max_count]."""
     while len(genes) < min_count:
         genes.append(_random_gene())
     if len(genes) > max_count:
@@ -874,7 +782,7 @@ def _set_exit_rules(chrom: StrategyChromosome, rules: ExitRules) -> None:
     chrom.take_profit_short_pct = None
 
 
-def _clamp_stops(chrom: StrategyChromosome, sl_range: tuple[float, float] = SL_RANGE) -> bool:
+def _clamp_stops(chrom: StrategyChromosome, sl_range: tuple[float, float]) -> bool:
     """Clamp the generic and both per-direction stops into ``sl_range``; True if one moved.
 
     Draws no RNG, so it can run inside ``initialize_population`` without touching a
@@ -915,18 +823,11 @@ def _repair_chromosome(
         if gene.indicator_type == "MACD":
             _enforce_param_constraints(gene.indicator_type, gene.parameters)
         canonicalize_gene(gene)
-    chrom.stop_loss_pct = max(sl_range[0], min(sl_range[1], chrom.stop_loss_pct))
-    chrom.take_profit_pct = max(TP_RANGE[0], min(TP_RANGE[1], chrom.take_profit_pct))
-    # Per-direction SL/TP
-    for attr, valid_range in [
-        ("stop_loss_long_pct", sl_range),
-        ("stop_loss_short_pct", sl_range),
-        ("take_profit_long_pct", TP_RANGE),
-        ("take_profit_short_pct", TP_RANGE),
-    ]:
+    _clamp_stops(chrom, sl_range)
+    for attr in ("take_profit_pct", "take_profit_long_pct", "take_profit_short_pct"):
         val = getattr(chrom, attr)
         if val is not None:
-            setattr(chrom, attr, max(valid_range[0], min(valid_range[1], val)))
+            setattr(chrom, attr, max(TP_RANGE[0], min(TP_RANGE[1], val)))
     # Repair MA genes: clamp params, drop unknown indicators, cap counts,
     # enforce the ma-fast-vs-ma-slow period ordering when in cross shape.
     from vibe_quant.discovery.genome import MA_POOL
@@ -943,7 +844,6 @@ def _repair_chromosome(
             _clamp_params_to_ranges(g.parameters, ranges)
             if g.parameters_slow is not None:
                 _clamp_params_to_ranges(g.parameters_slow, ranges)
-                _enforce_ma_cross_invariant(g)
             canonicalize_ma_gene(g)
             if g.op not in _MA_CONDITION_TYPES:
                 g.op = random.choice(_MA_CONDITION_TYPES)
@@ -970,14 +870,8 @@ def crossover(
     Entry and exit genes are crossed independently.
     SL/TP: randomly picked from one parent or the other per child.
 
-    Args:
-        parent_a: First parent chromosome.
-        parent_b: Second parent chromosome.
-        sl_range: The run's stop range; children's stops are repaired into it
-            (``SL_RANGE`` by default, so an uncapped run is unchanged).
-
-    Returns:
-        Tuple of two offspring chromosomes.
+    ``sl_range`` is the run's stop range; children's stops are repaired into it
+    (``SL_RANGE`` by default, so an uncapped run is unchanged).
     """
     if (parent_a.exit_rules is None) != (parent_b.exit_rules is None):
         msg = "crossover of mixed exit gene spaces"
@@ -1119,38 +1013,37 @@ def crossover(
     return child_a, child_b
 
 
-def _crossover_genes(
-    genes_a: list[StrategyGene],
-    genes_b: list[StrategyGene],
-    min_count: int,
-    max_count: int,
-) -> list[StrategyGene]:
+def _cross_gene_lists[G: (StrategyGene, PriceVsMAConditionGene)](
+    genes_a: list[G], genes_b: list[G]
+) -> list[G]:
     """Uniform crossover on gene lists of potentially different length.
 
     Iterates over the max-length of the two parents. At each position,
     randomly picks from whichever parent has a gene at that index; when
     both have one, coin-flip.
     """
-    max_len = max(len(genes_a), len(genes_b))
-    result: list[StrategyGene] = []
-    for i in range(max_len):
+    result: list[G] = []
+    for i in range(max(len(genes_a), len(genes_b))):
         has_a = i < len(genes_a)
         has_b = i < len(genes_b)
         if has_a and has_b:
             chosen = genes_a[i] if random.random() < 0.5 else genes_b[i]
-        elif has_a:
+        elif random.random() < 0.5:
             # Include with 50% probability to allow trimming
-            if random.random() < 0.5:
-                chosen = genes_a[i]
-            else:
-                continue
+            chosen = genes_a[i] if has_a else genes_b[i]
         else:
-            if random.random() < 0.5:
-                chosen = genes_b[i]  # type: ignore[index]
-            else:
-                continue
+            continue
         result.append(chosen.clone())
-    return _clamp_genes(result, min_count, max_count)
+    return result
+
+
+def _crossover_genes(
+    genes_a: list[StrategyGene],
+    genes_b: list[StrategyGene],
+    min_count: int,
+    max_count: int,
+) -> list[StrategyGene]:
+    return _clamp_genes(_cross_gene_lists(genes_a, genes_b), min_count, max_count)
 
 
 def _crossover_ma_genes(
@@ -1158,30 +1051,8 @@ def _crossover_ma_genes(
     genes_b: list[PriceVsMAConditionGene],
     max_count: int,
 ) -> list[PriceVsMAConditionGene]:
-    """Uniform crossover for MA genes (min=0, no _clamp_genes floor).
-
-    Same per-slot coin-flip as ``_crossover_genes`` but can legitimately
-    return an empty list — MA genes are optional.
-    """
-    max_len = max(len(genes_a), len(genes_b))
-    result: list[PriceVsMAConditionGene] = []
-    for i in range(max_len):
-        has_a = i < len(genes_a)
-        has_b = i < len(genes_b)
-        if has_a and has_b:
-            chosen = genes_a[i] if random.random() < 0.5 else genes_b[i]
-        elif has_a:
-            if random.random() < 0.5:
-                chosen = genes_a[i]
-            else:
-                continue
-        else:
-            if random.random() < 0.5:
-                chosen = genes_b[i]  # type: ignore[index]
-            else:
-                continue
-        result.append(chosen.clone())
-    return result[:max_count]
+    """Like ``_crossover_genes`` without a minimum: MA genes are optional."""
+    return _cross_gene_lists(genes_a, genes_b)[:max_count]
 
 
 def mutate(
@@ -1223,36 +1094,28 @@ def mutate(
     chrom = chromosome.clone()
     chrom.uid = _new_uid()
 
-    # Mutate entry genes
     chrom.entry_genes = _mutate_genes(
         chrom.entry_genes, mutation_rate, MIN_ENTRY_GENES, MAX_ENTRY_GENES
     )
 
-    # Mutate exit genes
     chrom.exit_genes = _mutate_genes(
         chrom.exit_genes, mutation_rate, MIN_EXIT_GENES, MAX_EXIT_GENES
     )
 
-    # Mutate SL/TP
     if random.random() < mutation_rate * 0.5:
-        chrom.stop_loss_pct = _perturb(chrom.stop_loss_pct, 0.2, sl_range[0], sl_range[1])
+        chrom.stop_loss_pct = _perturb(chrom.stop_loss_pct, sl_range[0], sl_range[1])
     if random.random() < mutation_rate * 0.5:
-        chrom.take_profit_pct = _perturb(chrom.take_profit_pct, 0.2, TP_RANGE[0], TP_RANGE[1])
+        chrom.take_profit_pct = _perturb(chrom.take_profit_pct, TP_RANGE[0], TP_RANGE[1])
 
-    # Mutate per-direction SL/TP (only if set)
     if chrom.stop_loss_long_pct is not None and random.random() < mutation_rate * 0.5:
-        chrom.stop_loss_long_pct = _perturb(chrom.stop_loss_long_pct, 0.2, sl_range[0], sl_range[1])
+        chrom.stop_loss_long_pct = _perturb(chrom.stop_loss_long_pct, sl_range[0], sl_range[1])
     if chrom.stop_loss_short_pct is not None and random.random() < mutation_rate * 0.5:
-        chrom.stop_loss_short_pct = _perturb(
-            chrom.stop_loss_short_pct, 0.2, sl_range[0], sl_range[1]
-        )
+        chrom.stop_loss_short_pct = _perturb(chrom.stop_loss_short_pct, sl_range[0], sl_range[1])
     if chrom.take_profit_long_pct is not None and random.random() < mutation_rate * 0.5:
-        chrom.take_profit_long_pct = _perturb(
-            chrom.take_profit_long_pct, 0.2, TP_RANGE[0], TP_RANGE[1]
-        )
+        chrom.take_profit_long_pct = _perturb(chrom.take_profit_long_pct, TP_RANGE[0], TP_RANGE[1])
     if chrom.take_profit_short_pct is not None and random.random() < mutation_rate * 0.5:
         chrom.take_profit_short_pct = _perturb(
-            chrom.take_profit_short_pct, 0.2, TP_RANGE[0], TP_RANGE[1]
+            chrom.take_profit_short_pct, TP_RANGE[0], TP_RANGE[1]
         )
 
     # Mutate MA genes (no-op if empty pool)
@@ -1298,7 +1161,6 @@ def _mutate_genes(
     min_count: int,
     max_count: int,
 ) -> list[StrategyGene]:
-    """Mutate a list of genes."""
     for gene in genes:
         if random.random() < rate:
             _mutate_single_gene(gene)
@@ -1324,22 +1186,9 @@ def _mutate_single_gene(gene: StrategyGene) -> None:
         gene.indicator_type = new_ind
         gene.parameters = _random_params(new_ind)
         # Reset threshold to valid range for new indicator
-        if new_ind in THRESHOLD_RANGES:
-            tlo, thi = THRESHOLD_RANGES[new_ind]
-            gene.threshold = round(random.uniform(tlo, thi), 4)
-        elif new_ind in _PRICE_RELATIVE_INDICATORS:
-            gene.threshold = 0.0
-        # Reset sub_value for new indicator type
-        if new_ind == "MACD":
-            gene.sub_value = random.choice([None, "signal", "histogram"])
-        elif new_ind == "BBANDS":
-            gene.sub_value = random.choice(["percent_b", "bandwidth"])
-            if gene.sub_value == "bandwidth":
-                gene.threshold = round(random.uniform(0.0, 0.2), 4)
-        elif new_ind == "DONCHIAN":
-            gene.sub_value = "position"
-        else:
-            gene.sub_value = None
+        tlo, thi = THRESHOLD_RANGES[new_ind]
+        threshold = round(random.uniform(tlo, thi), 4)
+        gene.sub_value, gene.threshold = _random_sub_value(new_ind, threshold)
 
     elif mutation_type == 1:
         # Perturb parameters
@@ -1347,9 +1196,9 @@ def _mutate_single_gene(gene: StrategyGene) -> None:
         for pname, val in list(gene.parameters.items()):
             if pname in ranges:
                 lo, hi = ranges[pname]
-                gene.parameters[pname] = _perturb(val, 0.2, lo, hi)
+                gene.parameters[pname] = _perturb(val, lo, hi)
             else:
-                gene.parameters[pname] = _perturb(val, 0.2)
+                gene.parameters[pname] = _perturb(val)
         _enforce_param_constraints(gene.indicator_type, gene.parameters)
 
     elif mutation_type == 2:
@@ -1360,9 +1209,9 @@ def _mutate_single_gene(gene: StrategyGene) -> None:
         # Perturb threshold, clamped to indicator-specific range if known
         if gene.indicator_type in THRESHOLD_RANGES:
             tlo, thi = THRESHOLD_RANGES[gene.indicator_type]
-            gene.threshold = _perturb(gene.threshold, 0.2, tlo, thi)
+            gene.threshold = _perturb(gene.threshold, tlo, thi)
         else:
-            gene.threshold = _perturb(gene.threshold, 0.2)
+            gene.threshold = _perturb(gene.threshold)
 
     canonicalize_gene(gene)
 
@@ -1410,37 +1259,33 @@ def _mutate_single_ma_gene(gene: PriceVsMAConditionGene) -> None:
     if mutation_type == 0:
         new_ind = random.choice(_MA_NAMES)
         gene.indicator_type = new_ind
-        gene.parameters = _random_ma_params(new_ind)
+        gene.parameters = _random_params(new_ind)
         # Cross shape only survives an indicator swap when the new kind
         # also has a period axis; otherwise demote to price-vs-ma.
         if gene.parameters_slow is not None and _ma_gene_has_period(new_ind):
-            gene.parameters_slow = _random_ma_params(new_ind)
-            _enforce_ma_cross_invariant(gene)
+            gene.parameters_slow = _random_params(new_ind)
         else:
             gene.parameters_slow = None
     elif mutation_type == 1:
         ranges = MA_POOL[gene.indicator_type].param_ranges
         _perturb_params_in_ranges(gene.parameters, ranges)
-        _enforce_ma_cross_invariant(gene)
     elif mutation_type == 2:
         gene.op = _CONDITION_COMPLEMENTS.get(gene.op, random.choice(_MA_CONDITION_TYPES))
     elif mutation_type == 3:
         if gene.parameters_slow is None:
             if _ma_gene_has_period(gene.indicator_type):
-                gene.parameters_slow = _random_ma_params(gene.indicator_type)
-                _enforce_ma_cross_invariant(gene)
+                gene.parameters_slow = _random_params(gene.indicator_type)
         else:
             gene.parameters_slow = None
     else:
         ranges = MA_POOL[gene.indicator_type].param_ranges
         if gene.parameters_slow is not None:
             _perturb_params_in_ranges(gene.parameters_slow, ranges)
-            _enforce_ma_cross_invariant(gene)
         else:
             # No slow leg to perturb — fall through to a fast-leg perturb
             # so the mutation step isn't wasted.
             _perturb_params_in_ranges(gene.parameters, ranges)
-    canonicalize_ma_gene(gene)
+    canonicalize_ma_gene(gene)  # also restores fast < slow after any change above
 
 
 def tournament_select(
@@ -1448,19 +1293,7 @@ def tournament_select(
     fitness_scores: Sequence[float],
     tournament_size: int = 3,
 ) -> StrategyChromosome:
-    """Tournament selection: pick best from a random subset.
-
-    Args:
-        population: List of chromosomes.
-        fitness_scores: Parallel list of fitness values (higher is better).
-        tournament_size: Number of contenders per tournament.
-
-    Returns:
-        StrategyChromosome with the highest fitness among contenders.
-
-    Raises:
-        ValueError: If population is empty or sizes mismatch.
-    """
+    """Tournament selection: pick best from a random subset."""
     if not population:
         msg = "Population is empty"
         raise ValueError(msg)
@@ -1483,16 +1316,6 @@ def apply_elitism(
     Uses heapq.nlargest for O(n log k) instead of O(n log n) full sort
     when elite_count << population size (typical: 2 elites from 50+ pop).
 
-    Args:
-        population: List of chromosomes.
-        fitness_scores: Parallel list of fitness values (higher is better).
-        elite_count: Number of elites to preserve.
-
-    Returns:
-        List of elite chromosomes (cloned).
-
-    Raises:
-        ValueError: If population is empty or sizes mismatch.
     """
     if not population:
         msg = "Population is empty"
@@ -1500,8 +1323,6 @@ def apply_elitism(
     if len(population) != len(fitness_scores):
         msg = f"Population size ({len(population)}) != fitness size ({len(fitness_scores)})"
         raise ValueError(msg)
-    elite_count = min(elite_count, len(population))
-    # heapq.nlargest is O(n log k) vs sorted O(n log n)
     top_indices = heapq.nlargest(
         elite_count, range(len(population)), key=lambda i: fitness_scores[i]
     )
@@ -1623,7 +1444,6 @@ def initialize_population(
             size,
         )
 
-    # Fill remaining slots with random chromosomes
     while len(population) < size:
         population.append(
             _random_chromosome(
@@ -1715,18 +1535,9 @@ def crowding_replace(
     is at least as fit as that parent, it replaces the parent. Otherwise the
     parent survives.
 
-    Args:
-        parents: Two parent chromosomes.
-        parent_fitness: Fitness scores for parents.
-        offspring: Two offspring chromosomes.
-        offspring_fitness: Fitness scores for offspring.
-
-    Returns:
-        List of 2 chromosomes (mix of parents and offspring).
     """
     from vibe_quant.discovery.distance import chromosome_distance
 
-    # Compute 4 distances for matching
     d_a0_b0 = chromosome_distance(parents[0], offspring[0])
     d_a0_b1 = chromosome_distance(parents[0], offspring[1])
     d_a1_b0 = chromosome_distance(parents[1], offspring[0])
@@ -1735,7 +1546,7 @@ def crowding_replace(
     # Match: minimize total distance
     matches = [(0, 0), (1, 1)] if d_a0_b0 + d_a1_b1 <= d_a0_b1 + d_a1_b0 else [(0, 1), (1, 0)]
 
-    result = list(parents)  # Start with parents
+    result = list(parents)
     for p_idx, o_idx in matches:
         if offspring_fitness[o_idx] >= parent_fitness[p_idx]:
             result[p_idx] = offspring[o_idx]
@@ -1859,8 +1670,7 @@ def _plateau_apply(chrom: StrategyChromosome, coord: _PlateauCoord, value: float
         gene.threshold = value
         return
     params = gene.parameters if field_name == "parameters" else gene.parameters_slow
-    if params is not None:
-        params[name] = value
+    params[name] = value
 
 
 def _plateau_canonicalize(chrom: StrategyChromosome, coord: _PlateauCoord) -> None:
@@ -1893,7 +1703,7 @@ def _plateau_candidates(
     chrom: StrategyChromosome,
     key_fn: Callable[[StrategyChromosome], str],
     *,
-    sl_range: tuple[float, float] = SL_RANGE,
+    sl_range: tuple[float, float],
 ) -> list[StrategyChromosome]:
     """All deduplicated one-step neighbours, in coordinate order (may exceed 8).
 

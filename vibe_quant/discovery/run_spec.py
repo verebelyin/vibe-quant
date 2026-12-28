@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from vibe_quant.bankroll_grid import (
     BankrollCell,
     BankrollGridError,
-    bankroll_grid_note,
     build_cells,
     reject_run_level_with_grid,
 )
@@ -27,7 +26,6 @@ from vibe_quant.discovery.config_check import (
     plan_windows,
 )
 from vibe_quant.fees import DEFAULT_BNB_DISCOUNT, DEFAULT_TIER, FeeSchedule
-from vibe_quant.launch_settings import LaunchSettings
 from vibe_quant.liquidation_settings import (
     DEFAULT_LEVERAGE,
     LIQUIDATION_MODES,
@@ -179,8 +177,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     return parser
 
-
-_UNSET = object()
 
 # The sizing options: passed on and stored by ``SizingSettings``' own rule.
 _SIZING_DESTS = (
@@ -782,26 +778,8 @@ class DiscoveryRunSpec:
     def from_args(
         cls, args: argparse.Namespace, given: frozenset[str] = frozenset()
     ) -> DiscoveryRunSpec:
-        """Read every spec dest from a parsed namespace."""
         values: dict[str, Any] = {dest: getattr(args, dest) for dest in OPTIONS}
         return cls(**values, given=given)
-
-    @classmethod
-    def from_argv(cls, argv: Sequence[str]) -> DiscoveryRunSpec:
-        """Parse argv (without ``--run-id``) into a spec.
-
-        The namespace is pre-filled with ``_UNSET`` for every spec dest, so a
-        dest is ``given`` exactly when the argv set it; every other dest takes
-        the parser default. Bad argv keeps argparse's own SystemExit(2).
-        """
-        parser = build_parser()
-        namespace = argparse.Namespace(**dict.fromkeys(OPTIONS, _UNSET))
-        parsed = parser.parse_args(["--run-id", "0", *argv], namespace=namespace)
-        given = frozenset(dest for dest in OPTIONS if getattr(parsed, dest) is not _UNSET)
-        for dest in OPTIONS:
-            if getattr(parsed, dest) is _UNSET:
-                setattr(parsed, dest, parser.get_default(dest))
-        return cls.from_args(parsed, given)
 
     @classmethod
     def from_request(
@@ -877,7 +855,6 @@ class DiscoveryRunSpec:
         return not (option.bare and getattr(self, dest) == option.parser["default"])
 
     def to_argv(self) -> list[str]:
-        """The CLI argv for the ``given`` dests, in canonical order."""
         argv: list[str] = []
         for dest, option in OPTIONS.items():
             if not self._carried(dest, option):
@@ -943,7 +920,7 @@ class DiscoveryRunSpec:
             self.end_date,
             train_test_split=self.train_test_split,
             eval_windows=self.eval_windows,
-            cross_window_months=parse_cross_window_months(self.cross_window_months or ""),
+            cross_window_months=self.cross_window_month_list(),
             wfa_oos_step_days=self.wfa_oos_step_days,
         )
 
@@ -996,7 +973,7 @@ class DiscoveryRunSpec:
         )
         if cells is not None:
             # A grid run has no run-level bankroll: every cell is a setup (R51).
-            notes["bankroll_grid"] = bankroll_grid_note(cells)
+            notes["bankroll_grid"] = {"cells": [c.to_note() for c in cells], "n_cells": len(cells)}
         if power_preflight is not None:
             # Reporting only: no verdict, fitness or gate reads it (vibe-quant-clmmc.1).
             notes["power_preflight"] = power_preflight
@@ -1105,13 +1082,13 @@ class DiscoveryRunSpec:
 
     def symbol_list(self) -> list[str]:
         """``--symbols`` split and stripped (empty when the flag is empty)."""
-        return [item.strip() for item in self.symbols.split(",") if item.strip()]
+        return _csv_items(self.symbols)
 
     def indicator_pool_list(self) -> list[str] | None:
         """``--indicator-pool`` split and stripped; ``None`` when not given."""
         if not self.indicator_pool:
             return None
-        return [item.strip() for item in self.indicator_pool.split(",") if item.strip()]
+        return _csv_items(self.indicator_pool)
 
     def worker_count(self) -> int | None:
         """``--max-workers``: a negative value means sequential (``None``)."""
@@ -1174,22 +1151,6 @@ class DiscoveryRunSpec:
             }
         )
 
-    def launch_settings(self, entry_order: str) -> LaunchSettings:
-        """The one :class:`LaunchSettings` a non-grid run's engines are built from.
-
-        The run's fee schedule, liquidation and sizing plus the caller's entry
-        order (the run row's parameter); ``starting_balance`` stays the default
-        because discovery always runs at 1000. A grid run must never call this:
-        it has no run-level leverage, so ``__post_init__`` would check the cap
-        against the default 10x that the grid path skips (R15b).
-        """
-        return LaunchSettings(
-            fee_schedule=self.fee_schedule(),
-            liquidation=self.liquidation_settings(),
-            sizing=self.sizing_settings(),
-            entry_order=entry_order,
-        )
-
     def is_grid(self) -> bool:
         """Whether any ``--bankroll-*`` flag was passed (all three are then required).
 
@@ -1217,12 +1178,9 @@ class DiscoveryRunSpec:
     def bankroll_cells(self, sizing: SizingSettings) -> list[BankrollCell]:
         """The cells of ``--bankroll-*`` (validated against the run's exposure cap)."""
 
-        def _items(text: str) -> list[str]:
-            return [item.strip() for item in text.split(",") if item.strip()]
-
         def _numbers(name: str, text: str) -> list[object]:
             out: list[object] = []
-            for item in _items(text):
+            for item in _csv_items(text):
                 try:
                     out.append(float(item))
                 except ValueError as exc:
@@ -1231,7 +1189,7 @@ class DiscoveryRunSpec:
             return out
 
         return build_cells(
-            _items(cast("str", self.bankroll_modes)),
+            _csv_items(cast("str", self.bankroll_modes)),
             _numbers("--bankroll-leverages", cast("str", self.bankroll_leverages)),
             _numbers("--bankroll-max-margin-pcts", cast("str", self.bankroll_max_margin_pcts)),
             sizing,
@@ -1357,7 +1315,7 @@ def check_launch_leverage(parser: argparse.ArgumentParser, args: argparse.Namesp
     value outside [1, 125] - is left to them (a failed run, exit 1), so this check
     only adds the venue cap.
     """
-    symbols = [item.strip() for item in args.symbols.split(",") if item.strip()]
+    symbols = _csv_items(args.symbols)
     try:
         resolved = resolve_leverage(
             MISSING if args.leverage is None else args.leverage,
@@ -1394,13 +1352,13 @@ def check_launch_port(parser: argparse.ArgumentParser, args: argparse.Namespace)
     port does not allow (``backtest_fn`` overwrites the rendered timeframe, so this check
     is the only guard).
     """
-    path = getattr(args, "port", None)
+    path = args.port
     if path is None:
         return
     excluded = (
         ("--indicator-pool", args.indicator_pool is not None),
         ("--direction", args.direction is not None),
-        ("--mock", bool(getattr(args, "mock", False))),
+        ("--mock", args.mock),
         ("--evaluator fast", args.evaluator == "fast"),
         ("--exit-genes extended", args.exit_gene_space == "extended"),
         ("--num-seeds > 1", args.num_seeds > 1),

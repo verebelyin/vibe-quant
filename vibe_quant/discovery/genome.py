@@ -106,25 +106,10 @@ _LEGACY_CONDITION_ALIASES: dict[str, ConditionType] = {
     "less_than": ConditionType.LT,
 }
 
-VALID_CONDITIONS: frozenset[str] = frozenset(
-    {
-        *_LEGACY_CONDITION_ALIASES,
-        *(cond.value for cond in ConditionType),
-    }
-)
-
-VALID_DIRECTIONS: frozenset[str] = frozenset(
-    {
-        *(direction.value for direction in Direction),
-    }
-)
-
 # Maps genome condition names to DSL operator syntax
 _CONDITION_TO_DSL_OP: dict[str, str] = {
     "crosses_above": "crosses_above",
     "crosses_below": "crosses_below",
-    "greater_than": ">",
-    "less_than": "<",
     ">": ">",
     "<": "<",
     ">=": ">=",
@@ -145,7 +130,6 @@ class IndicatorDef:
         param_ranges: Mapping of param name -> (min, max) inclusive.
         default_threshold_range: (min, max) for a sensible threshold when
             the indicator is used in a condition against a numeric value.
-        dsl_type: Indicator type string for the DSL schema.
         int_params: Params the indicator consumes as integers (from the spec's
             ``param_schema``). The GA samples/rounds these to whole numbers so
             two genes never differ only in a fractional part the compiler
@@ -157,7 +141,6 @@ class IndicatorDef:
     name: str
     param_ranges: dict[str, tuple[float, float]]
     default_threshold_range: tuple[float, float]
-    dsl_type: str
     int_params: frozenset[str] = field(default_factory=frozenset)
     default_params: dict[str, float] = field(default_factory=dict)
 
@@ -218,7 +201,6 @@ def build_indicator_pool(*, include_context: bool = False) -> dict[str, Indicato
             name=spec.name,
             param_ranges=dict(spec.param_ranges),
             default_threshold_range=spec.threshold_range,
-            dsl_type=spec.name,
             int_params=_spec_int_params(spec),
             default_params=_spec_default_params(spec),
         )
@@ -241,13 +223,11 @@ class MAIndicatorDef:
     Attributes:
         name: Canonical indicator name (uppercase).
         param_ranges: Mapping of param name -> (min, max) inclusive.
-        dsl_type: Indicator type string for the DSL schema.
         int_params: Params consumed as integers (see ``IndicatorDef``).
     """
 
     name: str
     param_ranges: dict[str, tuple[float, float]]
-    dsl_type: str
     int_params: frozenset[str] = field(default_factory=frozenset)
 
 
@@ -266,7 +246,6 @@ def build_ma_pool() -> dict[str, MAIndicatorDef]:
         pool[spec.name] = MAIndicatorDef(
             name=spec.name,
             param_ranges=dict(spec.param_ranges),
-            dsl_type=spec.name,
             int_params=_spec_int_params(spec),
         )
     return pool
@@ -327,7 +306,6 @@ def _random_gene(rng: random.Random | None = None) -> StrategyGene:
 
     condition = r.choice(list(ConditionType))
 
-    # Threshold
     tlo, thi = ind_def.default_threshold_range
     threshold = tlo if tlo == thi else round(r.uniform(tlo, thi), 4)
 
@@ -507,7 +485,6 @@ def _gene_to_condition_str(gene: StrategyGene, indicator_name: str) -> str:
         raise ValueError(msg)
     op = _CONDITION_TO_DSL_OP[normalized_condition.value]
     threshold = gene.threshold
-    # Format threshold: drop trailing zeros but keep at least one decimal
     thr_str = str(int(threshold)) if threshold == int(threshold) else f"{threshold:g}"
     # MACD sub-value access (signal, histogram)
     ref = f"{indicator_name}.{gene.sub_value}" if gene.sub_value else indicator_name

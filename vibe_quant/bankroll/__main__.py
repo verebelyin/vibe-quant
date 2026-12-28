@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     from vibe_quant.bankroll.report import default_scratch_base, run_report
     from vibe_quant.data.archive import DEFAULT_ARCHIVE_PATH
     from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--catalog", type=Path, default=Path(DEFAULT_CATALOG_PATH))
     rep.add_argument("--archive", type=Path, default=Path(DEFAULT_ARCHIVE_PATH))
     rep.add_argument("--scratch", type=Path, default=None, help="scratch base (default: tmp)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     return run_report(
         args.report_id,

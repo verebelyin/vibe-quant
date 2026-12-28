@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from vibe_quant.data.fill_ticks import _BAR_INIT_OFFSET_NS
-from vibe_quant.metrics import DailyReturns
+from vibe_quant.metrics import BarSeries, DailyReturns
 from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
@@ -101,8 +101,8 @@ def null_draws(
     fee: float,
     draws: int,
     rng: np.random.Generator,
-    cell_of_bar: np.ndarray | None = None,
-    n_cells: int = 0,
+    cell_of_bar: np.ndarray,
+    n_cells: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Random-timing null of one segment.
 
@@ -122,9 +122,8 @@ def null_draws(
         ratio = prices[starts + h] / prices[starts]
         mult = 1.0 + s * (ratio - 1.0) - fee * (1.0 + ratio)
         totals[j] = float(np.prod(mult)) - 1.0
-        if cell_of_bar is not None and n_cells:
-            for c in range(n_cells):
-                cells[j, c] = float(np.prod(mult[cell_of_bar[starts] == c])) - 1.0
+        for c in range(n_cells):
+            cells[j, c] = float(np.prod(mult[cell_of_bar[starts] == c])) - 1.0
     return totals, cells
 
 
@@ -408,14 +407,11 @@ _MS = 10**6
 
 
 def window_tape(
-    symbol: str, timeframe: str, tf_ns: int, bars: object, start_ns: int, end_ns: int
+    symbol: str, timeframe: str, tf_ns: int, bars: BarSeries, start_ns: int, end_ns: int
 ) -> WindowTape:
-    """The bars of ``bars`` (a ``metrics.BarSeries``, ``ts`` = kline close - 1 ms) opening in
+    """The bars of ``bars`` (``ts`` = kline close - 1 ms) opening in
     ``[start_ns, end_ns)`` as a :class:`WindowTape` (copies; gaps are left for
     :func:`validate_tape` to reject)."""
-    from vibe_quant.metrics import BarSeries
-
-    assert isinstance(bars, BarSeries)
     w = bars.window(start_ns, end_ns - 1)
     ts = np.array(w.ts, dtype=np.int64)
     return WindowTape(
@@ -518,7 +514,7 @@ def spans_from_ledger(
     from vibe_quant.trade_ledger import position_direction
 
     def net(item: object) -> float:
-        accrual = getattr(item, "accrual", None)
+        accrual = item.accrual  # type: ignore[attr-defined]
         funding = float(accrual.total) if accrual is not None else 0.0
         return float(item.realized_pnl) - float(item.slippage_cost) - funding  # type: ignore[attr-defined]
 

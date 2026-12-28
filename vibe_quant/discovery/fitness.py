@@ -2,7 +2,7 @@
 
 Weighted scalar fitness (35% Sharpe, 25% 1-MaxDD, 20% PF, 20% return) minus
 commission-aware overtrading, complexity and SL/TP-imbalance penalties. Discovery
-selects on this scalar; ``pareto_rank`` below has no caller in discovery.
+selects on this scalar.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from vibe_quant.discovery.param_genome import ParamGenome
 from vibe_quant.errors import DataUnavailableError
 from vibe_quant.fast_tier import fallbacks
 from vibe_quant.metrics import SHARPE_DISPLAY_FACTOR, fmt_sharpe
+from vibe_quant.utils import kill_pool_workers
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +63,6 @@ MIN_TRADES_1M: int = (
 )
 
 # Overtrading penalty: commission-aware
-# Assumes ~0.1% round-trip commission (taker fees on crypto perps)
-COMMISSION_RATE_PER_TRADE: float = 0.001
 # Trades above this threshold incur escalating penalty. Historic default
 # calibrated for 4h (~300 trades/year is healthy); sub-4h timeframes
 # naturally generate far more trades, so we scale per timeframe below.
@@ -170,8 +169,7 @@ class FitnessResult:
     # hard worst-symbol champion gate. None in portfolio mode.
     symbol_scores: dict[str, float] | None = None
     symbol_stats: dict[str, tuple[float, int]] | None = None
-    # Output-only market-valued series (bd vibe-quant-wcn55): the realized
-    # (non-MTM) twin was removed with its producers (bd vibe-quant-f9zzq).
+    # Output-only market-valued series (bd vibe-quant-wcn55).
     # Never read by fitness/ranking; kept under the ``keep_series`` rule for
     # champion candidates only. Worst mode: the equal-weight pool of the
     # symbols plus each symbol's own series (``symbol_mtm_daily``).
@@ -435,13 +433,6 @@ def compute_sl_tp_penalty(sl_pct: float, tp_pct: float) -> float:
 
     Ultra-tight TP scalpers (e.g. 7% SL / 0.7% TP = 10x ratio) look great
     in-sample but don't generalize. Penalty kicks in at SL/TP > 5x.
-
-    Args:
-        sl_pct: Stop loss percentage.
-        tp_pct: Take profit percentage.
-
-    Returns:
-        Penalty value in [0, SL_TP_RATIO_PENALTY_CAP].
     """
     if tp_pct <= 0 or sl_pct <= 0:
         return 0.0
@@ -517,112 +508,25 @@ def chromosome_sl_tp_penalty(chrom: StrategyChromosome | ParamGenome) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Pareto dominance
-# ---------------------------------------------------------------------------
-
-
-def pareto_dominates(a: FitnessResult, b: FitnessResult) -> bool:
-    """Check if strategy A Pareto-dominates strategy B.
-
-    A dominates B iff A is >= B in all objectives and > in at least one.
-
-    Uses direct float comparisons instead of tuple iteration
-    for reduced overhead on this frequently-called function.
-
-    Args:
-        a: First fitness result.
-        b: Second fitness result.
-
-    Returns:
-        True if a dominates b.
-    """
-    # Inline objective extraction and comparison to avoid tuple allocation
-    a_sharpe = a.sharpe_ratio
-    b_sharpe = b.sharpe_ratio
-    a_dd = 1.0 - a.max_drawdown
-    b_dd = 1.0 - b.max_drawdown
-    a_pf = a.profit_factor
-    b_pf = b.profit_factor
-
-    # All >= check with early exit
-    if a_sharpe < b_sharpe or a_dd < b_dd or a_pf < b_pf:
-        return False
-
-    # At least one strictly better
-    return a_sharpe > b_sharpe or a_dd > b_dd or a_pf > b_pf
-
-
-def pareto_rank(population_fitness: Sequence[FitnessResult]) -> list[int]:
-    """Assign Pareto front ranks to a population.
-
-    Front 0 = non-dominated, front 1 = dominated only by front 0, etc.
-
-    Uses a hybrid approach: for each front extraction, uses Python loops
-    for small remaining populations and vectorized dominance for larger ones.
-    The pareto_dominates() function has been inlined for critical path speed.
-
-    Args:
-        population_fitness: Fitness results for each individual.
-
-    Returns:
-        List of rank integers (0-indexed), parallel to input.
-    """
-    n = len(population_fitness)
-    if n == 0:
-        return []
-
-    ranks = [-1] * n
-    remaining = set(range(n))
-    current_rank = 0
-
-    # Pre-extract objectives to avoid repeated attribute access
-    sharpes = [f.sharpe_ratio for f in population_fitness]
-    inv_dds = [1.0 - f.max_drawdown for f in population_fitness]
-    pfs = [f.profit_factor for f in population_fitness]
-
-    while remaining:
-        # Find non-dominated set in remaining
-        front: list[int] = []
-        remaining_list = list(remaining)
-
-        for i in remaining_list:
-            dominated = False
-            s_i = sharpes[i]
-            d_i = inv_dds[i]
-            p_i = pfs[i]
-
-            for j in remaining_list:
-                if i == j:
-                    continue
-                s_j = sharpes[j]
-                d_j = inv_dds[j]
-                p_j = pfs[j]
-
-                # Inline pareto_dominates: j dominates i
-                if (
-                    s_j >= s_i
-                    and d_j >= d_i
-                    and p_j >= p_i
-                    and (s_j > s_i or d_j > d_i or p_j > p_i)
-                ):
-                    dominated = True
-                    break
-
-            if not dominated:
-                front.append(i)
-
-        for i in front:
-            ranks[i] = current_rank
-            remaining.discard(i)
-
-        current_rank += 1
-
-    return ranks
-
-
-# ---------------------------------------------------------------------------
 # Population evaluation
 # ---------------------------------------------------------------------------
+
+
+# The result of an evaluation that could not be scored.
+_ZERO_FITNESS = FitnessResult(
+    sharpe_ratio=0.0,
+    max_drawdown=1.0,
+    profit_factor=0.0,
+    total_trades=0,
+    total_return=-1.0,
+    complexity_penalty=0.0,
+    overtrade_penalty=0.0,
+    sl_tp_penalty=0.0,
+    raw_score=0.0,
+    adjusted_score=0.0,
+    passed_filters=False,
+    filter_results={},
+)
 
 
 def _const_backtest(
@@ -672,20 +576,6 @@ def _evaluate_single(
     """
     if fitness not in ("v1", "v2"):
         raise ValueError(f"unknown fitness {fitness!r} (expected 'v1' or 'v2')")
-    _zero = FitnessResult(
-        sharpe_ratio=0.0,
-        max_drawdown=1.0,
-        profit_factor=0.0,
-        total_trades=0,
-        total_return=-1.0,
-        complexity_penalty=0.0,
-        overtrade_penalty=0.0,
-        sl_tp_penalty=0.0,
-        raw_score=0.0,
-        adjusted_score=0.0,
-        passed_filters=False,
-        filter_results={},
-    )
 
     try:
         import time as _time
@@ -706,10 +596,10 @@ def _evaluate_single(
         logger.warning(
             "Backtest failed for chromosome %s, assigning zero fitness", chrom.uid, exc_info=True
         )
-        return replace(_zero, error=f"{type(e).__name__}: {e}")
+        return replace(_ZERO_FITNESS, error=f"{type(e).__name__}: {e}")
 
     if fitness == "v2" and _has_early_exit(bt):
-        return replace(_zero, error=f"FitnessV2Error: {_V2_EARLY_EXIT}")
+        return replace(_ZERO_FITNESS, error=f"FitnessV2Error: {_V2_EARLY_EXIT}")
 
     import math as _math
 
@@ -742,11 +632,9 @@ def _evaluate_single(
     overtrade_pen = compute_overtrade_penalty(trades, timeframe)
     sl_tp_pen = chromosome_sl_tp_penalty(chrom)
 
-    # Filter evaluation
     filter_results = filter_fn(chrom, bt) if filter_fn is not None else {}
     passed_filters = all(filter_results.values()) if filter_results else True
 
-    # Compute raw score including total return
     raw = compute_fitness_score(sharpe, max_dd, pf, total_return)
 
     pooled_stats = cast("dict[str, tuple[float, int]] | None", bt.get("pooled_symbol_stats"))
@@ -773,7 +661,7 @@ def _evaluate_single(
                 total_return,
             )
         except FitnessV2Error as exc:
-            return replace(_zero, error=f"FitnessV2Error: {exc}")
+            return replace(_ZERO_FITNESS, error=f"FitnessV2Error: {exc}")
     # v1 hard gates: insufficient trades or negative return → zero fitness
     # (pooled: also every coin's trade floor)
     elif not _clears_train_gate(trades, total_return, None, min_trades, pooled_symbol_stats):
@@ -1079,7 +967,7 @@ def evaluate_population(
             sharpe_ratio, max_drawdown, profit_factor, total_trades, total_return.
         filter_fn: Optional callable that returns per-filter pass/fail dict.
         max_workers: Max parallel workers. None = sequential. 0 = auto (cpu_count).
-        min_trades: Minimum trades hard gate (default 50 for 4h, use 100 for 1m).
+        min_trades: Minimum trades hard gate.
         fitness: ``"v1"`` (default) or ``"v2"`` (:func:`fitness_v2_own`).
 
     Returns:
@@ -1192,21 +1080,6 @@ def _evaluate_parallel(
     )
     workers = min(workers, len(chromosomes) * (len(split_fn.symbols) if split_fn else 1))
 
-    _zero = FitnessResult(
-        sharpe_ratio=0.0,
-        max_drawdown=1.0,
-        profit_factor=0.0,
-        total_trades=0,
-        total_return=-1.0,
-        complexity_penalty=0.0,
-        overtrade_penalty=0.0,
-        sl_tp_penalty=0.0,
-        raw_score=0.0,
-        adjusted_score=0.0,
-        passed_filters=False,
-        filter_results={},
-    )
-
     results: list[FitnessResult | None] = [None] * len(chromosomes)
 
     def _run_split(pool: Executor, fn: NTBacktestFn) -> None:
@@ -1265,7 +1138,7 @@ def _evaluate_parallel(
                 raise
             except Exception as e:
                 logger.warning("Parallel eval failed for chromosome %d", idx, exc_info=True)
-                results[idx] = replace(_zero, error=f"{type(e).__name__}: {e}")
+                results[idx] = replace(_ZERO_FITNESS, error=f"{type(e).__name__}: {e}")
 
     if executor is not None and isinstance(executor, Executor):
         _run_with(executor)
@@ -1277,36 +1150,9 @@ def _evaluate_parallel(
             # macOS spawn method fails inside NautilusTrader's Rust runtime.
             # Explicitly terminate orphaned workers and re-raise so caller
             # falls back to sequential.
-            _force_shutdown_pool(pool)
+            kill_pool_workers(pool)
             raise
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    return [r if r is not None else _zero for r in results]
-
-
-def _force_shutdown_pool(pool: object) -> None:
-    """Kill all worker processes in a ProcessPoolExecutor.
-
-    Handles the macOS case where spawn-method workers get stuck at 100% CPU
-    after a RuntimeError during submit().
-    """
-    import signal
-
-    processes = getattr(pool, "_processes", None)
-    if not processes:
-        return
-    for pid, proc in list(processes.items()):
-        try:
-            if proc.is_alive():
-                logger.warning("Killing orphaned pool worker pid=%d", pid)
-                proc.kill()
-                proc.join(timeout=5)
-        except Exception:
-            # Last resort: SIGKILL via os
-            try:
-                import os
-
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+    return [r if r is not None else _ZERO_FITNESS for r in results]

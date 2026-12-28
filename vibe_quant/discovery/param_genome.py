@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import cast
 
 from vibe_quant.discovery.operators import _new_uid
 from vibe_quant.discovery.port import ParamValue, Port, PortError
@@ -30,8 +30,6 @@ def _same_values(canonical: Mapping[str, ParamValue], values: Mapping[str, objec
 
 @dataclass(slots=True)
 class ParamGenome:
-    """One set of values for a port's params."""
-
     port: Port
     values: dict[str, ParamValue]
     uid: str = field(default_factory=_new_uid)
@@ -90,26 +88,6 @@ def from_serializable(data: Mapping[str, object], port: Port) -> ParamGenome:
     return ParamGenome(port=port, values=values, uid=uid)
 
 
-class GenomeOps(Protocol):
-    """The operator surface the discovery pipeline drives by type."""
-
-    def initialize(
-        self, size: int, seeds: Sequence[ParamGenome | Mapping[str, ParamValue]] | None = None
-    ) -> list[ParamGenome]: ...
-
-    def random(self) -> ParamGenome: ...
-
-    def mutate(self, genome: ParamGenome, rate: float) -> ParamGenome: ...
-
-    def crossover(
-        self, parent_a: ParamGenome, parent_b: ParamGenome
-    ) -> tuple[ParamGenome, ParamGenome]: ...
-
-    def is_valid(self, genome: ParamGenome) -> bool: ...
-
-    def repair(self, genome: ParamGenome) -> ParamGenome: ...
-
-
 class ParamOps:
     """GA operators over one port's parameter grid."""
 
@@ -151,7 +129,7 @@ class ParamOps:
 
     def is_valid(self, genome: ParamGenome) -> bool:
         """Whether the genome's values are in domain and satisfy constraints."""
-        return self._values_valid(genome.values)
+        return self.port.try_canonical_values(genome.values) is not None
 
     def repair(self, genome: ParamGenome) -> ParamGenome:
         """Return ``genome`` if valid, else mutate then resample, else raise.
@@ -159,7 +137,7 @@ class ParamOps:
         A valid genome whose values are already canonical comes back as the same
         object; one with off-grid noise comes back with its snapped values and uid.
         """
-        canonical = self._canonical_or_none(genome.values)
+        canonical = self.port.try_canonical_values(genome.values)
         if canonical is not None:
             if _same_values(canonical, genome.values):
                 return genome
@@ -167,11 +145,11 @@ class ParamOps:
         values = dict(genome.values)
         for _ in range(REPAIR_MUTATIONS):
             values = self._mutate_values(values, 1.0)
-            canonical = self._canonical_or_none(values)
+            canonical = self.port.try_canonical_values(values)
             if canonical is not None:
                 return ParamGenome(port=self.port, values=canonical)
         for _ in range(REPAIR_DRAWS):
-            canonical = self._canonical_or_none(self._random_values())
+            canonical = self.port.try_canonical_values(self._random_values())
             if canonical is not None:
                 return ParamGenome(port=self.port, values=canonical)
         raise PortError("repair failed")
@@ -193,7 +171,7 @@ class ParamOps:
             if seed.port.sha256 != self.port.sha256:
                 msg = "seed genome belongs to a different port"
                 raise PortError(msg)
-            canonical = self._canonical_or_none(seed.values)
+            canonical = self.port.try_canonical_values(seed.values)
             if canonical is None:
                 return seed.clone()
             return ParamGenome(port=self.port, values=canonical, uid=seed.uid)
@@ -202,25 +180,12 @@ class ParamOps:
         msg = f"unsupported seed of type {type(seed).__name__}"
         raise PortError(msg)
 
-    def _values_valid(self, values: Mapping[str, object]) -> bool:
-        return self._canonical_or_none(values) is not None
-
-    def _canonical_or_none(self, values: Mapping[str, object]) -> dict[str, ParamValue] | None:
-        """Canonical values when ``port.render`` would accept them, else ``None``."""
-        return self.port.try_canonical_values(values)
-
     def _random_values(self) -> dict[str, ParamValue]:
-        values: dict[str, ParamValue] = {}
-        for param in self.port.params:
-            if param.kind == "choice":
-                values[param.name] = (
-                    random.choice(param.choices) if param.is_free else param.default
-                )
-            elif param.is_free:
-                values[param.name] = param.value_at(random.randrange(param.n_steps + 1))
-            else:
-                values[param.name] = param.default
-        return values
+        rng = cast("random.Random", random)  # the GA draws from the global stream
+        return {
+            param.name: param.sample(rng) if param.is_free else param.default
+            for param in self.port.params
+        }
 
     def _mutate_values(
         self, values: Mapping[str, ParamValue], rate: float
@@ -262,7 +227,5 @@ def param_distance(a: ParamGenome, b: ParamGenome) -> float:
         if param.low is None or param.high is None:
             continue
         span = float(param.high) - float(param.low)
-        if span <= 0:
-            continue
         total += abs(float(value_a) - float(value_b)) / span
     return total / len(free)

@@ -1,8 +1,8 @@
 """Guard rails for genetic strategy discovery.
 
 Applies minimum trade filters, complexity guards, DSR correction for multiple
-testing across the entire discovery run, and Walk-Forward validation before
-promoting candidates.
+testing across the entire discovery run and the bootstrap CI before promoting
+candidates.
 """
 
 from __future__ import annotations
@@ -24,21 +24,12 @@ from vibe_quant.overfitting.dsr import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from datetime import date
 
     import numpy as np
 
     from vibe_quant.discovery.fitness import FitnessResult
     from vibe_quant.overfitting.bootstrap_sharpe import BootstrapResult
     from vibe_quant.overfitting.dsr import DSRResult
-    from vibe_quant.overfitting.purged_kfold import (
-        BacktestRunner as KFoldRunner,
-    )
-    from vibe_quant.overfitting.purged_kfold import (
-        CVResult,
-        PurgedKFoldCV,
-    )
-    from vibe_quant.overfitting.wfa import WalkForwardAnalysis, WFAResult
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +65,8 @@ class GuardrailConfig:
         dsr_rule: ``"q95"`` (default, the quantile-matched Monte-Carlo spread;
             design-dsr-q95) or ``"emax"`` (the legacy E[maxZ] + 1.6449 bar,
             kept for reproducing earlier runs).
-        require_wfa: Whether to require Walk-Forward validation.
-        wfa_min_efficiency: Minimum WFA efficiency to pass.
-        require_purged_kfold: Whether to require Purged K-Fold CV (expensive).
+        require_wfa: Rejects every candidate: no WFA runs here (fails closed).
+        require_purged_kfold: Rejects every candidate: no K-Fold runs here (fails closed).
     """
 
     min_trades: int = 50
@@ -86,7 +76,6 @@ class GuardrailConfig:
     dsr_significance_level: float = 0.05
     dsr_rule: Literal["emax", "q95"] = "q95"
     require_wfa: bool = True
-    wfa_min_efficiency: float = 0.5
     require_purged_kfold: bool = False
     require_bootstrap_ci: bool = False  # Bootstrap t-stat CI filter
     bootstrap_min_sharpe: float = 1.0  # Reject if CI lower bound < this
@@ -107,12 +96,10 @@ class GuardrailResult:
         min_trades_passed: Whether min trade filter passed.
         complexity_passed: Whether complexity guard passed.
         dsr_passed: Whether DSR check passed (None if disabled).
-        wfa_passed: Whether WFA check passed (None if disabled).
-        kfold_passed: Whether Purged K-Fold check passed (None if disabled).
+        wfa_passed: False when WFA is required, None if disabled.
+        kfold_passed: False when Purged K-Fold is required, None if disabled.
         reasons: List of failure reasons (empty if all passed).
         dsr_result: Full DSR result if DSR was run.
-        wfa_result: Full WFA result if WFA was run.
-        kfold_result: Full CV result if K-Fold was run.
     """
 
     passed: bool
@@ -124,8 +111,6 @@ class GuardrailResult:
     bootstrap_passed: bool | None = None
     reasons: list[str] = field(default_factory=list)
     dsr_result: DSRResult | None = None
-    wfa_result: WFAResult | None = None
-    kfold_result: CVResult | None = None
     bootstrap_result: BootstrapResult | None = None
     # JSON-safe record of the DSR inputs/outputs (persisted with the run).
     dsr_record: dict[str, object] | None = None
@@ -137,15 +122,7 @@ class GuardrailResult:
 
 
 def check_min_trades(total_trades: int, min_trades: int) -> tuple[bool, str | None]:
-    """Check if candidate meets minimum trade threshold.
-
-    Args:
-        total_trades: Number of trades the candidate produced.
-        min_trades: Minimum required trades.
-
-    Returns:
-        Tuple of (passed, reason_if_failed).
-    """
+    """Check if candidate meets minimum trade threshold."""
     if total_trades < min_trades:
         reason = f"Too few trades: {total_trades} < {min_trades}"
         logger.info("Guardrail reject: %s", reason)
@@ -154,15 +131,7 @@ def check_min_trades(total_trades: int, min_trades: int) -> tuple[bool, str | No
 
 
 def check_complexity(num_genes: int, max_complexity: int) -> tuple[bool, str | None]:
-    """Check if candidate complexity is within bounds.
-
-    Args:
-        num_genes: Total genes (entry + exit).
-        max_complexity: Maximum allowed genes.
-
-    Returns:
-        Tuple of (passed, reason_if_failed).
-    """
+    """Check if candidate complexity is within bounds."""
     if num_genes > max_complexity:
         reason = f"Too complex: {num_genes} genes > {max_complexity} max"
         logger.info("Guardrail reject: %s", reason)
@@ -293,7 +262,6 @@ def apply_discovery_dsr_returns(
     num_trials: int,
     significance_level: float = 0.05,
     symbol_daily: Mapping[str, Mapping[str, float] | None] | None = None,
-    symbol_psr_floor: float = SYMBOL_PSR_FLOOR,
     null_spread: float | None = None,
 ) -> tuple[DSRResult | None, dict[str, object], list[str]]:
     """DSR on a dense MARK-TO-MARKET daily return series (yul7u.24, y9ywf).
@@ -308,7 +276,7 @@ def apply_discovery_dsr_returns(
     Moments are clamped (skew <= 0, kurt >= 3).
 
     Worst mode (``symbol_daily`` given, 2+ symbols): each symbol must also
-    reach ``symbol_psr_floor`` undeflated PSR(SR > 0) -- judged on that
+    reach ``SYMBOL_PSR_FLOOR`` undeflated PSR(SR > 0) -- judged on that
     symbol's OWN mark-to-market series (the caller maps ``symbol_mtm_daily``
     to this stats shape). With one symbol the pooled series IS that symbol and
     no extra floor applies.
@@ -401,12 +369,12 @@ def apply_discovery_dsr_returns(
                 "contribution_share": float(st["mean"]) / mean_total if mean_total else None,
                 "observations": int(st["observations"]),
             }
-            if not psr >= symbol_psr_floor:
+            if not psr >= SYMBOL_PSR_FLOOR:
                 reasons.append(
-                    f"DSR per-symbol floor: {sym} PSR(SR>0)={psr:.3f} < {symbol_psr_floor:.2f} "
+                    f"DSR per-symbol floor: {sym} PSR(SR>0)={psr:.3f} < {SYMBOL_PSR_FLOOR:.2f} "
                     f"(SR={fmt_sharpe(float(st['sharpe']) * ann, 3)} {SHARPE_UNIT})"
                 )
-        record["symbol_psr_floor"] = symbol_psr_floor
+        record["symbol_psr_floor"] = SYMBOL_PSR_FLOOR
         record["symbols"] = per_symbol
 
     logger.info(
@@ -423,74 +391,6 @@ def apply_discovery_dsr_returns(
     return result, record, reasons
 
 
-def check_walk_forward(
-    wfa: WalkForwardAnalysis,
-    strategy_id: str,
-    data_start: date,
-    data_end: date,
-    param_grid: dict[str, list[object]],
-    min_efficiency: float = 0.5,
-) -> tuple[WFAResult, bool, str | None]:
-    """Validate candidate with Walk-Forward Analysis.
-
-    Args:
-        wfa: Configured WalkForwardAnalysis instance (with runner set).
-        strategy_id: Strategy identifier.
-        data_start: Data start date.
-        data_end: Data end date.
-        param_grid: Parameter grid for WFA optimization.
-        min_efficiency: Minimum WFA efficiency to pass.
-
-    Returns:
-        Tuple of (WFAResult, passed, reason_if_failed).
-    """
-    result = wfa.run(strategy_id, data_start, data_end, param_grid)
-    passed = result.is_robust and result.efficiency >= min_efficiency
-    reason: str | None = None
-    if not passed:
-        parts: list[str] = []
-        if not result.is_robust:
-            parts.append("WFA not robust")
-        if result.efficiency < min_efficiency:
-            parts.append(f"WFA efficiency {result.efficiency:.3f} < {min_efficiency}")
-        reason = "; ".join(parts)
-        logger.info("Guardrail reject: %s", reason)
-    else:
-        logger.info("WFA passed: efficiency=%.3f", result.efficiency)
-    return result, passed, reason
-
-
-def check_purged_kfold(
-    cv: PurgedKFoldCV,
-    n_samples: int,
-    runner: KFoldRunner,
-) -> tuple[CVResult, bool, str | None]:
-    """Validate candidate with Purged K-Fold CV.
-
-    Args:
-        cv: Configured PurgedKFoldCV instance.
-        n_samples: Total samples in dataset.
-        runner: Backtest runner for CV folds.
-
-    Returns:
-        Tuple of (CVResult, passed, reason_if_failed).
-    """
-    result = cv.run(n_samples, runner)
-    passed = result.is_robust
-    reason: str | None = None
-    if not passed:
-        reason = (
-            f"K-Fold CV not robust: mean_oos_sharpe={fmt_sharpe(result.mean_oos_sharpe, 3)} "
-            f"std={fmt_sharpe(result.std_oos_sharpe, 3)} ({SHARPE_UNIT})"
-        )
-        logger.info("Guardrail reject: %s", reason)
-    else:
-        logger.info(
-            "K-Fold CV passed: mean_oos_sharpe365=%s", fmt_sharpe(result.mean_oos_sharpe, 3)
-        )
-    return result, passed, reason
-
-
 # ---------------------------------------------------------------------------
 # Combined guardrail check
 # ---------------------------------------------------------------------------
@@ -505,15 +405,6 @@ def apply_guardrails(
     num_observations: int = 252,
     skewness: float = 0.0,
     kurtosis: float = 3.0,
-    trials_sharpe_variance: float | None = None,
-    wfa: WalkForwardAnalysis | None = None,
-    wfa_strategy_id: str = "",
-    wfa_data_start: date | None = None,
-    wfa_data_end: date | None = None,
-    wfa_param_grid: dict[str, list[object]] | None = None,
-    kfold_cv: PurgedKFoldCV | None = None,
-    kfold_n_samples: int = 0,
-    kfold_runner: KFoldRunner | None = None,
     trade_returns: np.ndarray | None = None,
     daily_returns: Sequence[float] | None = None,
     symbol_daily: Mapping[str, Mapping[str, float] | None] | None = None,
@@ -528,19 +419,9 @@ def apply_guardrails(
         num_genes: Total genes (entry + exit) in the chromosome.
         config: Guardrail configuration.
         num_trials: Total candidates evaluated in discovery run (for DSR).
-        num_observations: Number of bars/periods in backtest (for DSR).
+        num_observations: Daily observations (days, not bars) in the backtest (for DSR).
         skewness: Return distribution skewness (for DSR).
         kurtosis: Return distribution kurtosis (for DSR).
-        trials_sharpe_variance: Empirical variance of Sharpe ratios across
-            all evaluated candidates (for DSR).
-        wfa: WalkForwardAnalysis instance (required if require_wfa).
-        wfa_strategy_id: Strategy ID for WFA.
-        wfa_data_start: Data start date for WFA.
-        wfa_data_end: Data end date for WFA.
-        wfa_param_grid: Parameter grid for WFA.
-        kfold_cv: PurgedKFoldCV instance (required if require_purged_kfold).
-        kfold_n_samples: Number of samples for K-Fold.
-        kfold_runner: Backtest runner for K-Fold.
         daily_returns: Dense MARK-TO-MARKET daily return series of the
             candidate (``fitness.mtm_daily_returns``). When given (or when
             ``dsr_requires_returns``), DSR tests THIS series -- see
@@ -561,7 +442,6 @@ def apply_guardrails(
     """
     reasons: list[str] = []
 
-    # 1. Minimum trades
     min_trades_passed, min_trades_reason = check_min_trades(fitness.total_trades, config.min_trades)
     if min_trades_reason:
         reasons.append(min_trades_reason)
@@ -571,12 +451,10 @@ def apply_guardrails(
     if not min_return_passed:
         reasons.append(f"Return {fitness.total_return:.2%} below minimum {config.min_return:.2%}")
 
-    # 2. Complexity
     complexity_passed, complexity_reason = check_complexity(num_genes, config.max_complexity)
     if complexity_reason:
         reasons.append(complexity_reason)
 
-    # 3. DSR
     dsr_passed: bool | None = None
     dsr_result: DSRResult | None = None
     dsr_record: dict[str, object] | None = None
@@ -599,7 +477,6 @@ def apply_guardrails(
             significance_level=config.dsr_significance_level,
             skewness=skewness,
             kurtosis=kurtosis,
-            trials_sharpe_variance=trials_sharpe_variance,
         )
         dsr_passed = dsr_result.is_significant
         dsr_record = {
@@ -615,45 +492,16 @@ def apply_guardrails(
                 f">= {config.dsr_significance_level}"
             )
 
-    # 4. Walk-Forward
+    # Nothing here runs WFA or K-Fold, so requiring one always rejects (fails closed).
     wfa_passed: bool | None = None
-    wfa_result: WFAResult | None = None
     if config.require_wfa:
-        if wfa is None or wfa_data_start is None or wfa_data_end is None:
-            wfa_passed = False
-            reasons.append("WFA required but WFA instance/dates not provided")
-        else:
-            try:
-                wfa_result, wfa_passed, wfa_reason = check_walk_forward(
-                    wfa=wfa,
-                    strategy_id=wfa_strategy_id,
-                    data_start=wfa_data_start,
-                    data_end=wfa_data_end,
-                    param_grid=wfa_param_grid or {},
-                    min_efficiency=config.wfa_min_efficiency,
-                )
-                if wfa_reason:
-                    reasons.append(wfa_reason)
-            except (ValueError, RuntimeError) as exc:
-                wfa_passed = False
-                reasons.append(f"WFA failed with error: {exc}")
-                logger.warning("WFA guardrail error: %s", exc)
+        wfa_passed = False
+        reasons.append("WFA required but WFA instance/dates not provided")
 
-    # 5. Purged K-Fold
     kfold_passed: bool | None = None
-    kfold_result: CVResult | None = None
     if config.require_purged_kfold:
-        if kfold_cv is None or kfold_runner is None or kfold_n_samples < 1:
-            kfold_passed = False
-            reasons.append("K-Fold CV required but CV instance/runner not provided")
-        else:
-            kfold_result, kfold_passed, kfold_reason = check_purged_kfold(
-                cv=kfold_cv,
-                n_samples=kfold_n_samples,
-                runner=kfold_runner,
-            )
-            if kfold_reason:
-                reasons.append(kfold_reason)
+        kfold_passed = False
+        reasons.append("K-Fold CV required but CV instance/runner not provided")
 
     # 6. Bootstrap t-stat CI (statistic is mean/std*sqrt(n), not an annualized Sharpe)
     bootstrap_passed: bool | None = None
@@ -716,7 +564,5 @@ def apply_guardrails(
         reasons=reasons,
         dsr_result=dsr_result,
         dsr_record=dsr_record,
-        wfa_result=wfa_result,
-        kfold_result=kfold_result,
         bootstrap_result=bootstrap_result,
     )

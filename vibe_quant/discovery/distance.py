@@ -15,6 +15,7 @@ from vibe_quant.discovery.exit_genes import rules_distance
 from vibe_quant.discovery.operators import (
     SL_RANGE,
     TP_RANGE,
+    Direction,
     StrategyChromosome,
     StrategyGene,
     _ensure_pool,
@@ -33,27 +34,7 @@ _W_DIRECTION: float = 1.0  # categorical: 0, 0.5, or 1
 _W_SL: float = 0.5  # continuous: normalized
 _W_TP: float = 0.5  # continuous: normalized
 
-# Global threshold range for normalization (populated on first use)
 _THRESHOLD_GLOBAL_RANGE: float = 400.0  # CCI range [-200, 200] is widest
-
-# Direction distance: LONG<->SHORT = 1.0, LONG<->BOTH or SHORT<->BOTH = 0.5
-_DIRECTION_DISTANCES: dict[tuple[str, str], float] = {}
-
-
-def _init_direction_distances() -> None:
-    if _DIRECTION_DISTANCES:
-        return
-    from vibe_quant.discovery.operators import Direction
-
-    dirs = [Direction.LONG, Direction.SHORT, Direction.BOTH]
-    for a in dirs:
-        for b in dirs:
-            if a == b:
-                _DIRECTION_DISTANCES[(a.value, b.value)] = 0.0
-            elif {a, b} == {Direction.LONG, Direction.SHORT}:
-                _DIRECTION_DISTANCES[(a.value, b.value)] = 1.0
-            else:
-                _DIRECTION_DISTANCES[(a.value, b.value)] = 0.5
 
 
 def gene_distance(a: StrategyGene, b: StrategyGene) -> float:
@@ -73,16 +54,13 @@ def gene_distance(a: StrategyGene, b: StrategyGene) -> float:
     total_weight = _W_INDICATOR + _W_CONDITION + _W_THRESHOLD + _W_PARAMS
     weighted_sum = 0.0
 
-    # Indicator type (categorical)
     ind_same = a.indicator_type == b.indicator_type
     weighted_sum += _W_INDICATOR * (0.0 if ind_same else 1.0)
 
-    # Condition (categorical)
     cond_same = a.condition == b.condition
     weighted_sum += _W_CONDITION * (0.0 if cond_same else 1.0)
 
     if ind_same:
-        # Threshold distance (continuous, same indicator scale)
         from vibe_quant.discovery.operators import THRESHOLD_RANGES
 
         if a.indicator_type in THRESHOLD_RANGES:
@@ -93,7 +71,6 @@ def gene_distance(a: StrategyGene, b: StrategyGene) -> float:
             t_dist = abs(a.threshold - b.threshold) / _THRESHOLD_GLOBAL_RANGE
         weighted_sum += _W_THRESHOLD * min(1.0, t_dist)
 
-        # Parameter distance (continuous, shared params)
         from vibe_quant.discovery.operators import INDICATOR_POOL
 
         ranges = INDICATOR_POOL.get(a.indicator_type, {})
@@ -113,7 +90,6 @@ def gene_distance(a: StrategyGene, b: StrategyGene) -> float:
             # no ranges to normalise by, but identical params are still distance 0.
             weighted_sum += _W_PARAMS * (0.0 if a.parameters == b.parameters else 0.5)
     else:
-        # Different indicators -> max distance for threshold and params
         weighted_sum += _W_THRESHOLD * 1.0
         weighted_sum += _W_PARAMS * 1.0
 
@@ -146,34 +122,16 @@ def chromosome_distance(
             raise ValueError(msg)
         return param_distance(a, b)
 
-    _init_direction_distances()
-
     total_weight = _W_GENES + _W_DIRECTION + _W_SL + _W_TP
     weighted_sum = 0.0
 
-    # Gene distances (entry + exit)
+    # Gene distances: a slot the other chromosome lacks is a missing gene and counts
+    # 1.0. The short-side lists (inydc T2, R18) are empty for a non-BOTH pair, so
+    # their floats are unchanged (R7c).
     gene_dists: list[float] = []
-
-    # Entry genes
-    max_entry = max(len(a.entry_genes), len(b.entry_genes))
-    for i in range(max_entry):
-        if i < len(a.entry_genes) and i < len(b.entry_genes):
-            gene_dists.append(gene_distance(a.entry_genes[i], b.entry_genes[i]))
-        else:
-            gene_dists.append(1.0)  # missing gene = max distance
-
-    # Exit genes
-    max_exit = max(len(a.exit_genes), len(b.exit_genes))
-    for i in range(max_exit):
-        if i < len(a.exit_genes) and i < len(b.exit_genes):
-            gene_dists.append(gene_distance(a.exit_genes[i], b.exit_genes[i]))
-        else:
-            gene_dists.append(1.0)
-
-    # Short-side genes (inydc T2, R18): a slot the other chromosome lacks is a
-    # missing gene and counts 1.0, exactly like a missing long slot. Both lists
-    # are empty for a non-BOTH pair, so their floats are unchanged (R7c).
     for genes_a, genes_b in (
+        (a.entry_genes, b.entry_genes),
+        (a.exit_genes, b.exit_genes),
         (a.short_entry_genes, b.short_entry_genes),
         (a.short_exit_genes, b.short_exit_genes),
     ):
@@ -186,21 +144,20 @@ def chromosome_distance(
     avg_gene_dist = sum(gene_dists) / len(gene_dists) if gene_dists else 0.0
     weighted_sum += _W_GENES * avg_gene_dist
 
-    # Direction distance
-    dir_a = a.direction.value if hasattr(a.direction, "value") else str(a.direction)
-    dir_b = b.direction.value if hasattr(b.direction, "value") else str(b.direction)
-    weighted_sum += _W_DIRECTION * _DIRECTION_DISTANCES.get((dir_a, dir_b), 1.0)
+    if a.direction != b.direction:
+        # LONG<->SHORT = 1.0, either side <->BOTH = 0.5
+        weighted_sum += _W_DIRECTION * (
+            0.5 if Direction.BOTH in (a.direction, b.direction) else 1.0
+        )
 
     if a.exit_rules is not None and b.exit_rules is not None:
         stop_dist, target_dist = rules_distance(a.exit_rules, b.exit_rules)
         weighted_sum += _W_SL * stop_dist
         weighted_sum += _W_TP * target_dist
     else:
-        # SL distance
         sl_range = SL_RANGE[1] - SL_RANGE[0]
         weighted_sum += _W_SL * (abs(a.stop_loss_pct - b.stop_loss_pct) / sl_range)
 
-        # TP distance
         tp_range = TP_RANGE[1] - TP_RANGE[0]
         weighted_sum += _W_TP * (abs(a.take_profit_pct - b.take_profit_pct) / tp_range)
 

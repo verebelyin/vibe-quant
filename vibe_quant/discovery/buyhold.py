@@ -6,9 +6,9 @@ champion is promoted, compare its daily Sharpe against that benchmark over the
 candidate's EXACT UTC day set, with a direction-dependent bar.
 
 Pure math: catalog daily closes in, a pass/fail verdict and a telemetry record
-out. No pipeline wiring (that is task D2-3). Everything FAILS CLOSED -- a
-missing close, a series shorter than :data:`MIN_OBSERVATIONS`, a flat series,
-or a missing per-symbol series all reject.
+out. Everything FAILS CLOSED -- a missing close, a series shorter than
+:data:`MIN_OBSERVATIONS`, a flat series, or a missing per-symbol series all
+reject.
 
 Units: the Sharpe is computed in DAILY units (``mean / std(ddof=1)``);
 annualised values are DISPLAYED with ``sqrt(365)`` and labelled "ann √365".
@@ -50,7 +50,6 @@ def _day_to_date(day: int) -> str:
 
 
 def _valid_close(value: float) -> bool:
-    """A usable close is finite and strictly positive."""
     return math.isfinite(value) and value > 0.0
 
 
@@ -201,12 +200,12 @@ def _symbol_check(
     bh_values, bh_error = buy_hold_daily(closes, [symbol], series.first_day, n)
     bh_sharpe = None if bh_values is None else daily_sharpe(bh_values)
     bar = None if bh_sharpe is None else direction_bar(bh_sharpe, direction)
-    if sharpe is None or bh_sharpe is None or bar is None:
+    if sharpe is None or bar is None:
         details: list[str] = []
         if sharpe is None:
             details.append("candidate daily sharpe unavailable")
         if bh_values is None:
-            details.append(f"benchmark {bh_error or 'closes missing'}")
+            details.append(f"benchmark {bh_error}")
         elif bh_sharpe is None:
             details.append("benchmark daily sharpe unavailable")
         return (
@@ -296,7 +295,7 @@ def buy_hold_gate(
     if sharpe_daily is None:
         reasons.append(f"Buy-hold: candidate daily sharpe unavailable (T={n})")
     if bh_values is None:
-        reasons.append(f"Buy-hold: benchmark {bh_error or 'closes missing'}")
+        reasons.append(f"Buy-hold: benchmark {bh_error}")
     elif bh_sharpe_daily is None:
         reasons.append(f"Buy-hold: benchmark daily sharpe unavailable (T={n})")
 

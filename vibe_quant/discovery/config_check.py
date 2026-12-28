@@ -55,7 +55,7 @@ def cross_window_ranges_for(
     months_list: Sequence[int],
     start_date: str,
     end_date: str,
-    holdout_start: str = "",
+    holdout_start: str,
 ) -> list[tuple[int, str, str]]:
     """Shifted cross-windows ``(offset_months, start, end)`` inside the TRAIN range.
 
@@ -82,12 +82,9 @@ def cross_window_ranges_for(
             )
             raise ValueError(msg)
         windows.append((months, ws_dt.strftime("%Y-%m-%d"), end_date))
-    if holdout_start:
-        assert_windows_outside_holdout(
-            [(ws, we) for _, ws, we in windows],
-            holdout_start,
-            "Cross-window",
-        )
+    assert_windows_outside_holdout(
+        [(ws, we) for _, ws, we in windows], holdout_start, "Cross-window"
+    )
     return windows
 
 
@@ -108,8 +105,7 @@ def wfa_window_ranges_for(
         nxt = current + timedelta(days=step_days)
         windows.append((current.strftime("%Y-%m-%d"), nxt.strftime("%Y-%m-%d")))
         current = nxt
-    if holdout_start:
-        assert_windows_outside_holdout(windows, holdout_start, "WFA")
+    assert_windows_outside_holdout(windows, holdout_start, "WFA")
     return windows
 
 
@@ -154,8 +150,6 @@ class WindowPlan:
     holdout_start: str | None
     holdout_end: str | None
     eval_windows: list[tuple[str, str]] | None
-    cross_windows: list[tuple[int, str, str]]
-    wfa_windows: list[tuple[str, str]]
 
 
 def plan_windows(
@@ -168,6 +162,8 @@ def plan_windows(
     wfa_oos_step_days: int,
 ) -> WindowPlan:
     """Derive every window discovery will use; collect ALL problems.
+
+    The cross/WFA windows are only checked here; the gates derive their own.
 
     Uses the same ``split_date_range`` / ``split_into_windows`` as the CLI, so
     dates are byte-identical to what the run will use.
@@ -192,8 +188,6 @@ def plan_windows(
             split_ok = False
 
     eval_list: list[tuple[str, str]] | None = None
-    cross: list[tuple[int, str, str]] = []
-    wfa: list[tuple[str, str]] = []
     if split_ok:
         n_eval = max(1, eval_windows)
         if n_eval >= 2:
@@ -203,7 +197,7 @@ def plan_windows(
                 problems.append(f"eval_windows: {exc}")
         valid_months = [m for m in cross_window_months if m >= 1]
         try:
-            cross = cross_window_ranges_for(
+            cross_window_ranges_for(
                 list(dict.fromkeys(valid_months)),
                 train_start,
                 train_end,
@@ -213,13 +207,12 @@ def plan_windows(
             problems.append(str(exc))
         if wfa_oos_step_days > 0:
             try:
-                wfa = wfa_window_ranges_for(
+                if not wfa_window_ranges_for(
                     wfa_oos_step_days,
                     train_start,
                     train_end,
                     holdout_start or "",
-                )
-                if not wfa:
+                ):
                     problems.append(
                         f"WFA: range {train_start}..{train_end} too short for "
                         f"{wfa_oos_step_days}d windows"
@@ -237,6 +230,4 @@ def plan_windows(
         holdout_start=holdout_start,
         holdout_end=holdout_end,
         eval_windows=eval_list,
-        cross_windows=cross,
-        wfa_windows=wfa,
     )

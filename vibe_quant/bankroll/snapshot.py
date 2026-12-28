@@ -65,11 +65,10 @@ Manifest = dict[str, tuple[int, int]]
 
 
 class MarketSnapshotError(RuntimeError):
-    """The market could not be captured; ``code`` names why (stored as the report error)."""
+    """The market could not be captured; the message ``code: detail`` is the report error."""
 
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(f"{code}: {detail}")
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -77,7 +76,6 @@ class MarketSnapshot:
     """One report's captured market: the seed catalog and the archive backup."""
 
     root: Path
-    source_catalog: Path
     seed: Path
     archive: Path
 
@@ -89,7 +87,6 @@ def db_scratch(scratch_base: Path, db_path: Path) -> Path:
 
 
 def report_root(scratch_base: Path, report_id: int) -> Path:
-    """The report-owned scratch root ``<scratch_base>/vq-bankroll/<report_id>``."""
     return Path(scratch_base) / SCRATCH_DIRNAME / str(report_id)
 
 
@@ -235,7 +232,7 @@ def capture_market(
         for path in (archive, *_sidecars(archive)):
             _remove(path)
         raise
-    return MarketSnapshot(root=root, source_catalog=source, seed=seed, archive=archive)
+    return MarketSnapshot(root=root, seed=seed, archive=archive)
 
 
 def clone_for_engine(snapshot: MarketSnapshot, dst: Path) -> Path:
@@ -248,22 +245,19 @@ def clone_for_engine(snapshot: MarketSnapshot, dst: Path) -> Path:
     return dst
 
 
-def reclaim_abandoned(scratch_base: Path, live_report_ids: Iterable[int]) -> list[Path]:
+def reclaim_abandoned(scratch_base: Path, live_report_ids: Iterable[int]) -> None:
     """Remove every report root under ``scratch_base`` whose id is not live.
 
     Only real directories named by a report id are touched (never a symlink or a foreign
-    name). Returns the removed roots, sorted by id.
+    name).
     """
     base = Path(scratch_base) / SCRATCH_DIRNAME
     if not base.is_dir():
-        return []
+        return
     live = set(live_report_ids)
-    removed: list[Path] = []
     for child in sorted(base.iterdir(), key=lambda p: p.name):
         if child.is_symlink() or not child.is_dir() or not child.name.isdecimal():
             continue
         if int(child.name) in live:
             continue
         shutil.rmtree(child)
-        removed.append(child)
-    return sorted(removed, key=lambda p: int(p.name))

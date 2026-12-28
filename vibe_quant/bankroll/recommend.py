@@ -36,10 +36,6 @@ BINDING_TEXT: dict[str, str] = {
 }
 
 
-def _finite(value: float | None) -> bool:
-    return value is not None and math.isfinite(value)
-
-
 def _bust_or_divergence(row: RowOutcome, *, divergence: bool) -> str | None:
     liq = row.liquidation or {}
     if row.bust_ts is not None or liq.get("bust_ts") is not None:
@@ -62,9 +58,10 @@ def row_eligibility(row: RowOutcome, *, dd_limit: float) -> str | None:
         return row.status
     if row.trades <= 0:
         return "no_trades"
-    if not _finite(row.total_return):
+    total_return = row.total_return
+    if total_return is None or not math.isfinite(total_return):
         return "non_finite"
-    if not row.total_return > 0:  # type: ignore[operator]  # finite above
+    if not total_return > 0:
         return "non_positive_return"
     if row.mtm_paths != "ok":
         return "mtm_unavailable"
@@ -147,7 +144,6 @@ def recommend(
     user_cap: float,
     dd_limit: float,
 ) -> Recommendation:
-    """Recommend the largest eligible tested ``k`` at or under ``min(f_half, user_cap)``."""
     row_reasons = tuple((row.k, row_eligibility(row, dd_limit=dd_limit)) for row in rows)
     refused = kelly_actionable(baseline, stats)
     if refused is not None or stats is None or stats.f_half is None:

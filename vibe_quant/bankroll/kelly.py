@@ -22,9 +22,6 @@ import numpy as np
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-DAY_NS = 86_400 * 1_000_000_000
-"""One UTC day in nanoseconds (the grid of :func:`vibe_quant.metrics.mark_to_market_daily_returns`)."""
-
 MIN_DAYS = 60
 DEFAULT_TARGET_VOL = 0.20
 DAYS_PER_YEAR = 365
@@ -34,16 +31,6 @@ FAT_TAIL_EXCESS_KURTOSIS = 3.0
 """Excess kurtosis strictly above this flags a fat-tailed daily series."""
 
 KellyStatus = Literal["ok", "insufficient_data", "zero_variance", "numeric"]
-
-
-def day_buckets(start_ns: int, end_ns: int) -> int:
-    """UTC day buckets from ``start_ns // DAY`` to ``(end_ns - 1) // DAY`` inclusive.
-
-    Partial first and last days count; an end exactly at midnight adds no bucket. Same
-    grid as :func:`vibe_quant.metrics.mark_to_market_daily_returns`.
-    """
-    first = start_ns // DAY_NS
-    return max(first, (end_ns - 1) // DAY_NS) - first + 1
 
 
 def is_fat_tail(excess_kurtosis: float) -> bool:
@@ -73,7 +60,6 @@ class KellyStats:
 
     @property
     def reason(self) -> str | None:
-        """Why the values are unavailable (``None`` when ``status == "ok"``)."""
         return None if self.status == "ok" else self.status
 
     def to_dict(self) -> dict[str, object]:
@@ -81,21 +67,19 @@ class KellyStats:
         return {**asdict(self), "reason": self.reason}
 
 
-def kelly_stats(
-    daily: Sequence[float], *, min_days: int = MIN_DAYS, target_vol: float = DEFAULT_TARGET_VOL
-) -> KellyStats:
-    """Kelly statistics of ``daily`` (one return per UTC bucket, see :func:`day_buckets`).
+def kelly_stats(daily: Sequence[float], *, target_vol: float = DEFAULT_TARGET_VOL) -> KellyStats:
+    """Kelly statistics of ``daily`` (:func:`vibe_quant.metrics.mark_to_market_daily_returns`).
 
     ``mean``, sample ``variance`` (ddof=1), ``sigma_ann = sqrt(365 * variance)``,
     ``f_full = mean / variance``, ``f_half = f_full / 2``, ``vol_target = target_vol /
     sigma_ann`` and population excess kurtosis ``m4 / m2^2 - 3``.
 
-    Fewer than ``min_days`` values -> ``insufficient_data``; all values equal ->
+    Fewer than :data:`MIN_DAYS` values -> ``insufficient_data``; all values equal ->
     ``zero_variance``; any numeric fault -> ``numeric``. A non-positive mean is reported
     as computed (``f_full <= 0``); the recommendation refuses it.
     """
     n = len(daily)
-    if n < max(min_days, 2):
+    if n < MIN_DAYS:
         return KellyStats(status="insufficient_data", n=n, target_vol=target_vol)
     x = np.asarray(daily, dtype=np.float64)
     if not bool(np.all(np.isfinite(x))):

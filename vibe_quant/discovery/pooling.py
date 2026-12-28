@@ -87,17 +87,6 @@ def _run_multi_seed(
     - Applies diversity dedup across the merged pool
     - Reports per-seed distribution stats
 
-    Args:
-        num_seeds: Number of random seeds to run.
-        config: Discovery configuration (shared across seeds).
-        backtest_fn: Backtest callable.
-        progress_file: Progress file path template.
-        holdout_backtest_fn: Optional holdout backtest callable.
-        backtest_fn_factory: Optional factory for cross-window.
-        seed_chromosomes: Optional seed chromosomes for warm-start.
-
-    Returns:
-        Merged DiscoveryResult with aggregated stats.
     """
     fns = _CellFns(backtest_fn, holdout_backtest_fn, backtest_fn_factory)
     runs = [_SeedRun(base_seed + seed_idx * 7919, fns) for seed_idx in range(num_seeds)]
@@ -289,7 +278,7 @@ def _pool_runs(
         "  Seed failures: %d/%d (%.0f%%)",
         failure_count,
         num_seeds,
-        failure_count / num_seeds * 100 if num_seeds else 0,
+        failure_count / num_seeds * 100,
     )
 
     # Group strategies by structural similarity, rank by median Sharpe
@@ -337,8 +326,7 @@ def _pool_runs(
             ]
         ],
     ) -> float:
-        sharpes = [f.sharpe_ratio for _, f, _, _ in group]  # type: ignore[union-attr]
-        return statistics.median(sharpes) if sharpes else 0.0
+        return statistics.median(f.sharpe_ratio for _, f, _, _ in group)  # type: ignore[union-attr]
 
     groups.sort(key=_group_median_sharpe, reverse=True)
 

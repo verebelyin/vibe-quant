@@ -64,19 +64,14 @@ class EffectiveTrials:
 
     ``neff_mean_corr`` / ``neff_eig_pr`` are the two legacy informational
     estimators, kept verbatim. ``n_used`` is the retained count after the
-    non-flat/subsample filters and gates the scaling ``raw / n_used``;
-    ``n_distinct`` is the count of exactly-identical series collapsed out of it
-    (in-memory only, not in the ``notes.dsr_trials`` contract). On any fallback
-    ``neff_ev`` is None and ``run_n_eff == max(1, raw)`` (today's behaviour,
-    fail closed).
+    non-flat/subsample filters and gates the scaling ``raw / n_used``. On any
+    fallback ``neff_ev`` is None and ``run_n_eff == max(1, raw)`` (today's
+    behaviour, fail closed).
     """
 
     raw: int
     non_flat: int
     n_used: int
-    # Distinct series after collapsing exactly-identical rows (chief ruling on
-    # R1). In-memory only: not part of the ``notes.dsr_trials`` contract.
-    n_distinct: int
     subsampled_from: int | None
     neff_mean_corr: float | None
     neff_eig_pr: float | None
@@ -179,9 +174,6 @@ def effective_trials(
     neff_ev: float | None = None
     ev_q95_spread: float | None = None
     run_n_eff = max(1, raw)
-    # Distinct count is only computed when the EV actually runs; any fallback
-    # fails closed without collapsing.
-    n_distinct = n_used
     if non_finite:
         fallback_reason = "non_finite"
     elif n_used < 2:
@@ -232,7 +224,6 @@ def effective_trials(
         raw=raw,
         non_flat=non_flat,
         n_used=n_used,
-        n_distinct=n_distinct,
         subsampled_from=subsampled_from,
         neff_mean_corr=neff_mean_corr,
         neff_eig_pr=neff_eig_pr,

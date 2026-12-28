@@ -50,7 +50,6 @@ def mock_backtest(chromosome: StrategyChromosome) -> dict[str, float | int]:
     profit_factor = max(0.2, 1.6 - (0.5 * complexity) + rng.uniform(-0.25, 0.35))
     total_trades = max(60, int(120 + rng.randint(-30, 90) - (genes * 2)))
 
-    # Estimate total return from metrics
     total_return = max(-0.5, (sharpe * 0.15) - (max_drawdown * 0.3) + rng.uniform(-0.1, 0.2))
 
     # Generate synthetic per-trade returns for bootstrap CI guardrail.
