@@ -13,6 +13,8 @@ Two contracts are pinned here:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import sqlite3
 import threading
 from typing import TYPE_CHECKING
 
@@ -173,6 +175,81 @@ async def test_coverage_response_is_unchanged_after_batched_read(monkeypatch, tm
             },
         ]
     }
+
+
+def _bars(first_day: int, n: int) -> list[tuple[float, ...]]:
+    opens = [_MS_2024_01_01 + first_day * 86_400_000 + i * 60_000 for i in range(n)]
+    return [(t, 1.0, 1.0, 1.0, 1.0, 1.0, t + 59_999) for t in opens]
+
+
+def _plain_scan(db_path: Path) -> list[tuple[object, ...]]:
+    """The coverage rows counted from scratch, the way the page did before counts were stored."""
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        return conn.execute(
+            """SELECT symbol, SUM(interval = '1m'), MIN(CASE interval WHEN '1m' THEN open_time END),
+                      MAX(CASE interval WHEN '1m' THEN open_time END),
+                      (SELECT COUNT(*) FROM raw_funding_rates f WHERE f.symbol = k.symbol)
+               FROM raw_klines k GROUP BY symbol ORDER BY symbol"""
+        ).fetchall()
+
+
+def test_stored_kline_counts_follow_every_later_download(tmp_path: Path) -> None:
+    """The counts equal a full recount after new bars, a new coin, a repeated download, other
+    intervals, and a download that holds the write lock while the page is read."""
+    db_path = tmp_path / "archive.db"
+    _seed_archive(db_path)
+    archive = RawDataArchive(db_path)
+    steps = [
+        ("AAAUSDT", "1m", _bars(5, 30)),
+        ("AAAUSDT", "1m", _bars(5, 30)),  # already archived: nothing is added
+        ("NEWUSDT", "1m", _bars(1, 7)),
+        ("BBBUSDT", "1h", _bars(1, 9)),
+        ("AAAUSDT", "1m", _bars(-3, 11)),  # older history filled in later
+    ]
+    try:
+        assert archive.get_coverage_rows() == _plain_scan(db_path)
+        stored = "SELECT SUM(kline_count) FROM kline_counts"
+        in_1m = "SELECT COUNT(*) FROM raw_klines WHERE interval = '1m'"
+        assert (
+            archive.conn.execute(stored).fetchone()[0]
+            == (archive.conn.execute(in_1m).fetchone()[0])
+        )
+        for symbol, interval, bars in steps:
+            archive.insert_klines(symbol, interval, bars, "binance_vision")
+            assert archive.get_coverage_rows() == _plain_scan(db_path)
+            assert archive.get_coverage_rows() == _plain_scan(db_path)  # from the stored counts
+
+        archive.insert_klines("BBBUSDT", "1m", _bars(9, 5), "binance_vision")
+        with contextlib.closing(sqlite3.connect(db_path)) as download:
+            download.execute("BEGIN IMMEDIATE")
+            assert archive.get_coverage_rows() == _plain_scan(db_path)
+        assert archive.get_coverage_rows() == _plain_scan(db_path)
+    finally:
+        archive.close()
+
+
+def test_an_archive_without_stored_counts_opens_and_counts_without_a_write(tmp_path: Path) -> None:
+    """A backup older than the stored counts, read-only or while a download writes: it opens
+    at once and the numbers are the full recount."""
+    db_path = tmp_path / "archive.db"
+    _seed_archive(db_path)
+    expected = _plain_scan(db_path)
+
+    with contextlib.closing(sqlite3.connect(db_path)) as download:
+        assert not download.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'kline_counts'"
+        ).fetchall()
+        download.execute("BEGIN IMMEDIATE")
+        archive = RawDataArchive(db_path)
+        assert archive.get_coverage_rows() == expected
+        archive.close()
+
+    db_path.chmod(0o444)
+    read_only = RawDataArchive(db_path)
+    try:
+        assert read_only.get_coverage_rows() == expected
+    finally:
+        read_only.close()
 
 
 async def test_coverage_empty_archive(monkeypatch, tmp_path) -> None:

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import calendar
 import math
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vibe_quant.db.connection import BUSY_TIMEOUT_MS
 from vibe_quant.utils import TIMEFRAME_SECONDS
 
 if TYPE_CHECKING:
-    import sqlite3
     from collections.abc import Iterable, Sequence
 
 DEFAULT_ARCHIVE_PATH = Path("data/archive/raw_data.db")
@@ -231,6 +232,19 @@ class MetricsFileMeta:
     csv_rows: int
     status: str  # 'ok' | 'same' | 'drift' | 'malformed'
     detail: str | None
+
+
+# 1m rows per symbol, so the coverage page need not count tens of millions of rows.
+# Derived: raw_klines is append-only, so a count is right for every id up to counted_to_id
+# and only newer rows are added. Not in ARCHIVE_SCHEMA: opening an archive that lacks it
+# (a backup, a read-only copy) must not need a write.
+_KLINE_COUNTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kline_counts (
+    symbol TEXT PRIMARY KEY,
+    kline_count INTEGER NOT NULL,
+    counted_to_id INTEGER NOT NULL
+) WITHOUT ROWID
+"""
 
 
 class RawDataArchive:
@@ -703,9 +717,11 @@ class RawDataArchive:
         *table* is always one of this module's table-name constants, never user
         input, so interpolating it is safe (values stay parameterized).
         """
+        # Two one-aggregate selects: SQLite seeks each end of the index, but walks every
+        # row of the symbol when MIN and MAX share one select.
+        end = f"FROM {table} WHERE symbol = ?1 AND interval = ?2"
         row = self.conn.execute(
-            f"""SELECT MIN(open_time), MAX(open_time) FROM {table}
-               WHERE symbol = ? AND interval = ?""",
+            f"SELECT (SELECT MIN(open_time) {end}), (SELECT MAX(open_time) {end})",
             (symbol, interval),
         ).fetchone()
 
@@ -874,42 +890,97 @@ class RawDataArchive:
         )
         return [r[0] for r in rows]
 
+    def _kline_counts(self) -> tuple[dict[str, int], int]:
+        """1m rows per symbol, and the ``raw_klines`` id they are counted to (0 = nothing new).
+
+        The stored counts plus the rows archived since: an archive without stored counts has
+        every row counted, later calls read only ids above ``counted_to_id``.
+        """
+        conn = self.conn
+        rows: list[tuple[str, int, int]] = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'kline_counts'").fetchone():
+            stored = conn.execute("SELECT symbol, kline_count, counted_to_id FROM kline_counts")
+            rows = [(row[0], row[1], row[2]) for row in stored]
+        counts = {symbol: count for symbol, count, _ in rows}
+        counted_to = min((to_id for _, _, to_id in rows), default=0)
+        last_id = conn.execute("SELECT MAX(id) FROM raw_klines").fetchone()[0] or 0
+        # Only newer rows: walk the table by id. All rows: the covering index is smaller.
+        source = "raw_klines NOT INDEXED" if counted_to else "raw_klines"
+        for symbol, added in conn.execute(
+            f"SELECT symbol, COUNT(*) FROM {source} WHERE id > ? AND interval = '1m' "
+            "GROUP BY symbol",
+            (counted_to,),
+        ):
+            counts[symbol] = counts.get(symbol, 0) + added
+        return counts, last_id if last_id > counted_to else 0
+
+    def _store_kline_counts(self, counts: dict[str, int], counted_to: int) -> None:
+        """Keep the counts for the next call. Best effort: while a download holds the write
+        lock (or on a read-only archive) the next call counts the same rows again."""
+        conn = self.conn
+        try:
+            conn.execute("PRAGMA busy_timeout=0")
+            conn.execute(_KLINE_COUNTS_SCHEMA)
+            conn.executemany(
+                """INSERT INTO kline_counts (symbol, kline_count, counted_to_id)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(symbol) DO UPDATE SET
+                       kline_count = excluded.kline_count,
+                       counted_to_id = excluded.counted_to_id
+                   WHERE excluded.counted_to_id > counted_to_id""",
+                [(symbol, count, counted_to) for symbol, count in counts.items()],
+            )
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+
     def get_coverage_rows(self) -> list[tuple[str, int, int | None, int | None, int]]:
-        """Batched per-symbol coverage stats, one scan per source table.
+        """Per-symbol coverage stats without a scan of the kline table.
 
         Returns ``(symbol, kline_count, min_open_time, max_open_time,
         funding_rate_count)`` for every symbol present in ``raw_klines``,
         ordered by symbol. Symbols whose rows are for other intervals only
         get ``kline_count`` 0 and a ``None`` range.
         """
-        kline_stats = {
-            row[0]: (row[1], row[2], row[3])
-            for row in self.conn.execute(
-                """SELECT symbol, COUNT(*), MIN(open_time), MAX(open_time)
-                   FROM raw_klines WHERE interval = '1m' GROUP BY symbol"""
+        # One snapshot: the counts, the id they reach and the date ranges belong together.
+        self.conn.execute("BEGIN")
+        try:
+            kline_counts, counted_to = self._kline_counts()
+            funding_counts = {
+                row[0]: row[1]
+                for row in self.conn.execute(
+                    "SELECT symbol, COUNT(*) FROM raw_funding_rates GROUP BY symbol"
+                )
+            }
+            # Skip-scan over the (symbol, interval, open_time) index: one seek per
+            # distinct symbol instead of a full DISTINCT scan of every kline row.
+            symbol_rows = self.conn.execute(
+                """WITH RECURSIVE symbols(x) AS (
+                       SELECT MIN(symbol) FROM raw_klines
+                       UNION ALL
+                       SELECT (SELECT MIN(symbol) FROM raw_klines WHERE symbol > symbols.x)
+                         FROM symbols WHERE symbols.x IS NOT NULL
+                   )
+                   SELECT x FROM symbols WHERE x IS NOT NULL"""
             )
-        }
-        funding_counts = {
-            row[0]: row[1]
-            for row in self.conn.execute(
-                "SELECT symbol, COUNT(*) FROM raw_funding_rates GROUP BY symbol"
-            )
-        }
-        # Skip-scan over the (symbol, interval, open_time) index: one seek per
-        # distinct symbol instead of a full DISTINCT scan of every kline row.
-        symbol_rows = self.conn.execute(
-            """WITH RECURSIVE symbols(x) AS (
-                   SELECT MIN(symbol) FROM raw_klines
-                   UNION ALL
-                   SELECT (SELECT MIN(symbol) FROM raw_klines WHERE symbol > symbols.x)
-                     FROM symbols WHERE symbols.x IS NOT NULL
-               )
-               SELECT x FROM symbols WHERE x IS NOT NULL"""
-        )
-        result: list[tuple[str, int, int | None, int | None, int]] = []
-        for (symbol,) in symbol_rows:
-            kline_count, min_time, max_time = kline_stats.get(symbol, (0, None, None))
-            result.append((symbol, kline_count, min_time, max_time, funding_counts.get(symbol, 0)))
+            result: list[tuple[str, int, int | None, int | None, int]] = []
+            for (symbol,) in symbol_rows:
+                min_time, max_time = self.get_date_range(symbol, "1m") or (None, None)
+                result.append(
+                    (
+                        symbol,
+                        kline_counts.get(symbol, 0),
+                        min_time,
+                        max_time,
+                        funding_counts.get(symbol, 0),
+                    )
+                )
+        finally:
+            self.conn.rollback()
+        if counted_to:
+            self._store_kline_counts(kline_counts, counted_to)
         return result
 
     def create_download_session(
