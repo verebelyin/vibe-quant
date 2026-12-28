@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from tests.unit.test_discovery_dsr_pooled import _chrom
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.__main__ import main
@@ -112,7 +112,7 @@ def test_worst_mode_runs_windows_per_symbol() -> None:
 
 @pytest.fixture()
 async def client(tmp_path: Path):
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=tmp_path / "t.db")
     _ = state_mgr.conn
     job_mgr = BacktestJobManager(db_path=tmp_path / "t.db")

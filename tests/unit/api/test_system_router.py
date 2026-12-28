@@ -7,7 +7,7 @@ from pathlib import Path  # noqa: TCH003
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
@@ -16,7 +16,7 @@ from vibe_quant.jobs.manager import BacktestJobManager
 
 @pytest.fixture()
 async def client(tmp_db: Path):
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=tmp_db)
     _ = state_mgr.conn  # init schema
     job_mgr = BacktestJobManager(db_path=tmp_db)  # never the real state DB

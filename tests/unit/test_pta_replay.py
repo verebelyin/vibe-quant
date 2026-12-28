@@ -3,10 +3,9 @@
 The generated strategy calls each ``compute_fn`` once per bar with a capped
 rolling ``PtaBuffer`` window. ``pta_replay`` reproduces that stream from a full
 history by driving the same buffer schedule and calling the compute_fn once per
-run of bars that share a window start. These tests pin the replay to the real
-generated code path (``pta_stream_harness.run_stream``) for every spec the
-compiler routes through it, and pin the per-bar rules (lookback gate,
-NaN-hold) individually.
+run of bars that share a window start. These tests pin the window schedule and
+the per-bar rules; ``test_pta_precompute.py`` pins the replay to the real
+generated code path for every spec the compiler routes through it.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from tests.unit.pta_stream_harness import (
 from vibe_quant.dsl.indicators import (
     IndicatorSpec,
     indicator_registry,
-    pta_buffer_cap,
     pta_lookback,
 )
 from vibe_quant.dsl.pta_buffer import PtaBuffer
@@ -67,17 +65,6 @@ def _pta_candidates() -> list[str]:
 _PTA_CANDIDATES = _pta_candidates()
 
 
-def _compiled_or_skip(name: str) -> type:
-    """Compile ``name`` alone; skip specs the compiler does not buffer."""
-    try:
-        _, cls = compile_indicators({"ind": {"type": name}})
-    except Exception as exc:  # noqa: BLE001 — a registry spec may need aux context
-        pytest.skip(f"{name}: does not compile as a PTA-path strategy ({type(exc).__name__})")
-    if not hasattr(cls, "_feed_pta_buffer"):
-        pytest.skip(f"{name}: compiles through the NT path, not the compute_fn buffer path")
-    return cls
-
-
 # ---------------------------------------------------------------------------
 # a. The window schedule is PtaBuffer's own.
 # ---------------------------------------------------------------------------
@@ -97,94 +84,17 @@ def test_window_starts_match_ptabuffer_len(cap: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# b. Registry-wide parity with the real generated stream (the tripwire).
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("name", _PTA_CANDIDATES)
-def test_replay_equals_runtime_stream_for_every_registry_compute_spec(name: str) -> None:
-    """Every compute_fn spec the compiler buffers replays bitwise == the runtime.
-
-    Covers the primary value under ``ind`` and every sub-output under
-    ``ind_<key>`` (MACD, ICHIMOKU). A non-causal future plugin, or a change to
-    the runtime trim/read semantics, turns this red.
-    """
-    spec = indicator_registry.get(name)
-    assert spec is not None and spec.compute_fn is not None
-    params = dict(spec.default_params)
-    cls = _compiled_or_skip(name)
-
-    cap = pta_buffer_cap([pta_lookback(spec, params)], full_history=spec.requires_full_history)
-    bars = random_walk_bars(_bars_for(cap), seed=13)
-    snapshots = run_stream(cls, bars, memo=False, specs={"ind": (name, params, "1h")})
-    replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, cap)
-
-    assert list(replayed) == list(spec.output_names)
-    primary = spec.primary_output or spec.output_names[0]
-    assert primary in replayed
-
-    for output_name in spec.output_names:
-        key = "ind" if output_name == primary else f"ind_{output_name}"
-        runtime = _runtime(snapshots, key)
-        differing = int(
-            (
-                ~(
-                    (replayed[output_name] == runtime)
-                    | (np.isnan(replayed[output_name]) & np.isnan(runtime))
-                )
-            ).sum()
-        )
-        assert np.array_equal(replayed[output_name], runtime, equal_nan=True), (
-            f"{name}.{output_name}: replay differs from the generated stream on "
-            f"{differing}/{len(runtime)} bars (key {key})"
-        )
-
-
-@pytest.mark.slow(reason="streams 700 bars through every full-history plugin, ~2 s alone")
-def test_full_history_spec_replays_with_cap_zero() -> None:
-    """A ``requires_full_history`` spec must replay as one bar-0 segment (cap 0)."""
-    compiling: list[str] = []
-    for name in _PTA_CANDIDATES:
-        spec = indicator_registry.get(name)
-        assert spec is not None
-        if not spec.requires_full_history:
-            continue
-        try:
-            _, cls = compile_indicators({"ind": {"type": name}})
-        except Exception:  # noqa: BLE001 — not every spec compiles onto the buffer path
-            continue
-        if hasattr(cls, "_feed_pta_buffer"):
-            compiling.append(name)
-
-    if not compiling:
-        pytest.skip("no requires_full_history spec compiles onto the compute_fn buffer path")
-
-    bars = random_walk_bars(700, seed=17)
-    for name in compiling:
-        spec = indicator_registry.get(name)
-        assert spec is not None
-        params = dict(spec.default_params)
-        cap = pta_buffer_cap([pta_lookback(spec, params)], full_history=True)
-        assert cap == 0
-        _, cls = compile_indicators({"ind": {"type": name}})
-        snapshots = run_stream(cls, bars, memo=False, specs={"ind": (name, params, "1h")})
-        replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, cap)
-        np.testing.assert_array_equal(
-            replayed[spec.output_names[0]], _runtime(snapshots, "ind"), err_msg=name
-        )
-
-
-# ---------------------------------------------------------------------------
-# c. NaN-hold: a NaN after a valid value keeps the previous value (runtime rule).
+# b. NaN-hold: a NaN after a valid value keeps the previous value (runtime rule).
 # ---------------------------------------------------------------------------
 
 
 def test_replay_holds_last_valid_value_when_compute_returns_nan() -> None:
-    """Output is NaN on every 7th row; the replay must hold the last valid one."""
+    """Output is NaN on every 7th bar; the replay must hold the last valid one, also when the
+    NaN bar is the first of a trimmed window (cap 20 trims every 6 bars)."""
 
     def _holes(df: pd.DataFrame, _params: dict[str, object]) -> pd.Series:
         values = df["close"].to_numpy(dtype=np.float64).copy()
-        values[np.arange(len(df)) % 7 == 6] = np.nan
+        values[df["volume"].to_numpy() == 0.0] = np.nan
         return pd.Series(values)
 
     name = "CHART_NAN_HOLD_PROBE"
@@ -203,9 +113,10 @@ def test_replay_holds_last_valid_value_when_compute_returns_nan() -> None:
         spec = indicator_registry.get(name)
         assert spec is not None and spec.compute_fn is not None
         params = dict(spec.default_params)
-        bars = random_walk_bars(120, seed=5)
-
-        replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, 400)["value"]
+        bars = [
+            (*bar[:5], 0.0 if i % 7 == 6 else 1.0)
+            for i, bar in enumerate(random_walk_bars(120, seed=5))
+        ]
 
         lookback = pta_lookback(spec, params)
         expected = np.full(len(bars), np.nan)
@@ -214,7 +125,9 @@ def test_replay_holds_last_valid_value_when_compute_returns_nan() -> None:
             if i + 1 >= lookback and i % 7 != 6:
                 held = bars[i][4]
             expected[i] = held
-        np.testing.assert_array_equal(replayed, expected)
+        for cap in (400, 20):
+            replayed = replay_pta_series(spec, ohlcv_from_bars(bars), params, cap)["value"]
+            np.testing.assert_array_equal(replayed, expected)
 
         # Same answer from the real generated path when the probe spec compiles.
         try:

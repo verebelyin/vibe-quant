@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.api.routers import results as results_router
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.bankroll.report import default_workers, dsl_hasher
@@ -138,7 +138,7 @@ def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture()
 async def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path) -> AsyncIterator[Api]:
-    app = create_app()
+    app = api_app()
     db = tmp_path / "state.db"
     sm = StateManager(db_path=db)
     _ = sm.conn

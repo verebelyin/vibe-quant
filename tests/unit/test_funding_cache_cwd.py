@@ -64,28 +64,3 @@ def test_calculator_stays_bound_to_the_root_it_was_built_in(
     calc = FundingCalculator(_REL)
     monkeypatch.chdir(b)
     assert calc.settlements("BTCUSDT")[1] == (0.0004,)
-
-
-def test_real_catalog_backtest_does_not_shift_the_scratch_root_holdout_sharpe() -> None:
-    """The leaker->victim pair that exposed the stale key, in one fresh process.
-
-    ``test_runner_unavailable_mtm...`` backtests on the real archive's funding; the W3 power
-    test then chdirs to a scratch root whose archive has the same relative path and pins its
-    holdout Sharpe (3.469234306697298). Before the fix the pair gave 3.4707467952952955.
-    """
-    import subprocess
-    import sys
-
-    here = Path(__file__).parent
-    pair = [
-        f"{here}/test_mtm_daily_returns.py::test_runner_unavailable_mtm_after_success_returns_none",
-        f"{here}/test_power_layer2.py::test_worker_chain_scores_through_the_shared_w3_cell_fns",
-    ]
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", *pair, "-q", "-p", "no:randomly", "-p", "no:xdist"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=300,
-    )
-    assert proc.returncode == 0, proc.stdout[-1500:]

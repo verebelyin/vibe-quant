@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.db.state_manager import StateManager
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ NONE = dict.fromkeys(KEYS)
 
 @pytest.fixture()
 async def api(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, StateManager]]:
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=tmp_path / "test.db")
     _ = state.conn
     app.state.state_manager = state

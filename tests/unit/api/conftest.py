@@ -8,9 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-from tests.unit.conftest import open_api
+from tests.unit.conftest import api_app, open_api
 from vibe_quant.api import mark_precheck
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.data.catalog import CatalogManager
 from vibe_quant.db.state_manager import StateManager
@@ -29,7 +28,7 @@ def tmp_db(tmp_path: Path) -> Path:
 @pytest.fixture()
 async def integration_client(tmp_db: Path) -> AsyncIterator[AsyncClient]:
     """Create app with temp DB, manually wire up lifespan deps."""
-    app = create_app()
+    app = api_app()
 
     state_mgr = StateManager(db_path=tmp_db)
     # Force schema init
@@ -87,7 +86,7 @@ def research_client(sm: StateManager) -> Iterator[TestClient]:
     """Sync TestClient for the research router tests, overriding ``get_state_manager``."""
     from vibe_quant.api.deps import get_state_manager
 
-    app = create_app()
+    app = api_app()
     app.dependency_overrides[get_state_manager] = lambda: sm
     with TestClient(app) as c:
         yield c

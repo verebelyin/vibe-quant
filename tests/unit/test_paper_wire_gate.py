@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import SimpleNamespace
@@ -47,6 +48,7 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
 from tests.unit.paper_venue_harness import past_midnight as _past_utc_midnight
+from tests.unit.paper_venue_harness import settle
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_audit_paper_node import seeded as seeded  # noqa: F401  # fixture
 from tests.unit.test_paper_halt_restore import _count_flatten
@@ -181,9 +183,8 @@ class _Live:
             for engine in (self.kernel.risk_engine, self.kernel.exec_engine)
             for queue in (engine._run_cmd_queue, engine._run_evt_queue)
         ]
-        for _ in range(20):
-            await asyncio.sleep(0)
-        await asyncio.sleep(0.05)
+        components = [self.strategy, *([self.guard] if self.guard is not None else [])]
+        await settle(clocks=[self.kernel.clock, *(c.clock for c in components)])
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -707,7 +708,6 @@ async def test_production_build_refuses_a_node_without_one_exec_client(
 
 @contextlib.asynccontextmanager
 async def _loopback(
-    on_request: Callable[[list[tuple[str, str, bool]]], None] | None = None,
     answer: bytes = b"HTTP/1.1 200 OK",
 ) -> AsyncIterator[tuple[str, list[tuple[str, str, bool]], _Flag]]:
     """A loopback HTTP receiver recording ``(method, path, held at arrival)``; it answers
@@ -720,8 +720,6 @@ async def _loopback(
             head = await reader.readuntil(b"\r\n\r\n")
             verb, target, _ = head.splitlines()[0].decode().split()
             received.append((verb, target.split("?", 1)[0], flag.held is not None))
-            if on_request is not None:
-                on_request(received)
             writer.write(answer + b"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
             await writer.drain()
         finally:
@@ -769,8 +767,11 @@ async def test_raw_transport_queue_refuses_after_the_hold() -> None:
 async def test_default_futures_quotas_send_nothing_after_the_hold() -> None:
     """B1 (ro quota_default.py): 54 signed order POSTs through NT's own futures client
     (factory quotas: 30 per second on the order-count key) and endpoint keys. The hold
-    begins when the 31st arrives (the 1st one spaced by the quota; the next leaves 1/30 s
-    later): the 23 still queued are refused and none arrives after the hold."""
+    begins as the 31st leaves the gate (the 1st one spaced by the quota; the next would
+    leave 1/30 s later): the 23 still queued are refused and none leaves after the hold.
+
+    The hold is set on the sending side, not when the server sees the 31st: both share one
+    event loop, and on a stalled one several spaced requests leave before the server runs."""
     from nautilus_trader.adapters.binance.common.constants import (
         BINANCE_FUTURES_ORDER_COUNT_KEYS,
     )
@@ -781,14 +782,7 @@ async def test_default_futures_quotas_send_nothing_after_the_hold() -> None:
 
     from vibe_quant.paper.wire_gate import BINANCE_FUTURES_DEFAULT_QUOTA, BINANCE_FUTURES_QUOTAS
 
-    flag_box: list[_Flag] = []
-
-    def latch_at_31(received: list[tuple[str, str, bool]]) -> None:
-        if len(received) == 31:
-            flag_box[0].held = "position mismatch"
-
-    async with _loopback(latch_at_31) as (url, received, flag):
-        flag_box.append(flag)
+    async with _loopback() as (url, received, flag):
         client = get_cached_binance_http_client(
             LiveClock(),
             BinanceAccountType.USDT_FUTURES,
@@ -796,8 +790,19 @@ async def test_default_futures_quotas_send_nothing_after_the_hold() -> None:
             api_secret="synthetic",
             base_url=url,
         )
+        native, left_held, left_at = client._client, [], []
+
+        class _HoldAt31:
+            async def request(self, *args: Any, **kwargs: Any) -> Any:
+                assert kwargs["keys"] is None  # no second, unchecked wait inside the client
+                left_at.append(time.monotonic())
+                left_held.append(flag.held is not None)
+                if len(left_held) == 31:
+                    flag.held = "position mismatch"
+                return await native.request(*args, **kwargs)
+
         client._client = WriteGate(
-            client._client,
+            _HoldAt31(),
             flag.hold,
             BINANCE_FUTURES_QUOTAS,
             BINANCE_FUTURES_DEFAULT_QUOTA,
@@ -822,8 +827,10 @@ async def test_default_futures_quotas_send_nothing_after_the_hold() -> None:
         )
 
     refused = [r for r in results if isinstance(r, BinanceClientError)]
+    assert left_held == [False] * 31
+    # the 31st waited for the 30/s order quota: a slow machine only makes the gap longer
+    assert left_at[30] - left_at[0] >= 0.9 / 30
     assert len(received) == 31
-    assert [after for *_, after in received] == [False] * 31
     assert len(refused) == 23
     assert {r.message for r in refused} == {"VQ venue hold: position mismatch; not sent"}
 

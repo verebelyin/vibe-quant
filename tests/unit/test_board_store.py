@@ -256,7 +256,8 @@ class _Stub:
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/api/board"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # shutdown() waits for the next poll: the default 0.5 s would be paid by every test
+        threading.Thread(target=self.server.serve_forever, args=(0.005,), daemon=True).start()
 
 
 @pytest.fixture

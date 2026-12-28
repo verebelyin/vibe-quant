@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from tests.unit.test_shadow_tracker import (
     _EPOCH,
     DSL,
@@ -26,7 +27,6 @@ from tests.unit.test_shadow_tracker import (
     build_data,
     install,
 )
-from vibe_quant.api.app import create_app
 from vibe_quant.api.routers import shadow as shadow_router
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.data import catalog as catalog_mod
@@ -79,7 +79,7 @@ async def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setattr(tracker, "DEFAULT_ARCHIVE_PATH", arch)
     monkeypatch.setattr(shadow_router, "_utcnow", lambda: NOW)
     db = tmp_path / "state.db"
-    app = create_app()
+    app = api_app()
     sm = StateManager(db_path=db)
     _ = sm.conn
     real_jobs = BacktestJobManager(db_path=db)

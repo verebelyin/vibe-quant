@@ -17,7 +17,7 @@ import pytest
 import yaml
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery import run as discovery_run
@@ -50,7 +50,7 @@ async def api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[AsyncClient, Path]]:
     db_path = tmp_path / "scratch.db"
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=db_path)
     _ = state.conn
     jobs = BacktestJobManager(db_path=db_path)

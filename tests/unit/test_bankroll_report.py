@@ -19,6 +19,7 @@ import subprocess
 import time
 from array import array
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1186,6 +1187,10 @@ def test_db_scratch_is_per_resolved_db(tmp_path: Path) -> None:
 # --- real spawn pool: worker crash, stop on fence ----------------------------------------
 
 _REAL_EXECUTOR = rep._executor
+#: ``concurrent.futures``' text for a pool whose worker died.
+_DEAD_WORKER = (
+    "A process in the process pool was terminated abruptly while the future was running or pending."
+)
 
 
 def spawn_cell(
@@ -1216,17 +1221,28 @@ def _spawn_world(world: World, monkeypatch: pytest.MonkeyPatch, script: dict[str
     monkeypatch.setenv("BK_SPAWN_DIR", str(world.tmp))
 
 
-@pytest.mark.slow(reason="two reports on a real spawn pool, ~10 worker processes")
+@pytest.mark.slow(reason="a report on a real spawn pool, ~5 worker processes")
 def test_worker_crash_fails_only_its_row(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """C23 for a worker that dies (no Python exception): only that cell's row fails, a
     cell broken alongside it is re-run alone, and serial/parallel rows are identical."""
-    _spawn_world(world, monkeypatch, {"2.0": "die", "0.5": "slow"})
-    reports = []
-    for workers in (2, 1):
+
+    def crash(k: float, overrides: Mapping[str, object]) -> ValidationResult:
+        if k == 2.0:
+            raise BrokenProcessPool(_DEAD_WORKER)
+        return default_cell(k, overrides)
+
+    def report(workers: int) -> dict[str, Any]:
         _r, report_id, _j, code = world.launch({"multiples": [0.5, 1.0, 2.0], "workers": workers})
         row = world.report(report_id)
         assert (code, row["status"]) == (0, "completed"), row["error_message"]
-        reports.append(row["report"])
+        return row["report"]  # type: ignore[no-any-return]
+
+    # serial, one cell in flight: the crash is scripted in-process (no other cell to break)
+    world.engine.script = crash
+    reports = [report(1)]
+    # parallel: a real worker really dies while another cell is in flight with it
+    _spawn_world(world, monkeypatch, {"2.0": "die", "0.5": "slow"})
+    reports.append(report(2))
     assert reports[0]["rows"] == reports[1]["rows"]
     rows = rows_by_k(reports[0])
     assert rows[2.0]["status"] == "failed" and rows[2.0]["eligible"] is False
@@ -1295,15 +1311,15 @@ def _tree_digest(root: Path) -> dict[str, tuple[int, int]]:
     }
 
 
-@pytest.mark.slow(reason="real NT validation run() + two 2-engine reports in fresh processes")
+@pytest.mark.slow(reason="real NT validation run() + a 2-engine report in fresh processes")
 def test_real_report_fresh_process(tmp_path: Path) -> None:
     """A real 1-symbol 4h one-month funded parent (isolated, leverage 50: liquidated).
 
     Fresh CLI processes, spawned workers: every worker opens only the report's archive
     snapshot; the baseline equals the parent's stored headline exactly and the k=1 row is
     that baseline (ineligible ``liquidated``, Kelly not actionable); funding comes from
-    each run (|k=2| > |k=1|); one worker and two workers publish identical rows; the
-    source archive and catalog are unchanged and the scratch root is removed.
+    each run (|k=2| > |k=1|); the source archive and catalog are unchanged and the scratch
+    root is removed. (Serial = parallel rows: test_worker_crash_fails_only_its_row.)
     """
     import hashlib
     import subprocess
@@ -1348,58 +1364,54 @@ def test_real_report_fresh_process(tmp_path: Path) -> None:
     cwd = tmp_path / "cwd"
     cwd.mkdir()
 
-    reports = []
-    for workers in (2, 1):
-        sm = StateManager(db)
-        try:
-            assert sm.get_strategy(sid)["dsl_config"] == RSI_DSL  # type: ignore[index]
-            stored_identity = json.loads(sm.get_backtest_result(run_id)["notes"])  # type: ignore[index]
-            assert hasher(dict(RSI_DSL)) == stored_identity["validation_input"]["dsl_sha256"]
-            report_id, job_id = sm.admit_bankroll_report(
-                run_id, {"multiples": [1.0, 2.0], "workers": workers},
-                dsl_hash=hasher, job_alive=alive, terminate=never_signal,
-            )  # fmt: skip
-        finally:
-            sm.close()
-        conn = get_connection(db)
-        try:
-            run_lifecycle.open_attempt(conn, job_id, "bankroll_report", None, exists=False)
-            conn.commit()
-        finally:
-            conn.close()
-        log = tmp_path / f"connect-{workers}.log"
-        env = {**os.environ, "PYTHONPATH": f"{site}{os.pathsep}{REPO}",
-               "BK_CONNECT_LOG": str(log)}  # fmt: skip
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "vibe_quant.bankroll", "report", "--report-id",
-             str(report_id), "--job-id", str(job_id), "--db", str(db), "--catalog",
-             str(catalog), "--archive", str(archive), "--scratch", str(scratch)],
-            cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    sm = StateManager(db)
+    try:
+        assert sm.get_strategy(sid)["dsl_config"] == RSI_DSL  # type: ignore[index]
+        stored_identity = json.loads(sm.get_backtest_result(run_id)["notes"])  # type: ignore[index]
+        assert hasher(dict(RSI_DSL)) == stored_identity["validation_input"]["dsl_sha256"]
+        report_id, job_id = sm.admit_bankroll_report(
+            run_id, {"multiples": [1.0, 2.0], "workers": 2},
+            dsl_hash=hasher, job_alive=alive, terminate=never_signal,
         )  # fmt: skip
-        out, _ = proc.communicate(timeout=900)
-        assert proc.returncode == 0, out[-4000:]
-        sm = StateManager(db)
-        try:
-            row = sm.get_bankroll_report(report_id)
-        finally:
-            sm.close()
-        assert row is not None and row["status"] == "completed", row
-        reports.append(row["report"])
+    finally:
+        sm.close()
+    conn = get_connection(db)
+    try:
+        run_lifecycle.open_attempt(conn, job_id, "bankroll_report", None, exists=False)
+        conn.commit()
+    finally:
+        conn.close()
+    log = tmp_path / "connect.log"
+    env = {**os.environ, "PYTHONPATH": f"{site}{os.pathsep}{REPO}",
+           "BK_CONNECT_LOG": str(log)}  # fmt: skip
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "vibe_quant.bankroll", "report", "--report-id",
+         str(report_id), "--job-id", str(job_id), "--db", str(db), "--catalog",
+         str(catalog), "--archive", str(archive), "--scratch", str(scratch)],
+        cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )  # fmt: skip
+    out, _ = proc.communicate(timeout=900)
+    assert proc.returncode == 0, out[-4000:]
+    sm = StateManager(db)
+    try:
+        row = sm.get_bankroll_report(report_id)
+    finally:
+        sm.close()
+    assert row is not None and row["status"] == "completed", row
 
-        snapshot_db = report_root(db_scratch(scratch, db), report_id) / "archive.db"
-        opened: dict[int, set[str]] = {}
-        for line in log.read_text().splitlines():
-            pid, path = line.split("\t")
-            opened.setdefault(int(pid), set()).add(path)
-        workers_opened = {p: s for p, s in opened.items() if p != proc.pid}
-        assert len(workers_opened) == 2, opened  # one process per engine run
-        for paths in workers_opened.values():
-            resolved = {Path(x.removeprefix("file:").split("?")[0]).resolve() for x in paths}
-            assert resolved == {snapshot_db.resolve()}, paths
-        assert not report_root(db_scratch(scratch, db), report_id).exists()
+    snapshot_db = report_root(db_scratch(scratch, db), report_id) / "archive.db"
+    opened: dict[int, set[str]] = {}
+    for line in log.read_text().splitlines():
+        pid, path = line.split("\t")
+        opened.setdefault(int(pid), set()).add(path)
+    workers_opened = {p: s for p, s in opened.items() if p != proc.pid}
+    assert len(workers_opened) == 2, opened  # one process per engine run
+    for paths in workers_opened.values():
+        resolved = {Path(x.removeprefix("file:").split("?")[0]).resolve() for x in paths}
+        assert resolved == {snapshot_db.resolve()}, paths
+    assert not report_root(db_scratch(scratch, db), report_id).exists()
 
-    assert reports[0]["rows"] == reports[1]["rows"]
-    report = reports[0]
+    report = row["report"]
     base = report["baseline"]
     assert (base["total_return"], base["max_drawdown"], base["sharpe_ratio"]) == (
         parent.total_return, parent.max_drawdown, parent.sharpe_ratio,

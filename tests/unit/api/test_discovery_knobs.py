@@ -10,8 +10,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from tests.unit.api.test_discovery_concurrency import _LAUNCH_BODY as _BASE_BODY
+from tests.unit.conftest import api_app
 from tests.unit.test_discovery_cli import _seed_chromosome
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.genome import chromosome_to_serializable
@@ -25,7 +25,7 @@ def tmp_db(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 async def client(tmp_db: Path):
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=tmp_db)
     _ = state_mgr.conn
 

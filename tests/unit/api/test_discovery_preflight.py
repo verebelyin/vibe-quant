@@ -17,7 +17,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from tests.unit.api.test_discovery_launch_validation import STOP_CAP_TEXT
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.db.state_manager import StateManager
 
 _RANGES = {
@@ -40,7 +40,7 @@ async def client(
         return None if first is None else (first, datetime(2026, 11, 10, tzinfo=UTC))
 
     monkeypatch.setattr(CatalogManager, "get_bar_date_range", _range)
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=tmp_path / "test.db")
     _ = state.conn
     app.state.state_manager = state

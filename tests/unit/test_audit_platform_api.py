@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from vibe_quant.api import app as app_module
 from vibe_quant.api.app import create_app
 from vibe_quant.api.routers import data as data_router
@@ -42,7 +43,7 @@ def db(tmp_path: Path) -> Path:
 
 @pytest.fixture
 async def client(db: Path) -> AsyncIterator[Client]:
-    app = create_app()
+    app = api_app()
     state = StateManager(db)
     jobs = BacktestJobManager(db)
     ws = ConnectionManager()

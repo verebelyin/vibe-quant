@@ -29,11 +29,11 @@ from typing import TYPE_CHECKING
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from tests.unit.test_audit_paper_api import tmp_db as api_env  # noqa: F401  # fixture
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from tests.unit.test_kill_switch_row import _delete_row
 from tests.unit.test_paper_kill_switch_fail_closed import _RecordGuard
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.schema import SYSTEM_STATE_RESEEDED_REASON
 from vibe_quant.db.state_manager import StateManager
@@ -233,7 +233,7 @@ class _ApiCtx:
 async def api(
     api_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[_ApiCtx]:
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=api_env)
     _ = state.conn  # init schema
     jobs = BacktestJobManager(db_path=api_env)

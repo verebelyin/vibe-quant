@@ -8,7 +8,7 @@ from pathlib import Path  # noqa: TCH003
 import pytest
 from fastapi.testclient import TestClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.strategies.templates._metadata import TEMPLATES
@@ -16,7 +16,7 @@ from vibe_quant.strategies.templates._metadata import TEMPLATES
 
 @pytest.fixture()
 def client(tmp_path: Path) -> Iterator[TestClient]:
-    app = create_app()
+    app = api_app()
     mgr = StateManager(db_path=tmp_path / "test.db")
     _ = mgr.conn
     app.state.state_manager = mgr

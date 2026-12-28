@@ -20,7 +20,7 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.api.routers import discovery as router
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
@@ -163,7 +163,7 @@ async def api_client(
     db_path: Path,
 ) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
     """The real app on a temp DB; job launches return pid 4242 (no subprocess)."""
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=db_path)
     _ = state.conn
     jobs = BacktestJobManager(db_path=db_path)

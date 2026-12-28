@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi.testclient import TestClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.data.archive import RawDataArchive
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     )
     archive.close()
     monkeypatch.setattr("vibe_quant.data.archive.DEFAULT_ARCHIVE_PATH", db)
-    app = create_app()
+    app = api_app()
     app.state.catalog_manager = _FakeCatalog()
     return TestClient(app)
 

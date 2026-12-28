@@ -22,6 +22,7 @@ import pytest
 from vibe_quant.paper.venue_config import classify_symbol_configs
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from decimal import Decimal
 
     from nautilus_trader.model.data import Bar, BarType
@@ -158,3 +159,42 @@ def pass_at_arm(monkeypatch: pytest.MonkeyPatch) -> None:
         venue_pass(self, monkeypatch)
 
     monkeypatch.setattr(PaperTradingNode, "_arm_venue_check", arm_then_pass)
+
+
+#: A timer due this soon can matter to a test that settles a few times in a row.
+_NEAR_TIMER_S = 0.5
+
+
+async def settle(window_s: float = 0.05, clocks: Iterable[Any] = ()) -> None:
+    """``sleep(window_s)`` for a loop that has something to wait for, no wait for one that has not.
+
+    Runs every ready callback to the end (on a slow machine too, where a fixed sleep cuts
+    work off). The real wait stays whenever a timer is due soon, on the loop or on one of
+    the NT ``clocks``: repeated settles then still let an exit or retry timer tick.
+    """
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+
+    async def run_ready() -> None:
+        quiet = 0
+        while quiet < 20:
+            await asyncio.sleep(0)
+            quiet = 0 if loop._ready else quiet + 1  # type: ignore[attr-defined]
+
+    def timer_is_near() -> bool:
+        if any(
+            not t.cancelled() and t.when() - loop.time() < _NEAR_TIMER_S
+            for t in loop._scheduled  # type: ignore[attr-defined]
+        ):
+            return True
+        return any(
+            clock.next_time_ns(name) - clock.timestamp_ns() < _NEAR_TIMER_S * 1e9
+            for clock in clocks
+            for name in clock.timer_names
+        )
+
+    await run_ready()
+    # 2 ms: a thread's result (call_soon_threadsafe) still gets back in
+    await asyncio.sleep(window_s if timer_is_near() else 0.002)
+    await run_ready()

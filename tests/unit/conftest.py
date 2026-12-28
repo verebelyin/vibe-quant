@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import json
 import os
 import signal
@@ -530,6 +531,26 @@ def _stub_launch_data_precheck(
     monkeypatch.setattr(data_precheck, "precheck_screening_data", _noop_data_precheck)
 
 
+@functools.cache
+def _shared_app() -> Any:
+    from vibe_quant.api.app import create_app
+
+    return create_app()
+
+
+def api_app() -> Any:
+    """The real API app, wired by the caller through ``app.state``.
+
+    One app per worker, handed out with empty state: FastAPI resolves every route again for
+    each new app (~0.1 s), and the routes do not differ between tests. One test holds it at a
+    time; a test that needs two apps, or the app's own start-up, calls ``create_app``.
+    """
+    app = _shared_app()
+    app.state._state.clear()
+    app.dependency_overrides.clear()
+    return app
+
+
 @pytest.fixture()
 async def counting_client(tmp_path: Path) -> AsyncIterator[tuple[Any, ...]]:
     """A temp-DB app whose job manager's ``start_job`` is a counting fake."""
@@ -537,13 +558,12 @@ async def counting_client(tmp_path: Path) -> AsyncIterator[tuple[Any, ...]]:
 
     from httpx import ASGITransport, AsyncClient
 
-    from vibe_quant.api.app import create_app
     from vibe_quant.api.ws.manager import ConnectionManager
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.jobs.manager import BacktestJobManager
 
     db = tmp_path / "test.db"
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=db)
     _ = state.conn
     jobs = BacktestJobManager(db_path=db)
@@ -586,12 +606,11 @@ async def open_api(db_path: Path, *, start_job: Any = None) -> AsyncIterator[Pap
     """The API app on ``db_path``; ``start_job`` replaces the job launch."""
     from httpx import ASGITransport, AsyncClient
 
-    from vibe_quant.api.app import create_app
     from vibe_quant.api.ws.manager import ConnectionManager
     from vibe_quant.db.state_manager import StateManager
     from vibe_quant.jobs.manager import BacktestJobManager
 
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=db_path)
     _ = state.conn
     jobs = BacktestJobManager(db_path=db_path)
@@ -621,13 +640,67 @@ class PaperApiRig:
         self.launched: list[list[str]] = []
 
 
+#: The days the context-indicator tests read, each with the taker preflight's one-day margin.
+_AUX_KLINE_DAYS = (("2025-08-28", "2025-08-31"), ("2026-02-28", "2026-03-08"))
+_AUX_KLINE_SYMBOLS = ("BTCUSDT", "ZECUSDT")
+
+
+@pytest.fixture(scope="session")
+def _aux_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Stored rows of the real archive: every funding row, and the 1m klines of a few days.
+
+    The kline lookup loads a symbol's whole history (millions of rows) and reloads it
+    whenever the archive file changes, which the live one does all the time.
+    """
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from vibe_quant.data.archive import RawDataArchive
+
+    source = Path(__file__).resolve().parents[2] / "data" / "archive" / "raw_data.db"
+    if not source.exists():
+        return source  # the tests that need it skip
+    target = tmp_path_factory.mktemp("aux_archive") / "raw_data.db"
+    archive = RawDataArchive(target)
+    _ = archive.conn  # creates the schema
+    archive.close()
+    with contextlib.closing(sqlite3.connect(f"file:{target}", uri=True)) as con:
+        con.execute("ATTACH DATABASE ? AS src", (f"file:{source.resolve()}?mode=ro",))
+
+        def copy(table: str, where: str = "1", params: tuple[object, ...] = ()) -> None:
+            columns = [r[1] for r in con.execute(f"PRAGMA main.table_info({table})")]
+            names = ", ".join(columns)
+            con.execute(
+                f"INSERT INTO main.{table} ({names}) SELECT {names} FROM src.{table} WHERE {where}",
+                params,
+            )
+
+        copy("raw_funding_rates")
+        copy("raw_funding_intervals")
+        for symbol in _AUX_KLINE_SYMBOLS:
+            for days in _AUX_KLINE_DAYS:
+                lo, hi = (
+                    int(datetime.fromisoformat(d).replace(tzinfo=UTC).timestamp()) * 1000
+                    for d in days
+                )
+                copy(
+                    "raw_klines",
+                    "symbol = ? AND interval = '1m' AND open_time >= ? AND open_time < ?",
+                    (symbol, lo, hi),
+                )
+        con.commit()
+    return target
+
+
 @pytest.fixture
-def _aux_data() -> Iterator[None]:
-    """Point aux lookups at the repo catalog/archive and restore the globals after."""
+def _aux_data(_aux_archive: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point aux lookups at the repo catalog and a slice of its archive; restore after."""
     from vibe_quant.dsl import aux_data
 
     repo = Path(__file__).resolve().parents[2]
-    aux_data.configure(repo / "data" / "archive" / "raw_data.db", repo / "data" / "catalog")
+    # an engine run configures the lookups itself, from the default archive path
+    monkeypatch.setattr("vibe_quant.data.archive.DEFAULT_ARCHIVE_PATH", _aux_archive)
+    aux_data.configure(_aux_archive, repo / "data" / "catalog")
     try:
         yield
     finally:

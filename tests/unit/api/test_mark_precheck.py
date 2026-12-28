@@ -29,9 +29,9 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from tests.unit.api.test_liquidation_launch import _PopenPatch
+from tests.unit.conftest import api_app
 from tests.unit.test_bar_windows import _write_bars as _write_rows
 from vibe_quant.api import mark_precheck
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.bar_loader import date_to_ns
 from vibe_quant.data import mark_bars
@@ -97,7 +97,7 @@ def tmp_db(tmp_path: Path) -> Path:
 async def client(
     tmp_db: Path,
 ) -> AsyncIterator[tuple[AsyncClient, StateManager, BacktestJobManager]]:
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=tmp_db)
     _ = state_mgr.conn
 

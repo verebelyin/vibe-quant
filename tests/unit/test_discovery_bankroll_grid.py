@@ -19,13 +19,13 @@ from unittest.mock import patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from tests.unit.discovery_harness import create_discovery_run as _create_discovery_run
 from tests.unit.discovery_harness import run_count as _run_count
 from tests.unit.test_dsr_cumulative_n import _chrom, _fit, _mock_cfg, _series
 from tests.unit.test_multi_seed_grouping import _distant_chrom
 from tests.unit.test_run_discovery import drive_run_discovery
 from vibe_quant.api import mark_precheck
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.bankroll_grid import (
     MAX_CELLS,
@@ -181,7 +181,7 @@ def test_grid_exclusive_with_run_level(
 async def _api(
     db_path: Path, *, fake_start: bool = True
 ) -> AsyncIterator[tuple[AsyncClient, StateManager]]:
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=db_path)
     _ = state_mgr.conn
     job_mgr = BacktestJobManager(db_path=db_path)

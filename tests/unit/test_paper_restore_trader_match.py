@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from tests.unit.conftest import api_app
 from tests.unit.test_audit_paper_api import DSL, tmp_db  # noqa: F401  # fixture
-from vibe_quant.api.app import create_app
 from vibe_quant.api.routers import paper_trading
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
@@ -62,7 +62,7 @@ class Ctx:
 @pytest.fixture()
 async def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ctx]:
     db = tmp_db.__wrapped__(tmp_path, monkeypatch)  # type: ignore[attr-defined]
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=db)
     _ = state.conn
     jobs = BacktestJobManager(db_path=db)

@@ -23,6 +23,7 @@ from httpx import ASGITransport, AsyncClient
 
 from tests.unit.api.test_discovery_promote import _create_discovery_run_with_results as _promote_run
 from tests.unit.api.test_discovery_sizing_api import _stored_params as _child_params
+from tests.unit.conftest import api_app
 from tests.unit.discovery_harness import (
     champion_chromosome,
     champion_fitness,
@@ -31,7 +32,6 @@ from tests.unit.discovery_harness import (
 from tests.unit.discovery_harness import create_discovery_run as _create_discovery_run
 from tests.unit.discovery_harness import run_count as _run_count
 from tests.unit.test_run_discovery import drive_run_discovery
-from vibe_quant.api.app import create_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.discovery.__main__ import main
@@ -312,7 +312,7 @@ def test_cli_bad_margin_limit_fails_before_plan(
 
 @pytest.fixture()
 async def client(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, StateManager]]:
-    app = create_app()
+    app = api_app()
     state_mgr = StateManager(db_path=tmp_path / "test.db")
     _ = state_mgr.conn
 

@@ -29,7 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from vibe_quant.api.app import create_app
+from tests.unit.conftest import api_app
 from vibe_quant.api.ws.manager import ConnectionManager
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.jobs.manager import BacktestJobManager
@@ -425,7 +425,7 @@ def test_screening_free_form_param_fails_run(
 
 @pytest.fixture()
 async def client(tmp_path: Path) -> AsyncIterator[tuple[Any, ...]]:
-    app = create_app()
+    app = api_app()
     state = StateManager(db_path=tmp_path / "test.db")
     _ = state.conn  # init schema
     jobs = BacktestJobManager(db_path=tmp_path / "test.db")

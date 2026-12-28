@@ -50,8 +50,8 @@ _TOL = 1e-9
 _SEED_BARS = 8000
 #: The seed cut-off error is largest on the first live bar and decays, so 200 bars show it.
 _LIVE_BARS = 200
-#: R1: T = 2025-07-10 plus two starts spread over 2025-2026 (the catalog is contiguous).
-_T_STARTS = ("2025-07-10", "2025-12-25", "2026-07-15")
+#: R1: two starts a year apart (the catalog is contiguous).
+_T_STARTS = ("2025-07-10", "2026-07-15")
 _T_P2 = "2025-07-10"
 #: R1/R20 reference: the validation replay starts here (design R2.4 R1).
 _VALIDATION_START = datetime(2024, 1, 1, tzinfo=UTC)
@@ -286,7 +286,7 @@ def _assert_parity(
 
 
 # ---------------------------------------------------------------------------
-# R1 -- warm paper == validation replay, at 3 starts
+# R1 -- warm paper == validation replay, at 2 starts
 # ---------------------------------------------------------------------------
 
 

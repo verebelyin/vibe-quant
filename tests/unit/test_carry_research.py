@@ -1491,21 +1491,20 @@ def test_lagged_rotation_shift_clears_the_signal_days_own_lookahead() -> None:
     assert leaking  # a property that never failed pre-fix would be vacuous
 
 
-@pytest.mark.slow(reason="two real 731-decision lagged evaluates (365-day closes), ~5 s")
 def test_lagged_rotation_null_reports_an_untestable_short_segment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R-c33-3 C9 through the production entry point: a 731-decision book rotates at lag 0
-    (>= 322) but not at lag 365 (needs 1052), so the lagged evaluate reports
+    """R-c33-3 C9 through the production entry point: a 396-decision book rotates at lag 0
+    (>= 322) but not at lag 60 (needs 442), so the lagged evaluate reports
     p_value/null_percentile/p_value_pre_cost None (fail closed) and counts the segment
     degenerate; the same book unlagged reports all three, and its own stats rotate."""
-    start, end, lag = "2023-06-01", "2025-06-01", 365
+    start, end, lag = "2024-05-01", "2025-06-01", 60
     inputs = _lagged_trend_inputs(
         tmp_path, monkeypatch, start=start, end=end, lag=lag, name="c9short.db"
     )
     family = research.load_family(_family_file(tmp_path / "f.json", 4, [inputs.spec.arm_hash()]))
     days = inputs.decisions
-    assert len(days) == 731
+    assert len(days) == 396
     assert len(research._segments(research.signal_table(inputs, 0)[0])) == 1
     assert len(research._segments(research.signal_table(inputs, lag)[0])) == 1
 
@@ -1575,23 +1574,22 @@ def _captured_min_shifts(
     return seen
 
 
-@pytest.mark.slow(reason="two real 1096-decision evaluates with a 365-day lag, ~4 s")
 def test_lagged_evaluate_forwards_the_lag_into_the_rotation_minimum(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R-c33-3 C9: ``evaluate`` passes ``min_shift = ROTATION_MIN_SHIFT + signal_lag_days``
     to BOTH null passes' ``rotate_table`` calls, so a lagged table rotates clear of the
-    lookahead of the signal day it actually carries. Lag 0 keeps today's 161; lag 365
-    gives 526 -- literal values, the same book, two unrelated lags."""
+    lookahead of the signal day it actually carries. Lag 0 keeps today's 161; lag 60
+    gives 221 -- literal values, the same book, two unrelated lags."""
     inputs = _lagged_trend_inputs(
-        tmp_path, monkeypatch, start="2022-06-01", end="2025-06-01", lag=0, name="c9fwd.db"
+        tmp_path, monkeypatch, start="2024-03-01", end="2025-06-01", lag=0, name="c9fwd.db"
     )
     assert (
         _captured_min_shifts(inputs, monkeypatch, tmp_path, 0) == [research.ROTATION_MIN_SHIFT] * 4
     )
     assert (
-        _captured_min_shifts(inputs, monkeypatch, tmp_path, 365)
-        == [research.ROTATION_MIN_SHIFT + 365] * 4
+        _captured_min_shifts(inputs, monkeypatch, tmp_path, 60)
+        == [research.ROTATION_MIN_SHIFT + 60] * 4
     )
 
 

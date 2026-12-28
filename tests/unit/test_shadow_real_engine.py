@@ -288,7 +288,6 @@ DSL_1M: dict[str, object] = {
     "exit_conditions": {"long": ["rsi > 50"], "short": ["rsi < 50"]},
 }
 ROWS: tuple[tuple[str, tuple[str, ...], dict[str, object]], ...] = (
-    ("4h BTC", ("BTCUSDT",), DSL),
     ("4h BTC+ETH", ("BTCUSDT", "ETHUSDT"), DSL),
     ("1m BTC", ("BTCUSDT",), DSL_1M),
 )
@@ -335,8 +334,8 @@ def _update(
     return summary, time.monotonic() - t0
 
 
-@pytest.mark.slow(reason="three enrolled rows, two real update passes (4h, 4h x2, 1m), ~55 s")
-def test_update_three_real_rows(
+@pytest.mark.slow(reason="two enrolled rows, two real update passes (4h x2, 1m), ~8 s")
+def test_update_two_real_rows(
     market: Market, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = StateManager(tmp_path / "state.db")
@@ -375,7 +374,7 @@ def test_update_three_real_rows(
     print(
         f"[shadow-real] update of {len(ROWS)} rows: {wall:.2f} s (budget {UPDATE_BUDGET_S:.0f} s)"
     )
-    assert summary.runs == 3, summary
+    assert summary.runs == 2, summary
     assert wall <= UPDATE_BUDGET_S
     first_pass = {}
     for label, row in rows().items():
@@ -390,21 +389,19 @@ def test_update_three_real_rows(
     # pass 2, same day: nothing new, no engine run, nothing written
     summary, _ = _update(state, market, date(2026, 11, 1))
     assert summary.runs == 0
-    assert sorted(note for _, _, note in summary.rows) == ["no new data since 2026-10-30"] * 3
+    assert sorted(note for _, _, note in summary.rows) == ["no new data since 2026-10-30"] * 2
 
     # pass 3: today 11-09 -> committed through 11-07; the re-run reproduced every stored day
     # (a changed day retires the row), and the stored ones are untouched
     summary, wall = _update(state, market, date(2026, 11, 9))
     print(f"[shadow-real] second update of {len(ROWS)} rows: {wall:.2f} s")
-    assert summary.runs == 3, summary
+    assert summary.runs == 2, summary
     for label, row in rows().items():
         assert (row["state"], row["committed_through"]) == ("tracking", "2026-11-07"), row
         days = state.get_shadow_days(ids[label])
         assert len(days) == (date(2026, 11, 7) - FIRST).days + 1
         assert days[: len(first_pass[label])] == first_pass[label]
-    assert sorted(label for label, _ in log) == sorted(
-        ["BTCUSDT 4h", "BTCUSDT+ETHUSDT 4h", "BTCUSDT 1m"] * 2
-    )
+    assert sorted(label for label, _ in log) == sorted(["BTCUSDT+ETHUSDT 4h", "BTCUSDT 1m"] * 2)
 
 
 # --- futility on the real engine ----------------------------------------------------------

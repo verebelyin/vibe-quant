@@ -28,6 +28,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 STEPS = ("S1", "S2", "S3", "S4", "LEAKS")
@@ -182,9 +183,9 @@ def run_rev(repo: Path, rev: str) -> dict[str, dict[str, object]]:
     raise RuntimeError(f"child for {rev} produced no result (rc={proc.returncode}):\n{tail}")
 
 
-def compare(results: dict[str, dict[str, dict[str, object]]]) -> list[str]:
-    revs = list(results)
-    return [s for s in STEPS if any(results[r][s] != results[revs[0]][s] for r in revs[1:])]
+def compare(results: list[tuple[str, dict[str, dict[str, object]]]]) -> list[str]:
+    first = results[0][1]
+    return [s for s in STEPS if any(record[s] != first[s] for _, record in results[1:])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -198,15 +199,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="also print the raw records")
     args = parser.parse_args(argv)
     repo = Path(args.repo)
-    results: dict[str, dict[str, dict[str, object]]] = {}
-    for rev in args.rev:
+    # one entry per --rev, not per name: a rev given twice is two runs, compared
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [(rev, pool.submit(run_rev, repo, rev)) for rev in args.rev]
+    results = []
+    for rev, run in runs:
         try:
-            results[rev] = run_rev(repo, rev)
+            results.append((rev, run.result()))
         except (RuntimeError, subprocess.CalledProcessError) as exc:
             print(f"{rev}: {exc}", file=sys.stderr)
             return 2
     for step in STEPS:
-        for rev, record in results.items():
+        for rev, record in results:
             print(f"{step} {rev}: {json.dumps(record[step], sort_keys=True)}")
     differing = compare(results)
     for step in STEPS:
