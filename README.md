@@ -50,12 +50,12 @@
 * **Binance Futures:** Full USDⓈ-M Perpetual support via NautilusTrader adapter.
 * **Ethereal DEX:** Custom adapter with **EIP-712** signed authentication.
 * **Paper Trading:** NautilusTrader `TradingNode` on Binance testnet — **zero code changes** from backtest to live.
-* **Bankroll Management:** Kelly Criterion, Fixed Fractional, and ATR volatility sizing (pluggable `PositionSizer` modules).
+* **Bankroll Management:** Fixed Fractional and ATR volatility sizing (`sizing_mode`), a margin limit, and a sizing report per validation run.
 
 ### 🧬 Automated Strategy Discovery
 * **Genetic/Evolutionary Optimization** — automatically discovers indicator combos.
 * **Strategy genome** — chromosomes of (indicator, parameter, condition) genes.
-* **Multi-objective fitness** — Pareto ranking on Sharpe, MaxDD, Profit Factor with complexity penalty.
+* **Multi-objective fitness** — one score from Sharpe, MaxDD and Profit Factor with a complexity penalty.
 * **Overfitting-aware** — DSR correction for total candidates tested, WFA required for final promotion.
 
 ### 📊 Dashboard & Analytics
@@ -63,7 +63,7 @@
 * Visual strategy editor with YAML sync, split view, and 6-step wizard
 * Equity curves, drawdown charts, trade distribution, Pareto scatter, performance radar
 * Real-time WebSocket dashboards for discovery and paper trading
-* Multi-run comparison, CSV/JSON export, auto-save notes
+* CSV/JSON export, auto-save notes
 * Code-split bundle: 87KB initial load, lazy-loaded routes
 
 ---
@@ -205,7 +205,6 @@ vibe_quant/
 ├── screening/      # Parameter sweep pipeline (multiprocessing)
 ├── validation/     # Full-fidelity backtesting (custom fills, latency)
 ├── overfitting/    # DSR, Walk-Forward, Purged K-Fold filters
-├── risk/           # Position sizing, risk actors, circuit breakers
 ├── discovery/      # Genetic/evolutionary strategy optimizer
 ├── paper/          # Paper trading on Binance testnet
 ├── ethereal/       # Ethereal DEX adapter (EIP-712)

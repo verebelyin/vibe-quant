@@ -44,7 +44,7 @@ Each criterion: MET / NOT MET / UNTESTED with file:line. Flag anything the spec 
   - Side-effect order (write then alert): one ordered trace of full event tuples, success and failure paths.
   - DB migration adding a column: seed a populated legacy row first; its fields survive and the new nullable column stays SQL NULL.
   - "No secret in logs": assert on formatted `caplog.text` incl. tracebacks and chained exceptions, with a failing alert callback during a secret-bearing exception.
-- **Repo traps** (CLAUDE.md): `data_cls` as a string, engine reuse without `retain_log_guard`, unknown fields forwarded to NT StrategyConfig, f-string SQL, SQLite without WAL, `pandas-ta`, edits under `api/generated/`.
+- **Repo traps** (CLAUDE.md): `data_cls` as a string, unknown fields forwarded to NT StrategyConfig, f-string SQL, SQLite without WAL, `pandas-ta`, edits under `api/generated/`.
 - **Semantics drift**: any change that can move screening/validation/discovery numbers without an exactness proof or an explicit semantics-break note.
 - **Reachability**: every changed UI component is mounted (`rg` its import up to a route); every changed function has a live caller; a criterion met in dead code is NOT MET. For "NaN/inf can reach X", trace the upstream normalization first. A red run that is only a collection error is not regression evidence.
 - **Tests have teeth**: each test must fail if the feature is removed. Optional, only on money code (below) `exactness_239.py` does not cover: `scripts/agents/mutate.py --rev <head sha> --file F --old 'x' --new 'y' -- <targeted test cmd>`, at most 2 mutants. KILLED means an outcome assertion failed; a syntax, import or collection error is an invalid probe.

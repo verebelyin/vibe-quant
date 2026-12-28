@@ -69,8 +69,8 @@
 │  Event-driven backtesting | Realistic execution simulation              │
 │  Custom FillModel | LatencyModel (ticks) | Fees + Funding | Liquidation │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  Position Sizing Module  │  Risk Management Module  │  Event Logger     │
-│  (Kelly/FF/ATR)          │  (Strategy + Portfolio)   │  (Structured JSON)│
+│  Position Sizing         │  Risk Management         │  Event Logger     │
+│  (FF/ATR)                │  (margin limit, guard)   │  (Structured JSON)│
 └────────┬────────────────────────┬───────────────────────────────────────┘
          │                        │
          ▼                        ▼
@@ -88,9 +88,9 @@
 
 1. **Single-engine, two-tier fidelity**: NautilusTrader for both screening (simplified execution, parallel parameter sweeps) and validation (realistic fills, own-1m-detail-bar order release, full cost modeling; latency presets apply to tick data only). One engine means leverage and funding rates are always modeled; liquidation is an opt-in per-run overlay for screening, validation and discovery (OFF by default, §7).
 2. **Single source of truth**: Strategy logic defined once in a declarative DSL, auto-translated to NautilusTrader Strategy subclasses. DSL supports multi-timeframe conditions, time-based filters, and position management.
-3. **Separation of concerns**: Strategy signals are decoupled from position sizing, risk management, and execution. Each is a pluggable module.
+3. **Separation of concerns**: Strategy signals are decoupled from position sizing, risk limits, and execution: the same strategy runs with different settings of each.
 4. **Incremental complexity**: Start with manual strategies and parameter sweeps. Build toward automated strategy discovery with genetic optimization.
-5. **Defense in depth**: Multi-layer overfitting prevention with toggleable filters. Dual-level risk circuit breakers (strategy + portfolio).
+5. **Defense in depth**: Multi-layer overfitting prevention with toggleable filters. Risk limits: a margin limit in every tier, circuit breakers in paper.
 6. **Data reproducibility**: Raw downloaded historical data is archived in SQLite so backtests can be replicated from the original source data at any time.
 
 ### Portfolio strategies: funding carry (backtest only)
@@ -132,7 +132,7 @@ python -m vibe_quant.portfolio evaluate --symbols BTCUSDT ETHUSDT SOLUSDT BNBUSD
 | **Market Data Storage** | NautilusTrader ParquetDataCatalog | Native integration, DataFusion queries, Parquet files |
 | **Raw Data Archive** | SQLite (separate DB) | Immutable archive of downloaded CSV/API data for reproducibility |
 | **State Storage** | SQLite (WAL mode) | Strategy configs, backtest results, trade logs. Zero infrastructure |
-| **Query Layer** | DuckDB | Ad-hoc analytics on Parquet + SQLite. Research queries |
+| **Query Layer** | DuckDB (`uv run --with duckdb`, not a project dependency) | Ad-hoc analytics on Parquet + SQLite. Research queries |
 | **Dashboard** | React + Vite SPA (`frontend/`) on a FastAPI backend (`vibe_quant/api/`) | Interactive UI, API client generated from the OpenAPI schema, backtest management |
 | **Alerts** | Telegram Bot API | Mobile push notifications for errors and circuit breakers |
 | **Logging** | Structured JSON (stdlib logging) | Queryable event logs with DuckDB |
@@ -175,8 +175,8 @@ This is the standard and accepted way to use LGPL libraries from MIT-licensed pr
 - DSL-to-NautilusTrader Strategy code generator
 - Screening pipeline with parallel parameter sweeps (multiprocessing)
 - Overfitting prevention pipeline (Walk-Forward, DSR, Purged K-Fold)
-- Position sizing modules (Kelly Criterion, Fixed Fractional, ATR-based)
-- Portfolio-level risk management and circuit breakers
+- Position sizing (Fixed Fractional, ATR-based)
+- Margin limit and paper-trading circuit breakers
 - React dashboard on a FastAPI backend (lifecycle management)
 - Telegram alert system
 - Data ingestion pipeline (Binance bulk download) with raw data archival
@@ -194,7 +194,7 @@ This is the standard and accepted way to use LGPL libraries from MIT-licensed pr
 | Strategy format | Declarative DSL | Single source auto-translates to NautilusTrader Strategy, UI form generation |
 | DSL expressiveness | Indicator + Condition + Action + Multi-TF + Time Filters + Position Mgmt | Covers most crypto perp futures strategies; multi-timeframe confirmation is essential |
 | Technical indicators | pandas-ta-classic + NautilusTrader built-in | pandas-ta-classic is community-maintained with CI/CD; NautilusTrader has Rust-native indicators for core TA |
-| Position sizing | Separate pluggable modules | Same strategy can run with different sizing without code changes |
+| Position sizing | Run setting (`sizing_mode`) | Same strategy can run with different sizing without code changes |
 | Data storage | NautilusTrader ParquetDataCatalog + raw data archive | Native NT integration; raw CSV/API data archived in SQLite for reproducibility |
 | State storage | SQLite (WAL mode) | Zero infrastructure for single-user MVP, WAL enables concurrent read/write from dashboard + backtests |
 | Dashboard | React SPA + FastAPI | Full lifecycle management (launch, configure, results), auto-generated forms |
@@ -375,9 +375,6 @@ CREATE TABLE raw_dvol (
     downloaded_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY(currency, resolution_s, open_time)
 ) WITHOUT ROWID;
-
-CREATE INDEX idx_raw_klines_symbol_time ON raw_klines(symbol, interval, open_time);
-CREATE INDEX idx_raw_funding_symbol_time ON raw_funding_rates(symbol, funding_time);
 ```
 
 ### Data Ingestion Pipeline
@@ -486,7 +483,7 @@ CREATE TABLE backtest_runs (
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL,
     parameters JSON NOT NULL,               -- Actual params used for this run
-    latency_preset TEXT,                    -- 'co_located', 'domestic', 'international', 'retail', 'custom'
+    latency_preset TEXT,                    -- 'co_located', 'domestic', 'international', 'retail'
     status TEXT DEFAULT 'pending',           -- pending, running, completed, failed
     pid INTEGER,                            -- OS process ID for job management
     heartbeat_at TEXT,                      -- Last heartbeat timestamp
@@ -1011,7 +1008,7 @@ LATENCY_PRESETS = {
 }
 ```
 
-The dashboard exposes latency preset selection as a dropdown, with a "custom" option for manual nanosecond configuration.
+The dashboard exposes latency preset selection as a dropdown.
 
 **Order release (2026-10-10):** bar backtests do not use `LatencyModel` — it releases queued orders venue-wide, so in a multi-symbol run a later symbol filled at the signal bar close and inflated the result. Each compiled strategy instead queues orders in a per-instrument outbox and releases them on its own next price update: validation on the instrument's next 1m detail bar (`command_release="bar"`), screening on the instrument's own fill ticks (§6). With gaps in the 1m data, release waits for the next own tick.
 
@@ -1099,7 +1096,7 @@ A third run-level setting is a **limit on margin in use**, not a sizing rule:
 
 Off (absent) the limit reads nothing, so a run without it is byte-identical to before. In **backtests** every item uses the run leverage (`parameters.leverage`). In **paper/live** each item uses the leverage the venue **confirmed** for its symbol (`account.leverage(instrument_id)`, from the venue's `symbolConfig`); an entry whose symbol has no confirmed leverage is **refused** (fail closed), and the requested leverage is not a substitute. Pending orders count **once**, as the union by `client_order_id` of NT's open and inflight orders (Nautilus reports `PENDING_CANCEL`/`PENDING_UPDATE` in both), including entries the guard already admitted that are not yet open. Paper always runs with a limit (default **0.5**); a backtest or discovery run without `max_margin_pct` has none.
 
-**Margin-limit accounting:** validation records `notes.margin_limit = {max_margin_pct, refused_entries}` (a walk-forward run sums its windows' counts); screening applies the same rule but only logs the refused count (no per-row column); the results chip shows `· Max margin 50%` for every run type, plus `· N entries refused` for a validation run.
+**Margin-limit accounting:** validation records `notes.margin_limit = {max_margin_pct, refused_entries}`; screening applies the same rule but only logs the refused count (no per-row column); the results chip shows `· Max margin 50%` for every run type, plus `· N entries refused` for a validation run.
 
 The launch check only requires `max_position_pct <= leverage` (the run's `parameters.leverage`, default 10). Binance notional brackets are **not** enforced: equity 10,000 × cap 125 = 1.25M BTC notional sits in the 800k–3M bracket (max 75x) while the run's leverage is 125 — a backtest fills it, Binance would reject.
 
@@ -1279,20 +1276,7 @@ overfitting:
 
 ## 9. Risk Management
 
-### Architecture: Separate Pluggable Modules
-
-Risk management is decoupled from strategy logic. Three module types attach to any strategy at deployment time:
-
-#### 1. Position Sizing Module
-
-```yaml
-# sizing_config.yaml
-method: fixed_fractional
-config:
-  risk_per_trade: 0.02            # 2% of balance per trade
-  max_position_pct: 0.5           # cap: 0.5 x balance per symbol (run default)
-  max_leverage: 10
-```
+### Position Sizing
 
 The run-level sizing implemented today is the min(risk, cap) rule (defaults: 2% risk per trade, 0.5 × balance cap per symbol) — see [§ Position sizing](#position-sizing).
 
@@ -1303,50 +1287,11 @@ The run-level sizing implemented today is the min(risk, cap) rule (defaults: 2% 
 | `risk` (default) | `position = min(balance * risk_pct / (entry - stop_loss), cap)` | Fixed fractional on the strategy's own stop |
 | `atr` | `position = min(balance * risk_pct / (ATR * multiplier), cap)` | Volatility-adaptive sizing (backtests; paper refuses it until reviewed) |
 
-Not implemented: Kelly (`vibe_quant/risk/sizing.py` has an unwired `KellySizer`; 37–110 trades per strategy give noisy win-rate inputs and Kelly over-bets on noise), signal-strength sizing (more tunable parameters, needs its own blind test), and a portfolio-heat limit (the margin limit is the only cross-position check).
+Not implemented: Kelly (37–110 trades per strategy give noisy win-rate inputs and Kelly over-bets on noise), signal-strength sizing (more tunable parameters, needs its own blind test), and a portfolio-heat limit (the margin limit is the only cross-position check).
 
-#### 2. Strategy-Level Risk Module
+### Circuit Breakers
 
-```yaml
-# strategy_risk_config.yaml
-strategy_level:
-  max_drawdown_scale_pct: 0.10    # Scale to 50% size at 10% DD
-  max_drawdown_halt_pct: 0.15     # Halt strategy at 15% DD
-  max_daily_loss_pct: 0.02        # 2% daily loss limit
-  max_consecutive_losses: 10      # Halt after 10 consecutive losses
-  cooldown_after_halt_hours: 24   # Wait 24h before resuming
-```
-
-#### 3. Portfolio-Level Risk Module
-
-```yaml
-# portfolio_risk_config.yaml
-portfolio_level:
-  max_portfolio_drawdown_pct: 0.20    # Global halt at 20% portfolio DD
-  max_portfolio_daily_loss_pct: 0.05  # 5% daily portfolio loss limit
-  max_total_exposure_pct: 0.50        # Max 50% of equity in positions
-  max_correlated_exposure_pct: 0.30   # Max 30% in correlated positions
-```
-
-### Circuit Breaker Flow
-
-```
-New order signal from strategy
-    │
-    ├── Strategy-level check: Is this strategy halted? Daily loss exceeded?
-    │   → If halted: reject order, log reason
-    │
-    ├── Position sizing: Calculate size based on configured method
-    │   → Apply drawdown scaling factor
-    │
-    ├── Portfolio-level check: Total exposure OK? Portfolio DD OK?
-    │   → If breached: reject order, send Telegram alert
-    │
-    ├── NautilusTrader RiskEngine: Max notional, order rate limits
-    │   → Built-in checks
-    │
-    └── Submit order to execution engine
-```
+Paper trading enforces them in one place, the `TradingGuard` (`vibe_quant/paper/guard.py`): max drawdown, daily loss (until the next UTC day) and consecutive losses halt the session; the open-position count and the margin limit refuse the entry. Halts and restarts: [§11](#11-paper-trading--live-execution). Backtests enforce the margin limit only. There is no separate strategy- or portfolio-level risk actor (the unwired drafts were removed on 2026-12-27).
 
 ---
 
@@ -1379,7 +1324,7 @@ Tab 2: Backtests
 │   ├── Select candidates from sweep results
 │   ├── Configure sizing module
 │   ├── Configure risk module
-│   ├── Select latency preset (co-located / domestic / international / retail / custom)
+│   ├── Select latency preset (co-located / domestic / international / retail)
 │   └── [Run Validation] button → background subprocess
 └── Active jobs (status polling, progress bars, kill button)
 
@@ -1393,7 +1338,6 @@ Tab 3: Results
 │   ├── Trade distribution histogram
 │   ├── Trade log table (entry, exit, P&L, fees, funding, reason)
 │   └── Key metrics: Return, Sharpe, Sortino, Calmar, MDD, WR, PF
-├── Strategy comparison (side-by-side metrics)
 └── Overfitting filter results (which filters passed/failed)
 
 Tab 4: Data
@@ -1519,7 +1463,6 @@ Every significant event is logged as a JSON line. A validation run writes `logs/
 
 ```json
 {"ts": "2025-01-15T10:30:00.123Z", "event": "SIGNAL", "strategy": "rsi_mean_reversion_mtf", "symbol": "BTCUSDT-PERP", "direction": "LONG", "context": {"rsi": 28.5, "rsi_1h": 45.2, "ema_trend_4h": 42100}}
-{"ts": "2025-01-15T10:30:00.125Z", "event": "TIME_FILTER", "result": "PASS", "session": "08:00-20:00 UTC", "funding_check": "OK"}
 {"ts": "2025-01-15T10:30:00.126Z", "event": "ORDER", "order_id": "O-001", "type": "MARKET", "side": "BUY", "quantity": 0.05, "sizing_method": "fixed_fractional", "risk_pct": 0.02}
 {"ts": "2025-01-15T10:30:00.200Z", "event": "FILL", "order_id": "O-001", "fill_price": 42150.5, "slippage_bps": 1.2, "fee": 0.842, "latency_ms": 20}
 {"ts": "2025-01-15T10:30:00.201Z", "event": "POSITION_OPEN", "symbol": "BTCUSDT-PERP", "side": "LONG", "entry_price": 42150.5, "quantity": 0.05, "leverage": 10, "initial_margin": 210.75, "liquidation_price": 38150.2}
@@ -1556,7 +1499,7 @@ Unit Tests (fast, many)
 ├── DSL multi-TF condition parser
 ├── DSL time filter parser
 ├── DSL-to-NautilusTrader code generator
-├── Position sizing calculations (Kelly, FF, ATR)
+├── Position sizing calculations (FF, ATR)
 ├── Fee calculations (maker/taker with various tiers)
 ├── Slippage model calculations
 ├── Funding rate accrual
@@ -1601,7 +1544,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 ### Deliverables
 
 1. **Project structure and dependencies**
-   - `pyproject.toml` with `uv`: NautilusTrader, pandas-ta-classic, FastAPI, DuckDB
+   - `pyproject.toml` with `uv`: NautilusTrader, pandas-ta-classic, FastAPI
    - Package structure: `vibe_quant/` with submodules (data, dsl, screening, validation, risk, api)
    - Development tooling: pytest, ruff, mypy
    - Update devcontainer if needed
@@ -1710,20 +1653,15 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 1. **Validation venue configuration**
    - Custom `FillModel`: volume-based slippage with square-root market impact
    - Fee model: Binance VIP0 maker 0.02% / taker 0.05% (`vibe_quant/fees.py`)
-   - `LatencyModelConfig` with presets, tick data only (co-located, domestic, international, retail, custom)
+   - `LatencyModelConfig` with presets, tick data only (co-located, domestic, international, retail)
    - Venue config: BINANCE, NETTING, MARGIN, starting balance, leverage
    - Funding rate integration: subscribe to `FundingRateUpdate`, accrue per 8h period
 
-2. **Position sizing modules**
-   - `FixedFractionalSizer(PositionSizer)`: risk_per_trade, max_position_pct
-   - `KellySizer(PositionSizer)`: win_rate, avg_win, avg_loss, kelly_fraction
-   - `ATRSizer(PositionSizer)`: risk_per_trade, atr_multiplier
-   - All enforce max leverage and max position limits
+2. **Position sizing**
+   - `sizing_mode` run setting: `risk` (fixed fractional) or `atr`, both under the max position and max leverage caps
 
-3. **Risk management modules**
-   - Strategy-level `RiskActor(Actor)`: monitors per-strategy equity, drawdown, daily loss
-   - Portfolio-level `PortfolioRiskActor(Actor)`: monitors total equity, total exposure
-   - Circuit breaker actions: cancel orders, set trading state to HALTED, log event
+3. **Risk limits**
+   - Margin limit in backtests; circuit breakers in the paper `TradingGuard` ([§9](#9-risk-management))
 
 4. **Validation runner**
    - CLI: `python -m vibe_quant.validation run --run-id 42`
@@ -1734,10 +1672,8 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
    - Writes structured event log
 
 5. **Screening-to-validation consistency check**
-   - Compare screening results vs validation results for same parameters
-   - Report: which candidates improved/degraded when moving to full-fidelity execution
+   - Every validation run compares itself with its screening result for the same parameters (`vibe_quant/validation/consistency.py`) and stores the verdict in `notes.consistency`
    - Expected: validation results generally worse due to realistic fills, order-release timing, and slippage (latency preset applies to tick data only)
-   - Flag candidates that degrade > 50% as "execution-sensitive"
 
 ### Acceptance Criteria
 
@@ -1821,7 +1757,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
    - Overfitting filter toggles (checkboxes for DSR, WFA, PKFOLD)
    - Sizing module selector (dropdown of presets)
    - Risk module selector (dropdown of presets)
-   - Latency preset selector (co-located / domestic / international / retail / custom)
+   - Latency preset selector (co-located / domestic / international / retail)
    - [Run Screening] and [Run Validation] buttons
    - Active jobs list with status, progress, heartbeat indicator, and [Kill] button
 
@@ -1837,7 +1773,6 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
      - Key metrics panel (Return, Sharpe, Sortino, Calmar, MDD, WR, PF)
      - Cost breakdown (total fees, funding, slippage)
      - Overfitting filter results (pass/fail badges per filter)
-   - Strategy comparison: select 2-3 results, side-by-side metrics
 
 4. **Data management tab**
    - Catalog status: symbols, date ranges, bar counts per timeframe
@@ -1849,7 +1784,7 @@ Maintain a small set of backtest runs with pre-computed expected results for reg
 5. **Settings tab**
    - Sizing module CRUD (create/edit presets)
    - Risk module CRUD (create/edit presets)
-   - Latency model presets (view defaults, create custom)
+   - Latency model presets (view defaults)
    - Overfitting filter default configuration
    - Telegram bot token configuration
    - System info (NautilusTrader version, catalog size, SQLite stats)
@@ -2066,7 +2001,7 @@ All architecture decisions were made through a structured interview process and 
 | 17 | Timeframes | Pre-computed multi-TF | 1m, 5m, 15m, 1h, 4h in catalog; strategies subscribe as needed |
 | 18 | Observability | Structured JSON event log | Queryable with DuckDB; strategy context included |
 | 19 | DSL expressiveness | Indicator + Condition + Action + Multi-TF + Time Filters | Multi-TF confirmation and session filters essential for crypto perp futures |
-| 20 | Position sizing | Separate pluggable modules | Same strategy, different sizing; decoupled |
+| 20 | Position sizing | Run setting (`sizing_mode`) | Same strategy, different sizing; decoupled |
 | 21 | Screening ranking | Multi-metric Pareto front (3 objectives) | Tractable frontier size; shows meaningful trade-offs |
 | 22 | Order types | Market entries + limit SL/TP | Taker fills on entry, maker on SL/TP; common pattern |
 | 23 | Version management | Pin major.minor | Accept patches for bugfixes; test before upgrades |

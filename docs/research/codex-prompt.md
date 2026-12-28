@@ -19,7 +19,7 @@ User wants "real use cases" privileged: evidence-backed, complete posts jump the
 
 1. `vibe_quant/research/schema.py` — `ExtractionResult` dataclass: add both fields.
 2. `vibe_quant/research/extractor.py` — extend `_build_system_prompt()` JSON contract to require both fields on every finding (parsed and skipped); parse them in `_finding_to_result` / `_single` with defensive coercion (missing/invalid → None, never crash).
-3. `vibe_quant/db/schema.py` — add columns to `research_extractions` via `_migrate_add_columns` list; bump `SCHEMA_VERSION`. Follow the existing idempotent ALTER pattern.
+3. `vibe_quant/db/schema.py` — add columns to `research_extractions` via `migrate_add_columns` list; bump `SCHEMA_VERSION`. Follow the existing idempotent ALTER pattern.
 4. Persistence layer (find where `research_extractions` rows are INSERTed — likely `vibe_quant/db/state_manager.py`) — write both fields.
 5. `vibe_quant/api/schemas/research.py` + `vibe_quant/api/routers/research.py` — expose both fields in extraction responses; add a sort option so items can be ordered by credibility (evidence_level rank desc, then completeness desc). Follow existing sort/filter param patterns in that router.
 6. Frontend: regenerate the orval client (start backend or use the documented flow: dump openapi.json + `cd frontend && pnpm generate-api`), then show both fields in `frontend/src/components/research/ExtractionCard.tsx` and make the research list sortable by credibility (see `frontend/src/routes/research.tsx`). TypeScript: never use `any`; prefer `unknown` if a top type is unavoidable.

@@ -55,7 +55,6 @@ from the other tier, and do not copy it.
 | `dsl` | strategy schema, indicators and plugins, compiler | `schema.py`, `compiler.py`, `plugins/README.md` |
 | `jobs` | subprocesses with PID and heartbeat | `manager.py` |
 | `logging`, `alerts` | event files, Telegram | `writer.py`, `telegram.py` |
-| `risk` | position sizing, risk actors | `sizing.py` |
 | `screening` | parameter sweeps with simplified fills | `pipeline.py`, `nt_runner.py` |
 | `validation` | full-fidelity backtests | `runner.py`, `extraction.py`, `funding.py` |
 | `overfitting` | DSR, walk-forward, purged k-fold | `pipeline.py` |
