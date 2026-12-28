@@ -135,10 +135,6 @@ def events(bar_data: dict[str, np.ndarray]) -> list[tuple[int, str, str]]:
     atr = _rma(_true_range(high, low, close), PERIOD)
     mavg = _ema(src, MA_PERIOD)
     pmax = _pmax(mavg, atr, MULTIPLIER)
-    hidden = ~np.isfinite(mavg) | ~np.isfinite(atr)
-    pmax[hidden] = math.nan
-    mavg = mavg.copy()
-    mavg[hidden] = math.nan
 
     long_entry = _cross_up(mavg, pmax)
     short_entry = _cross_dn(mavg, pmax)

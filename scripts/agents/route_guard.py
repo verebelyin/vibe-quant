@@ -155,10 +155,6 @@ def decision(payload: Any) -> Verdict:
             f"route_guard: brief {job / 'prompts' / f'{ident}.md'} does not exist "
             "(did mkbrief fail?). Render it with mkbrief --route first.",
         )
-    if tool == _DELEGATE:
-        request = tool_input.get("clientRequestId")
-        if isinstance(request, str) and request:
-            ident = request
     stored = recorded(record_path(job, ident))
     if stored is None:
         return Verdict(0)

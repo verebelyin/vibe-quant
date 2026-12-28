@@ -227,7 +227,7 @@ _INPUT_CODE_SUFFIXES = (".py", ".ts", ".tsx")
 _INPUT_MIN_ROWS = 3
 # Code that places or cancels orders. Its reviews ran 6-8 rounds when the brief left the edge
 # cases to the reviewer, so the brief lists them first (user decision 2026-12-26).
-_ORDER_CODE = ("vibe_quant/paper/", "vibe_quant/ethereal/", "vibe_quant/risk/")
+_ORDER_CODE = ("vibe_quant/paper/", "vibe_quant/ethereal/")
 _CASE_HEADER_RE = re.compile(r"\b(?:case|input|state|event|situation|when)\b", re.IGNORECASE)
 _CASE_MIN_ROWS = 5
 # One fix task holds at most this many findings: 12 in one took 122 minutes (same decision).
@@ -671,9 +671,7 @@ def tests_using_deleted(
     pattern = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b")
     hits: list[tuple[str, str]] = []
     for rel in worktree_files(root):
-        is_test = (rel.startswith("tests/") and rel.endswith(".py")) or rel.endswith(
-            (".test.ts", ".test.tsx")
-        )
+        is_test = is_test_path(rel)
         if not is_test or rel in ok or "node_modules/" in rel:
             continue
         if any(fnmatch.fnmatch(rel, g) for g in globs):

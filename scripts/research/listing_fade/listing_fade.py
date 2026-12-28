@@ -56,10 +56,6 @@ POWER_BAR = 0.05
 DRIFT = 0.9
 
 
-def _day(y: int, m: int, d: int) -> int:
-    return (date(y, m, d) - EPOCH).days
-
-
 def _month_key(day: int) -> int:
     d = EPOCH + timedelta(days=day)
     return d.year * 12 + d.month - 1

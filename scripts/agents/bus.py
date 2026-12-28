@@ -83,8 +83,10 @@ if TYPE_CHECKING:
     from typing import NoReturn, TypeGuard
 
 _HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:  # board_store.py (imported lazily, board store only)
+if _HERE not in sys.path:  # boardctl.py and board_store.py (a sibling stdlib module)
     sys.path.insert(0, _HERE)
+
+import boardctl  # noqa: E402
 
 DEFAULT_STORE = (
     "board"  # SWARM_STORE unset; SWARM_STORE=jsonl = the file store (tests, offline chief view)
@@ -105,26 +107,6 @@ PERSISTENT_TOPICS = (
 )
 
 
-@functools.lru_cache(maxsize=8)
-def _git_common_dir(here: str) -> str:
-    """git's common dir for the directory ``here``, asked once per process and directory (a
-    failure raises and is not remembered). One command reaches `global_board_dir()` from
-    several places, and each ask was a spawn: 25-40 ms on a loaded host."""
-    import subprocess
-
-    return subprocess.run(
-        ["git", "-C", here, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
-def _repo_root() -> Path:
-    """The main checkout (not a worktree), via git's common dir."""
-    return Path(_git_common_dir(str(Path(__file__).resolve().parent))).parent
-
-
 def global_board_dir() -> Path:
     """The cross-job board: $SWARM_BOARD, else <main checkout>/docs/orchestration/board.
 
@@ -132,7 +114,7 @@ def global_board_dir() -> Path:
     main checkout's copy (one file, committed by the orchestrator at landing).
     """
     raw = os.environ.get("SWARM_BOARD")
-    d = Path(raw) if raw else _repo_root() / "docs" / "orchestration" / "board"
+    d = Path(raw) if raw else boardctl.main_checkout() / "docs" / "orchestration" / "board"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -195,20 +177,6 @@ def _bus_dir(args: argparse.Namespace) -> Path:
 def _me(args: argparse.Namespace, default: str = "anon") -> str:
     """--as / $SWARM_AGENT; reading works anonymously, but posts should carry a real name."""
     return str(args.as_ or os.environ.get("SWARM_AGENT") or default)
-
-
-_SECRET_ASSIGN_RE = re.compile(
-    r"\b[A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PRIVATE_KEY)[A-Z0-9_]*\s*[=:]\s*['\"]?[^\s'\"]{12,}"
-)
-_ENV_LINE_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}=\S", re.MULTILINE)
-
-
-def looks_like_secret(body: str) -> bool:
-    """A credential assignment, or an env dump (>= 5 KEY=value lines).
-
-    2026-10-17: a double-quoted --body ran a backticked `env` and posted
-    CLAUDE_CODE_MESSAGING_TOKEN to the bus (and through a worker's model provider)."""
-    return bool(_SECRET_ASSIGN_RE.search(body)) or len(_ENV_LINE_RE.findall(body)) >= 5
 
 
 def _refuse(msg: str) -> NoReturn:
@@ -1064,7 +1032,7 @@ def _new_stalls(bus: Path, me: str) -> list[str]:
     import t3_watch
 
     try:
-        found = t3_watch.stalled(_repo_root(), time.time())
+        found = t3_watch.stalled(boardctl.main_checkout(), time.time())
     except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
         return []
     path = bus / f"{me}.stalls.seen"
@@ -1144,7 +1112,7 @@ def _job_buses(fade_days: float = 0) -> list[Path]:
     elif os.environ.get("SWARM_BOARD"):
         return []
     else:
-        root = _repo_root() / "data" / "swarm"
+        root = boardctl.main_checkout() / "data" / "swarm"
     cutoff = time.time() - fade_days * 86400
     if store_kind() == "board":
         import board_store
@@ -1194,10 +1162,8 @@ def comparability_breaks(path: Path | None = None) -> list[str]:
     Bullets saying "NOT a break" are skipped. [] when the file or section is missing (fail-soft:
     no demotion beats a broken session start).
     """
-    import subprocess
-
     try:
-        text = (path or _repo_root() / "docs" / "claude" / "discovery.md").read_text(
+        text = (path or boardctl.main_checkout() / "docs" / "claude" / "discovery.md").read_text(
             encoding="utf-8"
         )
     except (OSError, ValueError, subprocess.CalledProcessError):
@@ -1275,8 +1241,6 @@ def score(
 
 def _run(cmd: list[str]) -> str:
     """stdout of ``cmd``, or "" on any failure (the SessionStart hook must never break a session)."""
-    import subprocess
-
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired):
@@ -1529,7 +1493,7 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="print what would be hidden; write nothing"
     )
     args = ap.parse_args(argv)
-    if isinstance(getattr(args, "body", None), str) and looks_like_secret(args.body):
+    if isinstance(getattr(args, "body", None), str) and boardctl.looks_like_secret(args.body):
         _refuse(
             "bus: --body looks like a credential or an env dump; refusing to post it. "
             "Single-quote --body '...' (double quotes run backticks) and never print env."

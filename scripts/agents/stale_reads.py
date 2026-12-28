@@ -10,7 +10,7 @@ cc-facts-1 read scripts/agents/handoff_lint.py from main while its branch had ch
 that file). The gate FAILs such a round and names the command (user decision: no PATH
 wrapper).
 
-`stale_commands(db, agent, worktree, main)` reads the T3 history DB read-only
+`stale_report(db, agent, worktree, main)` reads the T3 history DB read-only
 (`orchestration_v2_projection_turn_items`, rows with `type = 'command_execution'`), takes
 the agent's `payload_json.input` commands in ordinal order, and keeps the ones that:
 
@@ -140,6 +140,25 @@ def _repo_paths(text: str, main: Path | None) -> list[str]:
     return found
 
 
+def _quote_step(text: str, i: int, quote: str | None) -> tuple[int, str | None]:
+    """One step of the shell quote/escape walk: ``(next index, new quote state)``.
+
+    Returns ``(i, None)`` unchanged for a character outside quotes that the caller
+    handles itself (an operator); every escape and quote character is consumed here.
+    """
+    n = len(text)
+    c = text[i]
+    if quote is not None:
+        if c == "\\" and quote == '"' and i + 1 < n:
+            return i + 2, quote
+        return i + 1, None if c == quote else quote
+    if c == "\\" and i + 1 < n:
+        return i + 2, None
+    if c in "'\"":
+        return i + 1, c
+    return i, None
+
+
 def _split_spans(command: str) -> list[tuple[int, int]] | None:
     """(start, end) of each shell segment, split on ; && || | & newline OUTSIDE quotes.
 
@@ -150,26 +169,17 @@ def _split_spans(command: str) -> list[tuple[int, int]] | None:
     quote: str | None = None
     i, n = 0, len(command)
     while i < n:
+        j, quote = _quote_step(command, i, quote)
+        if j != i or quote is not None:
+            i = j
+            continue
         c = command[i]
-        if quote is not None:
-            if c == "\\" and quote == '"' and i + 1 < n:
-                i += 2
-                continue
-            if c == quote:
-                quote = None
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-        elif command.startswith(("&&", "||"), i):
+        if command.startswith(("&&", "||"), i):
             spans.append((start, i))
             i += 2
             start = i
             continue
-        elif c in ";&|\n":
+        if c in ";&|\n":
             spans.append((start, i))
             start = i + 1
         i += 1
@@ -209,21 +219,9 @@ def _heredocs_in(span: str) -> list[tuple[str, bool]]:
     quote: str | None = None
     i, n = 0, len(span)
     while i < n:
-        c = span[i]
-        if quote is not None:
-            if c == "\\" and quote == '"' and i + 1 < n:
-                i += 2
-                continue
-            if c == quote:
-                quote = None
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-            i += 1
+        j, quote = _quote_step(span, i, quote)
+        if j != i or quote is not None:
+            i = j
             continue
         if span.startswith("<<<", i):
             i += 3
@@ -344,8 +342,7 @@ def _pure_read_of_unchanged(
         if not _segment_is_candidate(segment, loops, main):
             continue
         text = KEYWORD_PREFIX.sub("", segment.strip() + " ", count=1).strip()
-        env = ENV_PREFIX.match(text)
-        rest = text[env.end() :] if env else text
+        rest = ENV_PREFIX.sub("", text, count=1)
         paths = _repo_paths(text, main)
         tool = READ_TOOL.match(rest)
         if tool is None or not paths:
@@ -503,7 +500,7 @@ def _mentions_main_code(command: str, main: Path | None) -> bool:
 def _cd_targets(command: str) -> list[str]:
     targets: list[str] = []
     for match in CD.finditer(command):
-        target = next((g for g in match.groups() if g is not None), "")
+        target = next(g for g in match.groups() if g is not None)
         if target:
             targets.append(target)
     return targets
@@ -529,8 +526,7 @@ def _segment_is_candidate(segment: str, loops: dict[str, str], main: Path | None
     if loop:
         loops[loop.group(1)] = loop.group(2)
         return False
-    env = ENV_PREFIX.match(text)
-    rest = text[env.end() :] if env else text
+    rest = ENV_PREFIX.sub("", text, count=1)
     if not rest or DATA_ONLY.match(rest) or BOARD_POST.match(text):
         return False
     tool = SWARM_TOOL_RUN.match(rest)
@@ -584,11 +580,6 @@ def stale_report(
     commands = agent_commands(db, agent)
     stale = [c for c in commands if is_stale(c, worktree, main, unchanged=unchanged)]
     return stale, len(commands)
-
-
-def stale_commands(db: Path, agent: str, worktree: Path, main: Path | None) -> list[str]:
-    """The agent's command_execution inputs that used the wrong tree, in ordinal order."""
-    return stale_report(db, agent, worktree, main)[0]
 
 
 def derive_main_root(worktree: Path) -> Path | None:

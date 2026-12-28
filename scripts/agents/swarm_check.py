@@ -262,7 +262,6 @@ EXACTNESS_SAFE_DIRS = (
     "vibe_quant/ethereal/",
     "vibe_quant/jobs/",
     "vibe_quant/reconciliation.py",
-    "vibe_quant/risk/",
     "vibe_quant/strategies/",
 )
 EXACTNESS_FILES = (
@@ -411,7 +410,7 @@ SIMPLE_TEST_HINT = '@pytest.mark.simple_target(reason="...")'
 CCCC_SCRIPT = "scripts/agents/cccc.sh"
 SIMPLE_EXEMPT_PATH = re.compile(
     r"overfitting/|metrics|fitness|sizing|liquidat|fill|fees|funding|validation/|screening/|"
-    r"vibe_quant/dsl/|vibe_quant/data/|balance|indicator|portfolio/|paper/|ethereal/|risk/|"
+    r"vibe_quant/dsl/|vibe_quant/data/|balance|indicator|portfolio/|paper/|ethereal/|"
     r"vibe_quant/db/|bankroll|state_manager|archive|lookahead|exactness|golden"
 )
 SIMPLE_EXEMPT_NAME = re.compile(
@@ -653,7 +652,7 @@ class TestRun:
     """The tests check result plus the pytest file set it ran, for the pinned-text check.
 
     `explicit` is every test file the gate passed to pytest by path; `full_unit` says the
-    whole tests/unit ran (a conftest/__init__ change or more importer files than the cap).
+    whole tests/unit ran (--full or full_suite_reason).
     `slow` is the 2 s rule's own check line (None only when the diff itself is unknown).
     """
 
@@ -1065,27 +1064,28 @@ def is_modelled_resource(path: str) -> bool:
     return path.startswith(INERT_PREFIXES) and "/__fixtures__/" not in path
 
 
-def needs_full_suite(paths: Sequence[str]) -> bool:
-    return bool(full_suite_reason(paths))
+def string_constants(source: str) -> list[tuple[int, str]]:
+    """(line, text) of every string literal of `source` except docstrings: f-string literal
+    parts and nested literals count. Raises SyntaxError/ValueError when it does not parse."""
+    tree = ast.parse(source)
+    prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    return [
+        (node.lineno, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose
+    ]
 
 
 def base_literals(source: str) -> set[str]:
     """String literals of `source` worth pinning: len >= PINNED_TEXT_MIN_CHARS after stripping.
 
-    ast walk, so f-string literal parts and nested literals count; a file that does not parse
-    contributes nothing (ruff/mypy report it anyway) and never raises.
+    A file that does not parse contributes nothing (ruff/mypy report it anyway).
     """
     try:
-        tree = ast.parse(source)
+        texts = {text.strip() for _, text in string_constants(source)}
     except (SyntaxError, ValueError):  # ValueError: NUL bytes / a decode that slipped through
         return set()
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            stripped = node.value.strip()
-            if len(stripped) >= PINNED_TEXT_MIN_CHARS:
-                out.add(stripped)
-    return out
+    return {text for text in texts if len(text) >= PINNED_TEXT_MIN_CHARS}
 
 
 def _git_show(wt: Path, base: str, path: str, run: RunFn) -> str:
@@ -1129,10 +1129,11 @@ def removed_base_literals(cfg: Config, changed_py: Sequence[str], run: RunFn) ->
 
 
 def pinned_test_pins(wt: Path, literals: Sequence[str]) -> list[tuple[str, int, str]]:
-    """(test file, line, literal) for every tests/**/test_*.py that still contains a literal.
+    """(test file, line, literal) for every tests/**/test_*.py with a literal in one of its strings.
 
-    Only test files are scanned (a conftest/module pin is not what this check is for). The
-    line is the first occurrence, so the FAIL points at the pinning assertion.
+    Only test files are scanned (a conftest/module pin is not what this check is for), and only
+    their string literals: a comment, a docstring or call code that happens to spell the text
+    pins nothing. A test file that does not parse counts by its raw text (fail closed).
     """
     if not literals:
         return []
@@ -1145,10 +1146,16 @@ def pinned_test_pins(wt: Path, literals: Sequence[str]) -> list[tuple[str, int, 
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for lit in literals:
-            idx = text.find(lit)
-            if idx >= 0:
-                out.append((path.relative_to(wt).as_posix(), text.count("\n", 0, idx) + 1, lit))
+        found = [lit for lit in literals if lit in text]
+        if not found:
+            continue
+        try:
+            strings = string_constants(text)
+        except (SyntaxError, ValueError):
+            strings = [(1, text)]
+        for lit in found:
+            if line := min((line for line, value in strings if lit in value), default=0):
+                out.append((path.relative_to(wt).as_posix(), line, lit))
     return out
 
 
@@ -1430,6 +1437,25 @@ def read_cached(path: Path, errors: str = "strict") -> str:
     return str(_TREE_CACHE[key])
 
 
+def _reverse_index(graph: Mapping[str, set[str]]) -> dict[str, set[str]]:
+    """module -> the modules importing it (the reverse of the import graph)."""
+    importers: dict[str, set[str]] = {}
+    for path, imports in graph.items():
+        if mod := graph_module_name(path):
+            for target in imports:
+                importers.setdefault(target, set()).add(mod)
+    return importers
+
+
+def _bare_test_modules(rels: Iterable[str]) -> dict[str, str]:
+    """stem -> its unique dotted module among the non-__init__ tests/**/*.py paths."""
+    stems: dict[str, list[str]] = {}
+    for rel in rels:
+        if rel.startswith("tests/") and not rel.endswith("__init__.py"):
+            stems.setdefault(Path(rel).stem, []).append(_dotted(rel))
+    return {stem: mods[0] for stem, mods in stems.items() if len(mods) == 1}
+
+
 def import_graph_pair(
     worktree: Path,
     extra_modules: Sequence[str] = (),
@@ -1437,10 +1463,9 @@ def import_graph_pair(
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """(graph, reverse imports) for a PLAN: both READ-ONLY, never copied and never mutated.
 
-    `build_import_graph` hands every caller its own copy (a mutation must not reach the
-    cache) - 705 sets and a dict per call. A plan only reads, and that copy was most of the
-    garbage a plan produced: with it in place the 241-plan cap test spent 34.5 ms per plan,
-    of which GC pauses were 22 (same loop, gc.disable() -> 12.6 ms)."""
+    Callers only read: copying the graph (705 sets and a dict per call) was most of the
+    garbage a plan produced: with a copy in place the 241-plan cap test spent 34.5 ms per
+    plan, of which GC pauses were 22 (same loop, gc.disable() -> 12.6 ms)."""
     gone = tuple(
         sorted(p for p in extra_modules if graph_module_name(p) and not (worktree / p).exists())
     )
@@ -1448,24 +1473,9 @@ def import_graph_pair(
     key = ("graph", worktree.resolve(), walked, gone)
     if key not in _TREE_CACHE:
         graph = _build_import_graph(worktree, extra_modules, walked)
-        importers: dict[str, set[str]] = {}
-        for path, imports in graph.items():
-            if mod := graph_module_name(path):
-                for target in imports:
-                    importers.setdefault(target, set()).add(mod)
-        _TREE_CACHE[key] = (graph, importers)
+        _TREE_CACHE[key] = (graph, _reverse_index(graph))
     pair: tuple[dict[str, set[str]], dict[str, set[str]]] = _TREE_CACHE[key]
     return pair
-
-
-def build_import_graph(
-    worktree: Path,
-    extra_modules: Sequence[str] = (),
-    snapshot: tuple[tuple[str, int, int], ...] | None = None,
-) -> dict[str, set[str]]:
-    """`import_graph_pair`'s graph, COPIED: callers may mutate what they get."""
-    graph, _importers = import_graph_pair(worktree, extra_modules, snapshot)
-    return {rel: set(mods) for rel, mods in graph.items()}
 
 
 def _build_import_graph(
@@ -1497,11 +1507,7 @@ def _build_import_graph(
     )
     known = {_dotted(rel) for rel in rels}
     known.update(_dotted(p) for p in extra_modules if graph_module_name(p))
-    stems: dict[str, list[str]] = {}
-    for rel in rels:
-        if rel.startswith("tests/") and not rel.endswith("__init__.py"):
-            stems.setdefault(Path(rel).stem, []).append(_dotted(rel))
-    bare = {stem: mods[0] for stem, mods in stems.items() if len(mods) == 1}
+    bare = _bare_test_modules(rels)
     graph: dict[str, set[str]] = {}
     plugins: list[str] = []
     for rel in rels:
@@ -1630,12 +1636,7 @@ def reached_modules(
     garbage."""
     seeds = {mod for path in changed if (mod := graph_module_name(path))}
     if importers is None:
-        built: dict[str, set[str]] = {}
-        for path, imports in graph.items():
-            if mod := graph_module_name(path):
-                for target in imports:
-                    built.setdefault(target, set()).add(mod)
-        importers = built
+        importers = _reverse_index(graph)
     packages = {_dotted(p) for p in graph if p.endswith("__init__.py")} if one_hop else None
     reached = set(seeds)
     frontier = list(seeds)
@@ -1947,10 +1948,6 @@ def parse_lint_errors(output: str) -> int:
 
 def has_lint_count(output: str) -> bool:
     return LINT_ERROR_RE.search(output) is not None
-
-
-def lint_regressed(wt_output: str, main_output: str) -> bool:
-    return parse_lint_errors(wt_output) > parse_lint_errors(main_output)
 
 
 def pytest_summary(output: str) -> str:
@@ -2303,6 +2300,19 @@ def load_stamp(wt: Path, run: RunFn, key: str, facts: GitFacts | None = None) ->
         return None
 
 
+def _atomic_write(path: Path, text: str, prefix: str) -> None:
+    """Write ``text`` to ``path`` atomically: a reader sees the whole file or none."""
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def write_stamp(
     wt: Path,
     run: RunFn,
@@ -2338,15 +2348,7 @@ def write_stamp(
         "checks": [format_line(c) for c in checks],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-pass-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp_name, path)  # atomic: a reader sees the whole stamp or none
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+    _atomic_write(path, json.dumps(data, indent=2) + "\n", ".tmp-pass-")
 
 
 def file_cache_env(root: Path) -> str | None:
@@ -2400,15 +2402,7 @@ def write_file_passes(cache_dir: Path, env: str, tree: str, tests: Sequence[str]
     ts = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     for test in tests:
         data = {"version": FILE_CACHE_VERSION, "env": env, "path": test, "tree": tree, "ts": ts}
-        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".tmp-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(data) + "\n")
-            os.replace(tmp_name, _file_entry(cache_dir, env, test))
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_name)
-            raise
+        _atomic_write(_file_entry(cache_dir, env, test), json.dumps(data) + "\n", ".tmp-")
 
 
 def diff_reaches(worktree: Path, paths: Sequence[str]) -> set[str] | None:
@@ -2418,9 +2412,7 @@ def diff_reaches(worktree: Path, paths: Sequence[str]) -> set[str] | None:
     changed tests and the triggered policy tests. None
     when it would run the whole suite, a conftest/pyproject/uv.lock changed, or the
     selection is unknown (any error): the caller then reuses nothing."""
-    if full_suite_reason(paths) or any(
-        Path(p).name == "conftest.py" or p in FULL_SUITE_FILES for p in paths
-    ):
+    if full_suite_reason(paths):
         return None
     try:
         reached = _selected_consumers(worktree, paths, one_hop=False)
@@ -3044,11 +3036,7 @@ def conftest_index(
 
 def _build_conftest_index(worktree: Path, graph: Mapping[str, set[str]]) -> ConftestIndex:
     known = {_dotted(p) for p in graph}
-    stems: dict[str, list[str]] = {}
-    for rel in graph:
-        if rel.startswith("tests/") and not rel.endswith("__init__.py"):
-            stems.setdefault(Path(rel).stem, []).append(_dotted(rel))
-    bare = {stem: mods[0] for stem, mods in stems.items() if len(mods) == 1}
+    bare = _bare_test_modules(graph)
     tests_in = tuple(sorted(p for p in graph if p.startswith("tests/unit/") and is_changed_test(p)))
     conftests: list[tuple[str, tuple[str, ...], tuple[_Fixture, ...]]] = []
     for rel in sorted(p for p in graph if p.startswith("tests/") and p.endswith("/conftest.py")):
@@ -3542,9 +3530,8 @@ def _spans(
     """True when a diff line falls inside the test (its decorators included)."""
     if not lines:
         return False
-    decorators = getattr(node, "decorator_list", ())
-    start = min([node.lineno, *(d.lineno for d in decorators)])
-    end = getattr(node, "end_lineno", None) or node.lineno
+    start = _header_start(node)
+    end = node.end_lineno or node.lineno
     return any(start <= line <= end for line in lines)
 
 
@@ -3552,7 +3539,7 @@ def _class_headers(tree: ast.Module) -> dict[str, tuple[int, int]]:
     """{`Test*` class name: (first decorator line, `class` line)}: a mark on the class is a mark
     on every method, so touching it changes them all."""
     return {
-        node.name: (min([node.lineno, *(d.lineno for d in node.decorator_list)]), node.lineno)
+        node.name: (_header_start(node), node.lineno)
         for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name.startswith("Test")
     }
@@ -3612,10 +3599,6 @@ def _junit_cases(paths: Sequence[Path]) -> list[tuple[str, str, float]]:
                 raise ValueError(f"junit testcase {case.get('name')} has no valid time")
             found.append((case.get("classname") or "", case.get("name") or "", seconds))
     return found
-
-
-def _module_of(path: str) -> str:
-    return path[: -len(".py")].replace("/", ".") if path.endswith(".py") else path
 
 
 def _match_changed_test(modules: Mapping[str, str], classname: str) -> tuple[str, str] | None:
@@ -3689,7 +3672,7 @@ def slow_tests_check(
     except ValueError as exc:
         return Check("slow-tests", "FAIL", f"{len(changed)} changed tests have no timing: {exc}")
     wanted = {(test.file, test.cls, test.name): test for test in changed}
-    modules = {_module_of(test.file): test.file for test in changed}
+    modules = {_dotted(test.file): test.file for test in changed}
     seen: set[tuple[str, str, str]] = set()
     over: dict[str, tuple[ChangedTest, float]] = {}  # node id -> test, its slowest gate time
     for classname, name, seconds in cases:
@@ -3959,7 +3942,7 @@ def _listed_flake(entries: Sequence[str], classname: str, name: str) -> str | No
     matches every parameter id of that test."""
     for entry in entries:
         file, *path = entry.split("::")
-        if not path or classname != ".".join([_module_of(file), *path[:-1]]):
+        if not path or classname != ".".join([_dotted(file), *path[:-1]]):
             continue
         if name == path[-1] or ("[" not in path[-1] and name.split("[", 1)[0] == path[-1]):
             return "::".join([file, *path[:-1], name])
@@ -3968,10 +3951,9 @@ def _listed_flake(entries: Sequence[str], classname: str, name: str) -> str | No
 
 @dataclass(frozen=True)
 class RedCall:
-    """A pytest call of the tests step that exited non-zero: its args, exit code, junit report
+    """A pytest call of the tests step that exited non-zero: its exit code, junit report
     and pytest's summary line."""
 
-    args: list[str]
     rc: int
     junit: Path
     summary: str
@@ -4050,7 +4032,7 @@ def _record_retried(main_root: Path, worktree: Path, nodes: Sequence[str]) -> li
 def _passed_in(junit: Path, node: str) -> bool:
     """The junit report holds a PASSED row for this node id (no failure, error or skip)."""
     file, *path = node.split("::")
-    classname = ".".join([_module_of(file), *path[:-1]])
+    classname = ".".join([_dotted(file), *path[:-1]])
     try:
         cases = list(ET.parse(junit).getroot().iter("testcase"))
     except (ET.ParseError, OSError):
@@ -4173,7 +4155,7 @@ def _run_tests(
             summaries.append(summary := pytest_summary(out))
             if rc != 0:
                 failed = True
-                red.append(RedCall(args, rc, xml, summary))
+                red.append(RedCall(rc, xml, summary))
                 summaries.extend(failed_tests(out))
                 if fail_fast:
                     summaries.append(POLICY_STOP)
@@ -4768,16 +4750,15 @@ def _derive_main_root(wt: Path) -> Path:
         ["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True,
         text=True,
+        check=True,
     )
-    if proc.returncode != 0:
-        return Path("/Users/verebelyin/projects/vibe-quant")
     return Path(proc.stdout.strip()).parent
 
 
-def _bus_module() -> Any:
-    """The bus.py next to this gate: the same file the worktree's workers use."""
-    path = Path(__file__).resolve().parent / "bus.py"
-    spec = importlib.util.spec_from_file_location("swarm_gate_bus", path)
+def _sibling_module(filename: str, name: str) -> Any:
+    """Load the sibling script ``filename`` next to this gate as module ``name``."""
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -4790,26 +4771,6 @@ def _board_store_module() -> Any:
     if here not in sys.path:
         sys.path.insert(0, here)
     return importlib.import_module("board_store")
-
-
-def _handoff_lint_module() -> Any:
-    """The handoff_lint.py next to this gate (done-needs-handoff)."""
-    path = Path(__file__).resolve().parent / "handoff_lint.py"
-    spec = importlib.util.spec_from_file_location("swarm_gate_handoff_lint", path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _stale_reads_module() -> Any:
-    """The stale_reads.py next to this gate (stdlib only; reads the T3 history DB)."""
-    path = Path(__file__).resolve().parent / "stale_reads.py"
-    spec = importlib.util.spec_from_file_location("swarm_gate_stale_reads", path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _t3_db_path() -> Path:
@@ -4838,7 +4799,7 @@ def stale_reads_check(cfg: Config) -> Check:
     if not db.is_file():
         return Check("stale-reads", "SKIP", f"no T3 history db at {db}")
     try:
-        mod = _stale_reads_module()
+        mod = _sibling_module("stale_reads.py", "swarm_gate_stale_reads")
         stale, total = mod.stale_report(
             db,
             cfg.bus_agent,
@@ -4951,12 +4912,14 @@ def bus_inbox_check(cfg: Config) -> Check:
         return Check("bus-inbox", "FAIL", f"configured bus {cfg.bus} is not a directory")
     board = False
     try:
-        mod = _bus_module()
+        mod = _sibling_module("bus.py", "swarm_gate_bus")
         board = mod.store_kind() == "board"
         job = Path(cfg.bus).resolve().parent
         done = [
             hit
-            for hit in _handoff_lint_module().done_without_handoff(mod._all(Path(cfg.bus)), job)
+            for hit in _sibling_module(
+                "handoff_lint.py", "swarm_gate_handoff_lint"
+            ).done_without_handoff(mod._all(Path(cfg.bus)), job)
             if hit[0] == cfg.bus_agent
         ]
         inbox = _board_inbox(cfg) if board else Check("bus-inbox", "FAIL", _NO_FILE_INBOX)

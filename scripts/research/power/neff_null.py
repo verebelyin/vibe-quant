@@ -170,8 +170,6 @@ class Config:
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """One null candidate: its chromosome, its scheduled series and its fitness."""
-
     chromosome: StrategyChromosome
     schedule: synth.Schedule
     fitness: FitnessResult
@@ -852,8 +850,6 @@ GPOOLED_TASK: str = "gpooled-neff-null"
 
 @dataclass(frozen=True, slots=True)
 class PooledConfig:
-    """One G-pooled configuration: plan window x coin correlation x candidate correlation."""
-
     key: str
     index: int
     window: str
@@ -863,8 +859,6 @@ class PooledConfig:
 
 @dataclass(frozen=True, slots=True)
 class PooledCandidate:
-    """One pooled candidate: chromosome, production pooled fitness, pooled holdout metrics."""
-
     chromosome: StrategyChromosome
     fitness: FitnessResult
     holdout_bt: dict[str, float | int]

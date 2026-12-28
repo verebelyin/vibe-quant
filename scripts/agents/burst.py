@@ -492,7 +492,9 @@ def run_cell(cell: dict[str, Any], result_path: Path) -> int:
     return 0
 
 
-def _launch(cell: dict[str, Any]) -> tuple[subprocess.Popen[bytes], Path, float]:
+def _launch(
+    payload: dict[str, Any], subcmd: str = "cell"
+) -> tuple[subprocess.Popen[bytes], Path, float]:
     tmp = Path(tempfile.mkdtemp(prefix="burst-", dir="/tmp"))
     env = {
         **os.environ,
@@ -502,7 +504,7 @@ def _launch(cell: dict[str, Any]) -> tuple[subprocess.Popen[bytes], Path, float]
     }
     with (tmp / "stderr.log").open("wb") as err:
         proc = subprocess.Popen(  # noqa: S603
-            [sys.executable, __file__, "cell", json.dumps(cell), str(tmp / "result.json")],
+            [sys.executable, __file__, subcmd, json.dumps(payload), str(tmp / "result.json")],
             cwd=REPO_ROOT,
             env=env,
             stdout=subprocess.DEVNULL,
@@ -511,8 +513,8 @@ def _launch(cell: dict[str, Any]) -> tuple[subprocess.Popen[bytes], Path, float]
     return proc, tmp, time.monotonic()
 
 
-def _finish(cell: dict[str, Any], tmp: Path, rc: int | None, wall: float) -> dict[str, Any]:
-    row: dict[str, Any] = {"key": cell_key(cell), "cell": cell}
+def _finish(base: dict[str, Any], tmp: Path, rc: int | None, wall: float) -> dict[str, Any]:
+    row: dict[str, Any] = dict(base)
     result = tmp / "result.json"
     if rc == 0 and result.exists():
         row.update(json.loads(result.read_text()))
@@ -525,6 +527,43 @@ def _finish(cell: dict[str, Any], tmp: Path, rc: int | None, wall: float) -> dic
         row.update({"rc": rc, "wall_s": round(wall, 1), "failed": True, "stderr_tail": tail})
     shutil.rmtree(tmp, ignore_errors=True)
     return row
+
+
+def _run_pool(
+    todo: list[dict[str, Any]],
+    ledger: Path,
+    workers: int,
+    deadline: float,
+    launch: Callable[[dict[str, Any]], tuple[subprocess.Popen[bytes], Path, float]],
+    base_row: Callable[[dict[str, Any]], dict[str, Any]],
+    on_row: Callable[[dict[str, Any], int, int, float], None],
+) -> None:
+    """Run ``todo`` through at most ``workers`` children until ``deadline``; append each row."""
+    running: list[tuple[dict[str, Any], subprocess.Popen[bytes], Path, float]] = []
+    total, finished = len(todo), 0
+    t_start = time.monotonic()
+    with ledger.open("a") as fh:
+        while todo or running:
+            while todo and len(running) < workers and time.monotonic() < deadline:
+                item = todo.pop(0)
+                running.append((item, *launch(item)))
+            if not running:
+                break
+            for entry in list(running):
+                item, proc, tmp, t0 = entry
+                wall = time.monotonic() - t0
+                if proc.poll() is None and wall < CELL_TIMEOUT_S:
+                    continue
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                row = _finish(base_row(item), tmp, proc.returncode, wall)
+                fh.write(json.dumps(row) + "\n")
+                fh.flush()
+                running.remove(entry)
+                finished += 1
+                on_row(row, finished, total, time.monotonic() - t_start)
+            time.sleep(0.5)
 
 
 def auto_parallel(cpus: int | None = None, load1: float | None = None) -> int:
@@ -647,39 +686,28 @@ def run(args: argparse.Namespace) -> int:
     t_start = time.monotonic()
     deadline = t_start + args.budget_s
     workers = args.parallel or auto_parallel()
-    total, finished = len(todo), 0
-    running: list[tuple[dict[str, Any], subprocess.Popen[bytes], Path, float]] = []
     print(
-        f"burst: {total} cells to run ({len(done)} already in ledger), {workers} workers",
+        f"burst: {len(todo)} cells to run ({len(done)} already in ledger), {workers} workers",
         flush=True,
     )
-    with ledger.open("a") as fh:
-        while todo or running:
-            while todo and len(running) < workers and time.monotonic() < deadline:
-                cell = todo.pop(0)
-                running.append((cell, *_launch(cell)))
-            if not running:
-                break
-            for item in list(running):
-                cell, proc, tmp, t0 = item
-                wall = time.monotonic() - t0
-                if proc.poll() is None and wall < CELL_TIMEOUT_S:
-                    continue
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-                row = _finish(cell, tmp, proc.returncode, wall)
-                fh.write(json.dumps(row) + "\n")
-                fh.flush()
-                running.remove(item)
-                best = row.get("best") or {}
-                finished += 1
-                print(
-                    f"{progress(finished, total, time.monotonic() - t_start)} {row['key']} wall={row.get('wall_s')} n={row.get('n')} win={row.get('n_win')} "
-                    f"low={row.get('n_low')} best_sharpe={best.get('sharpe')} failed={row.get('failed', False)}",
-                    flush=True,
-                )
-            time.sleep(0.5)
+
+    def on_row(row: dict[str, Any], done: int, total: int, elapsed: float) -> None:
+        best = row.get("best") or {}
+        print(
+            f"{progress(done, total, elapsed)} {row['key']} wall={row.get('wall_s')} n={row.get('n')} win={row.get('n_win')} "
+            f"low={row.get('n_low')} best_sharpe={best.get('sharpe')} failed={row.get('failed', False)}",
+            flush=True,
+        )
+
+    _run_pool(
+        todo,
+        ledger,
+        workers,
+        deadline,
+        _launch,
+        lambda cell: {"key": cell_key(cell), "cell": cell},
+        on_row,
+    )
     print(f"burst: stopped with {len(todo)} cells not started (budget)", flush=True)
     return 0
 
@@ -806,10 +834,6 @@ def _transfer_run(fn: Any, chromosome: Any) -> tuple[dict[str, Any], Any]:
     return _eval_metrics(res), res.get("mtm_daily_returns")
 
 
-def _transfer_eval(fn: Any, chromosome: Any) -> dict[str, Any]:
-    return _transfer_run(fn, chromosome)[0]
-
-
 def _bh_verdict(
     series: Any, direction: str, closes: dict[str, dict[int, float]], symbol: str
 ) -> dict[str, Any]:
@@ -848,7 +872,7 @@ def _transfer_point(
     whole_fn = _transfer_backtest({**cell, "eval_windows": 1}, symbol, start, end)
     whole_fn.collect_daily_returns = True
     if int(cell.get("eval_windows", 1)) > 1:
-        point = _transfer_eval(_transfer_backtest(cell, symbol, start, end), chromosome)
+        point = _transfer_run(_transfer_backtest(cell, symbol, start, end), chromosome)[0]
         full, series = _transfer_run(whole_fn, chromosome)
     else:
         full, series = _transfer_run(whole_fn, chromosome)
@@ -913,39 +937,6 @@ def transfer_one(spec: dict[str, Any], result_path: Path) -> int:
     row["nt_fallbacks"] = fallbacks.summary()
     result_path.write_text(json.dumps(row))
     return 0
-
-
-def _launch_transfer(spec: dict[str, Any]) -> tuple[subprocess.Popen[bytes], Path, float]:
-    tmp = Path(tempfile.mkdtemp(prefix="burst-xfer-", dir="/tmp"))
-    env = {
-        **os.environ,
-        "VIBE_QUANT_DB": str(tmp / "state.db"),
-        "VIBE_QUANT_LOG_DIR": str(tmp / "logs"),
-        "PYTHONPATH": str(REPO_ROOT),
-    }
-    with (tmp / "stderr.log").open("wb") as err:
-        proc = subprocess.Popen(  # noqa: S603
-            [sys.executable, __file__, "transfer-one", json.dumps(spec), str(tmp / "result.json")],
-            cwd=REPO_ROOT,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=err,
-        )
-    return proc, tmp, time.monotonic()
-
-
-def _finish_transfer(
-    spec: dict[str, Any], tmp: Path, rc: int | None, wall: float
-) -> dict[str, Any]:
-    row: dict[str, Any] = {"key": spec["key"], "symbols": {}, "next": None, "next_full": None}
-    result = tmp / "result.json"
-    if rc == 0 and result.exists():
-        row.update(json.loads(result.read_text()))
-    else:
-        tail = (tmp / "stderr.log").read_text(errors="replace").splitlines()[-15:]
-        row.update({"rc": rc, "wall_s": round(wall, 1), "failed": True, "stderr_tail": tail})
-    shutil.rmtree(tmp, ignore_errors=True)
-    return row
 
 
 def _wins(m: dict[str, Any]) -> bool:
@@ -1044,39 +1035,27 @@ def transfer(args: argparse.Namespace) -> int:
         f"chromosome (old ledger)",
         flush=True,
     )
-    t_start = time.monotonic()
-    deadline = t_start + args.budget_s
+    deadline = time.monotonic() + args.budget_s
     workers = args.parallel or auto_parallel()
-    total, finished = len(todo), 0
     print(f"transfer: {workers} workers", flush=True)
-    running: list[tuple[dict[str, Any], subprocess.Popen[bytes], Path, float]] = []
-    with tpath.open("a") as fh:
-        while todo or running:
-            while todo and len(running) < workers and time.monotonic() < deadline:
-                spec = todo.pop(0)
-                running.append((spec, *_launch_transfer(spec)))
-            if not running:
-                break
-            for item in list(running):
-                spec, proc, tmp, t0 = item
-                wall = time.monotonic() - t0
-                if proc.poll() is None and wall < CELL_TIMEOUT_S:
-                    continue
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-                row = _finish_transfer(spec, tmp, proc.returncode, wall)
-                fh.write(json.dumps(row) + "\n")
-                fh.flush()
-                running.remove(item)
-                finished += 1
-                print(
-                    f"{progress(finished, total, time.monotonic() - t_start)} {row['key']} symbols={sorted(row.get('symbols') or {})} "
-                    f"next={row.get('next') is not None} transfers={genome_transfers(row)} "
-                    f"failed={row.get('failed', False)}",
-                    flush=True,
-                )
-            time.sleep(0.5)
+
+    def on_row(row: dict[str, Any], done: int, total: int, elapsed: float) -> None:
+        print(
+            f"{progress(done, total, elapsed)} {row['key']} symbols={sorted(row.get('symbols') or {})} "
+            f"next={row.get('next') is not None} transfers={genome_transfers(row)} "
+            f"failed={row.get('failed', False)}",
+            flush=True,
+        )
+
+    _run_pool(
+        todo,
+        tpath,
+        workers,
+        deadline,
+        lambda spec: _launch(spec, "transfer-one"),
+        lambda spec: {"key": spec["key"], "symbols": {}, "next": None, "next_full": None},
+        on_row,
+    )
     print(f"transfer: stopped with {len(todo)} winners not started (budget)", flush=True)
     return 0
 

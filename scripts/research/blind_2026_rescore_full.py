@@ -55,9 +55,7 @@ def main():
     from vibe_quant.discovery.buyhold import load_daily_closes
 
     closes = load_daily_closes(
-        t1.SYMBOLS
-        if hasattr(t1, "SYMBOLS")
-        else [
+        [
             "BTCUSDT",
             "ETHUSDT",
             "SOLUSDT",

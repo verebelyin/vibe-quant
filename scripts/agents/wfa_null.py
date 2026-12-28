@@ -75,11 +75,7 @@ def next_window_win(trow: dict[str, Any]) -> bool | None:
     nxt = trow.get("next")
     if not nxt:
         return None
-    return (
-        not nxt.get("error")
-        and int(nxt.get("trades") or 0) >= MIN_TRADES
-        and float(nxt.get("ret") or 0) > 0
-    )
+    return burst._wins(nxt)
 
 
 def population(
@@ -320,19 +316,19 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def cp_bounds(k: int, n: int, level: float = CP_LEVEL) -> tuple[float, float]:
+def cp_bounds(k: int, n: int) -> tuple[float, float]:
     """Two-sided Clopper-Pearson interval for k passes in n trials."""
-    alpha = (1.0 - level) / 2.0
+    alpha = (1.0 - CP_LEVEL) / 2.0
     lo = 0.0 if k == 0 else float(beta.ppf(alpha, k, n - k + 1))
     hi = 1.0 if k >= n else float(beta.ppf(1.0 - alpha, k + 1, n - k))
     return lo, hi
 
 
-def cp_upper(k: int, n: int, level: float = CP_LEVEL) -> float:
+def cp_upper(k: int, n: int) -> float:
     """One-sided Clopper-Pearson upper bound for k passes in n trials."""
     if k >= n:
         return 1.0
-    return float(beta.ppf(level, k + 1, n - k))
+    return float(beta.ppf(CP_LEVEL, k + 1, n - k))
 
 
 def verdict(k: int, n: int) -> str:

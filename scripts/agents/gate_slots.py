@@ -70,12 +70,9 @@ def gate_slot(slots_dir: Path, stale_after: float = STALE_AFTER) -> Iterator[int
     behaviour). SIGTERM raises SystemExit in the body so the slot is removed."""
     slot = slots_dir / str(os.getpid())
     previous: Callable[[int, FrameType | None], object] | int | None = None
-    installed = False
-    try:
+    # not the main thread: no handler, finally still covers exceptions
+    with contextlib.suppress(ValueError):
         previous = signal.signal(signal.SIGTERM, _raise_exit)
-        installed = True
-    except ValueError:  # not the main thread: no handler, finally still covers exceptions
-        pass
     try:
         slots_dir.mkdir(parents=True, exist_ok=True)
         slot.write_text("", encoding="utf-8")
@@ -83,7 +80,7 @@ def gate_slot(slots_dir: Path, stale_after: float = STALE_AFTER) -> Iterator[int
     finally:
         with contextlib.suppress(OSError):
             slot.unlink()
-        if installed and previous is not None:
+        if previous is not None:
             signal.signal(signal.SIGTERM, previous)
 
 

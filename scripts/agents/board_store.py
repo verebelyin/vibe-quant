@@ -132,7 +132,7 @@ def _local_ts(created_at: str) -> str:
 # ------------------------------------------------------------------ READ mapping (pure)
 
 
-def _labels(m: Raw) -> dict[str, str]:
+def _labels(m: Mapping[str, object]) -> dict[str, str]:
     raw = m.get("labels")
     return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
 
@@ -603,9 +603,13 @@ def refuse_secrets(*values: object) -> None:
         raise SystemExit(2)
 
 
-def _label(board_id: str, labels: Mapping[str, str], when: Mapping[str, str | None] | None) -> bool:
-    """Set ``labels`` on one message; with ``when``, only while each key still has that value
-    (None = unset). False = the board refused the precondition (409 label_conflict), nothing set."""
+def set_labels(
+    board_id: str, labels: Mapping[str, str], *, when: Mapping[str, str | None] | None = None
+) -> bool:
+    """Set labels on one message; every value is scanned first (a secret: exit 2, nothing sent).
+
+    ``when``: only while each key still has that value (None = unset); False = the board
+    refused the precondition and set nothing."""
     refuse_secrets(*labels.values())
     body: dict[str, object] = {
         "set": dict(labels),
@@ -620,16 +624,6 @@ def _label(board_id: str, labels: Mapping[str, str], when: Mapping[str, str | No
     )
     invalidate()
     return answer.get("error") != "label_conflict"
-
-
-def set_labels(
-    board_id: str, labels: Mapping[str, str], *, when: Mapping[str, str | None] | None = None
-) -> bool:
-    """Set labels on one message; every value is scanned first (a secret: exit 2, nothing sent).
-
-    ``when``: only while each key still has that value (None = unset); False = the board
-    refused the precondition and set nothing."""
-    return _label(board_id, labels, when)
 
 
 # ------------------------------------------------------------------ cache + public API
@@ -731,7 +725,8 @@ def _load(channels: list[str]) -> _Cache:
     return c
 
 
-def _list_channels(prefix: str) -> list[str]:
+def list_channels(prefix: str) -> list[str]:
+    """Every channel path (namespace included) that starts with ``prefix``."""
     out: list[str] = []
     after: str | None = None
     while True:
@@ -741,11 +736,6 @@ def _list_channels(prefix: str) -> list[str]:
         if page.get("next") is None:
             return out
         after = _advanced(after, page["next"], f"channels {prefix}")
-
-
-def list_channels(prefix: str) -> list[str]:
-    """Every channel path (namespace included) that starts with ``prefix``."""
-    return _list_channels(prefix)
 
 
 def _fetch(board_id: str) -> Raw | None:
@@ -808,7 +798,7 @@ def lookup(old_id: str) -> Raw | None:
     if old_id not in c.board_id:  # not read yet: every global channel, then every job channel
         c = _load([ns() + ch for ch in global_channels()])
     if old_id not in c.board_id:
-        c = _load(_list_channels(ns() + "job/"))
+        c = _load(list_channels(ns() + "job/"))
     return _fetch(c.board_id.get(old_id, old_id))
 
 
@@ -832,7 +822,7 @@ def append(
         plan.channel, plan.text, labels=plan.labels, profile=plan.profile, re=plan.re, key=plan.key
     )
     for board_id, labels, when in side_effects(msg, str(new["id"]), found):
-        _label(board_id, labels, when)  # a refused precondition: another write already won
+        set_labels(board_id, labels, when=when)  # a refused precondition: another write already won
     return stored(str(new["id"]))
 
 
@@ -861,7 +851,7 @@ def job_channels() -> dict[str, str]:
         return dict(c.jobs)
     prefix = ns() + "job/"
     out: dict[str, str] = {}
-    chans = [ch for ch in _list_channels(prefix) if "/" not in ch[len(prefix) :]]
+    chans = [ch for ch in list_channels(prefix) if "/" not in ch[len(prefix) :]]
     newest = _parallel(
         lambda ch: _msgs(
             _http("GET", "/messages", query={"channel": ch, "limit": "1"}, expect=("messages",))

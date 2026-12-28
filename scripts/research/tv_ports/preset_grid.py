@@ -87,18 +87,11 @@ def done_keys(path: Path, *, retry_errors: bool = False) -> set[str]:
 
     With ``retry_errors`` a ``run`` row that carries an error does not count as done.
     """
-    keys: set[str] = set()
-    if not path.exists():
-        return keys
-    for line in path.read_text().splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if retry_errors and row.get("kind") == "run" and row.get("error"):
-            continue
-        keys.add(row["key"])
-    return keys
+    return {
+        row["key"]
+        for row in read_rows(path)
+        if not (retry_errors and row.get("kind") == "run" and row.get("error"))
+    }
 
 
 def read_rows(path: Path) -> list[dict[str, Any]]:

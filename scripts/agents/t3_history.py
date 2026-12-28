@@ -124,18 +124,14 @@ MODEL_FAMILIES: list[tuple[str, str]] = [
 
 @dataclass(frozen=True)
 class Command:
-    item_id: str
     thread_id: str
     status: str
-    first_token: str | None
     command: str | None
     output: str | None
-    exit_code: int | None
 
 
 @dataclass(frozen=True)
 class Message:
-    item_id: str
     thread_id: str
     created_by: str | None
     text: str
@@ -143,8 +139,6 @@ class Message:
 
 @dataclass(frozen=True)
 class Child:
-    child_thread_id: str
-    provider: str | None
     model: str | None
     usage: dict[str, object]
 
@@ -233,9 +227,9 @@ def _classify(text: str, classes: list[tuple[str, str]]) -> str | None:
     return None
 
 
-def _words(text: str, count: int = MAX_REASON_WORDS) -> str:
+def _words(text: str) -> str:
     cleaned = "".join(ch if ch.isalnum() or ch in " _-." else " " for ch in _mask(text))
-    words = " ".join(cleaned.lower().split()[:count])
+    words = " ".join(cleaned.lower().split()[:MAX_REASON_WORDS])
     return words or "unclassified"
 
 
@@ -278,7 +272,7 @@ def families_of(command: str | None, output: str | None) -> list[str]:
         (MUTANTS_RE, "mutate:survived"),
         (TYPE_RE, "mypy:error"),
     ):
-        if pattern.search(output) and name not in found:
+        if pattern.search(output):
             found.append(name)
     if "Traceback (most recent call last)" in output:
         found.append("python:traceback")
@@ -306,11 +300,6 @@ def families_of(command: str | None, output: str | None) -> list[str]:
         return found
     code = exit_code(output)
     return [f"exit:{code}" if code is not None else "unparsed"]
-
-
-def signature(command: str | None, output: str | None) -> str:
-    """The primary family of one failed tool call, e.g. `sed:invalid command code`."""
-    return families_of(command, output)[0]
 
 
 def _source_instant(text: str) -> str:
@@ -472,35 +461,24 @@ def load(db: Path) -> History:
             for r in con.execute("select thread_id, model from threads")
         ]
         children = [
-            Child(
-                str(r[0]),
-                None if r[1] is None else str(r[1]),
-                None if r[2] is None else str(r[2]),
-                _json(r[3]),
-            )
-            for r in con.execute(
-                "select child_thread_id, provider, model, usage_json from children"
-            )
+            Child(None if r[0] is None else str(r[0]), _json(r[1]))
+            for r in con.execute("select model, usage_json from children")
         ]
         commands = [
             Command(
                 str(r[0]),
                 str(r[1]),
-                str(r[2]),
+                None if r[2] is None else str(r[2]),
                 None if r[3] is None else str(r[3]),
-                None if r[4] is None else str(r[4]),
-                None if r[5] is None else str(r[5]),
-                None if r[6] is None else int(r[6]),
             )
             for r in con.execute(
-                "select item_id, thread_id, status, first_token, command, output, exit_code "
-                "from commands order by thread_id, ordinal"
+                "select thread_id, status, command, output from commands order by thread_id, ordinal"
             )
         ]
         messages = [
-            Message(str(r[0]), str(r[1]), None if r[2] is None else str(r[2]), str(r[3]))
+            Message(str(r[0]), None if r[1] is None else str(r[1]), str(r[2]))
             for r in con.execute(
-                "select item_id, thread_id, created_by, text from messages order by thread_id, ordinal"
+                "select thread_id, created_by, text from messages order by thread_id, ordinal"
             )
         ]
     finally:

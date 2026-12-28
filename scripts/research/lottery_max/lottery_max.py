@@ -92,7 +92,6 @@ def _read_csv(path: Path, cols: list[int], names: list[str]) -> pd.DataFrame:
 
 @dataclass
 class Universe:
-    symbols: list[str]
     lo_day: int
     n_days: int
     n_coins: int
@@ -186,7 +185,6 @@ def load_universe(klines_dir: Path, funding_dir: Path, lo_day: int, hi_day: int)
     ret[:, 1:] = np.where(ok, ratio, np.nan)
 
     return Universe(
-        symbols=ordered,
         lo_day=lo_day,
         n_days=n_days,
         n_coins=len(ordered),

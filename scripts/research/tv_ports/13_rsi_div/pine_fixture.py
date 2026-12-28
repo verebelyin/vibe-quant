@@ -99,10 +99,8 @@ def _is_pivot(osc: list[float], c: int, left: int, right: int, *, low: bool) -> 
     return True
 
 
-def _pulses(
-    osc: np.ndarray, low: np.ndarray, high: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """``(long, long_exit, bull, bear)`` pulses of the script (1.0 / 0.0 per bar)."""
+def _pulses(osc: np.ndarray, low: np.ndarray, high: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(long, long_exit)`` pulses of the script (1.0 / 0.0 per bar)."""
     size = osc.size
     o = osc.tolist()
     lo = low.tolist()
@@ -140,7 +138,7 @@ def _pulses(
     prev = np.concatenate([[math.nan], osc[:-1]])
     crossed = (osc > TAKE_PROFIT_LEVEL) & (prev <= TAKE_PROFIT_LEVEL)
     long_exit = np.where(crossed | (bear > 0.0), 1.0, 0.0)
-    return long_, long_exit, bull, bear
+    return long_, long_exit
 
 
 def bars() -> dict[str, np.ndarray]:
@@ -162,7 +160,7 @@ def events(bar_data: dict[str, np.ndarray]) -> list[tuple[int, str, str]]:
     """``(bar, side, action)`` of every Pine signal (script inputs at their defaults)."""
     close = bar_data["close"]
     osc = _rsi(close, RSI_LENGTH)
-    long_, long_exit, _bull, _bear = _pulses(osc, bar_data["low"], bar_data["high"])
+    long_, long_exit = _pulses(osc, bar_data["low"], bar_data["high"])
 
     out: list[tuple[int, str, str]] = []
     for t in range(close.size):

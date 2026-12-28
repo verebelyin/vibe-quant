@@ -70,10 +70,8 @@ GOLDEN_NAME = "tiers.json"
 JOBS_DEFAULT = min(4, os.cpu_count() or 1)
 BASE_STRATEGY_ID = 239
 
-# Runtime-only validation notes keys (wall-clock / tmp paths): none found by diffing two base
-# captures (only execution_time_seconds and the position uuids, see _UUID_RE); listed here so a new one is a conscious decision.
-VOLATILE_NOTES_KEYS: tuple[str, ...] = ()
 # run_id = the source state DB's next id at capture time (the throwaway DB is a copy of it).
+# Every validation notes key is compared: two base captures differed in none of them.
 VOLATILE_RESULT_KEYS = ("execution_time_seconds", "run_id")
 
 # Liquidation hit keys embed NT's random position uuid ("...Strategy-000-<uuid>@<ts>"); found by
@@ -146,11 +144,6 @@ CELLS: tuple[Cell, ...] = (
         want=("trades", "liquidations"),
     ),
 )
-
-
-# ---- the one place that knows how the screening runner is built (rename = one line) ----
-def _screening_runner(pipeline: Any) -> Any:
-    return pipeline._runner
 
 
 class _RefusalLog(logging.Handler):
@@ -229,7 +222,7 @@ def run_screening(cell: dict[str, Any]) -> dict[str, Any]:
     nt_logger.setLevel(logging.INFO)
     nt_logger.addHandler(handler)
     try:
-        runner = _screening_runner(pipeline)
+        runner = pipeline._runner
         metrics = runner({})
     finally:
         nt_logger.removeHandler(handler)
@@ -288,10 +281,6 @@ def run_validation(cell: dict[str, Any], source_db: Path) -> dict[str, Any]:
     out = _jsonable(result)
     for key in VOLATILE_RESULT_KEYS:
         out.pop(key, None)
-    notes = out.get("notes")
-    if isinstance(notes, dict):
-        for key in VOLATILE_NOTES_KEYS:
-            notes.pop(key, None)
     return {"result": out}
 
 
@@ -341,16 +330,12 @@ def _roundtrip(obj: Any) -> dict[str, Any]:
     return cast("dict[str, Any]", json.loads(json.dumps(obj)))
 
 
-def _execute(cell: dict[str, Any], source_db: Path) -> dict[str, Any]:
-    screening = run_screening(cell)
-    validation = run_validation(cell, source_db)
-    return _roundtrip({"screening": screening, "validation": validation})
-
-
 def _execute_task(task: tuple[dict[str, Any], str]) -> dict[str, Any]:
     """One pool job: module level (picklable), so the spawn context can ship it."""
     spec, db = task
-    return _execute(spec, Path(db))
+    screening = run_screening(spec)
+    validation = run_validation(spec, Path(db))
+    return _roundtrip({"screening": screening, "validation": validation})
 
 
 def execute_cells(

@@ -171,11 +171,9 @@ def resolve_target(target: str, cwd: str, local: dict[str, str | None] | None = 
         return None
     target = _BRACE.sub("x", target)
     if any(c in GLOB_CHARS for c in target):
-        # Judge the directory the glob expands in; a glob in that directory part is unknowable.
+        # Judge the directory the first glob expands in.
         head = target[: min(target.index(c) for c in GLOB_CHARS if c in target)]
         target = head if head.endswith("/") else os.path.join(os.path.dirname(head), "x")
-        if any(c in GLOB_CHARS for c in target):
-            return None
     return os.path.realpath(os.path.join(cwd, target))
 
 

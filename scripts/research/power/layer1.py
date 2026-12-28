@@ -39,9 +39,8 @@ from typing import TYPE_CHECKING, Any, cast
 import gatechain
 import numpy as np
 import synth
-from scipy.stats import binom
 
-from vibe_quant.discovery.buyhold import buy_hold_daily, daily_sharpe, load_daily_closes
+from vibe_quant.discovery.buyhold import load_daily_closes
 from vibe_quant.discovery.fitness import (
     MIN_TRADES,
     FitnessResult,
@@ -152,12 +151,6 @@ class SequentialRule:
         """The top-up's own decision; a top-up of the wrong size fails closed."""
         return reps == self.topup_reps and count <= self.topup_pass
 
-    def pass_probability(self, rate: float) -> float:
-        """P(PASS) of one config whose true false-positive rate is ``rate``."""
-        early = float(binom.cdf(self.early_pass, self.reps, rate))
-        middle = float(binom.cdf(self.fail_at - 1, self.reps, rate)) - early
-        return early + middle * float(binom.cdf(self.topup_pass, self.topup_reps, rate))
-
 
 #: R-ga3-1: layer1's 4 selection configs (200 reps each) under ``--pick all``.
 SELECTION_RULE: SequentialRule = SequentialRule(200, 3, 11, 800, 27)
@@ -215,27 +208,25 @@ def critical_daily_sharpe(
     num_trials: int,
     *,
     kurtosis: float = 3.0,
-    skewness: float = 0.0,
-    significance: float = SIGNIFICANCE,
 ) -> float:
     """The DSR critical Sharpe in PER-DAY units (R2), by bisection.
 
     The value at which the repo's :class:`DeflatedSharpeRatio` reports exactly
-    ``significance``: the largest Sharpe a strategy may post and still be a
+    ``SIGNIFICANCE``: the largest Sharpe a strategy may post and still be a
     plausible fluke after ``num_trials`` trials. ``p`` decreases monotonically
     in the Sharpe, so the root is bracketed and bisected to machine precision.
     """
-    dsr = DeflatedSharpeRatio(significance)
+    dsr = DeflatedSharpeRatio(SIGNIFICANCE)
     lo, hi = -1.0, 1.0
-    if dsr.calculate(lo, num_trials, num_observations, skewness, kurtosis).p_value < significance:
+    if dsr.calculate(lo, num_trials, num_observations, kurtosis=kurtosis).p_value < SIGNIFICANCE:
         return lo
-    if dsr.calculate(hi, num_trials, num_observations, skewness, kurtosis).p_value > significance:
+    if dsr.calculate(hi, num_trials, num_observations, kurtosis=kurtosis).p_value > SIGNIFICANCE:
         return hi
     for _ in range(200):
         mid = 0.5 * (lo + hi)
         if (
-            dsr.calculate(mid, num_trials, num_observations, skewness, kurtosis).p_value
-            > significance
+            dsr.calculate(mid, num_trials, num_observations, kurtosis=kurtosis).p_value
+            > SIGNIFICANCE
         ):
             lo = mid
         else:
@@ -248,16 +239,12 @@ def critical_sharpe_ann(
     num_trials: int,
     *,
     kurtosis: float = 3.0,
-    skewness: float = 0.0,
-    significance: float = SIGNIFICANCE,
 ) -> float:
     """The R2 critical Sharpe annualized with ``sqrt(365)`` (the design §2 table)."""
     return critical_daily_sharpe(
         num_observations,
         num_trials,
         kurtosis=kurtosis,
-        skewness=skewness,
-        significance=significance,
     ) * math.sqrt(ANN_FACTOR)
 
 
@@ -268,7 +255,6 @@ def analytic_power(
     f_real: float,
     *,
     kurtosis: float | None = None,
-    significance: float = SIGNIFICANCE,
 ) -> float:
     """Analytic DSR-alone power at true Sharpe ``S`` and realized exposure ``f_real`` (R18).
 
@@ -280,9 +266,7 @@ def analytic_power(
     """
     k = 9.0 / f_real if kurtosis is None else kurtosis
     s = S / math.sqrt(ANN_FACTOR)
-    crit = critical_daily_sharpe(
-        num_observations, num_trials, kurtosis=k, significance=significance
-    )
+    crit = critical_daily_sharpe(num_observations, num_trials, kurtosis=k)
     sd = math.sqrt((1.0 + (k - 1.0) / 4.0 * s * s) / (num_observations - 1))
     return _norm_sf((crit - s) / sd)
 
@@ -313,8 +297,6 @@ def inposition_lag1_autocorr(plan_name: str, n: int) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One grid cell: a plan window, a train trade count and a true Sharpe."""
-
     window: str
     timeframe: str
     n: int
@@ -888,7 +870,7 @@ def _s50(
     prev: tuple[float, float] | None = None
     for S, rate in points:
         if rate >= 0.5:
-            if prev is None or prev[1] >= 0.5:
+            if prev is None:
                 return S
             (s0, p0), (s1, p1) = prev, (S, rate)
             return s0 + (0.5 - p0) * (s1 - s0) / (p1 - p0)
@@ -1028,11 +1010,6 @@ def build_report(
     return report
 
 
-def strip_timestamps(report: Mapping[str, object]) -> dict[str, object]:
-    """The report without its wall-clock fields, for the R19 determinism check."""
-    return {key: value for key, value in report.items() if key != "generated_at"}
-
-
 def print_verdicts(report: Mapping[str, object]) -> None:
     """Print the design §5 verdict lines from the report's own JSON."""
     verdict = cast("dict[str, Any]", report.get("verdicts") or verdicts(report))
@@ -1090,31 +1067,6 @@ def _markdown(report: Mapping[str, object]) -> str:
             f"| {recent.get('22121', 0.0):.4f} |"
         )
     return "\n".join(lines) + "\n"
-
-
-def chained_first_day(plan_name: str) -> int:
-    """The chained train series' first day: window 1 drops its day-0 return (R4).
-
-    ``NTBacktestFn._chain_window_series`` calls ``without_first_day`` on the
-    first window, so the series the DSR and buy-and-hold gates read starts the
-    day AFTER ``train_start`` and carries ``chained_days`` values.
-    """
-    plan = synth.PLANS[plan_name]
-    return synth.day_index(plan.eval_windows[0][0]) + 1
-
-
-def buy_hold_bar(plan_name: str, closes: Mapping[str, Mapping[int, float]]) -> float | None:
-    """The W3/W6 train buy-and-hold daily Sharpe on the chained day set (R4).
-
-    The exact benchmark :func:`~vibe_quant.discovery.buyhold.buy_hold_gate`
-    builds for a synthetic candidate: the real BTC 1d closes over the chained
-    train day set. ``None`` when the closes are unusable (fail closed).
-    """
-    plan = synth.PLANS[plan_name]
-    values, _error = buy_hold_daily(
-        closes, ["BTCUSDT"], chained_first_day(plan_name), plan.chained_days
-    )
-    return None if values is None else daily_sharpe(values)
 
 
 def load_closes(catalog: Path) -> dict[str, dict[int, float]]:

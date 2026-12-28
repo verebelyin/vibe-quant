@@ -60,7 +60,6 @@ Release = Literal["defer", "tick", "bar", "next_open"]
 
 #: tick-kind letters of :func:`bar_ticks`; ``F`` = a fill tick (a gap fills at the tick)
 _GAPS = ("O", "F")
-_BIG = 10**15
 
 
 class EmulatorUnsupported(ValueError):
@@ -402,17 +401,10 @@ class Emulator:
             self.positions.append(Position(self.inst, event))
             self._on_opened()
 
-    def _on_opened(self) -> None:
-        """PositionOpened: hand over the level snapshot, then arm the protection."""
-        pos = self.positions[-1]
-        self.pos_open = True
-        self.pos_side = "BUY" if pos.is_long else "SELL"
+    def _arm_protection(self, pos: Any, is_long: bool, *, protection: bool = False) -> None:
+        """Send the position's SL/TP from the strategy's levels (open or level refresh)."""
         s = self.strat
-        if self.sl_levels:
-            s._levels, s._pending_levels = s._pending_levels, None
         entry = float(pos.avg_px_open)
-        is_long = bool(pos.is_long)
-        qty = pos.quantity
         sl = s._calculate_sl_price(entry, is_long)
         if sl is not None and sl <= 0:
             sl = None
@@ -422,14 +414,38 @@ class Emulator:
         close_side = "SELL" if is_long else "BUY"
         if sl is not None:
             self._send(
-                _Cmd(self.now, "sl", close_side, qty, self.inst.make_price(sl).raw, self._oid()),
-                protection=True,
+                _Cmd(
+                    self.now,
+                    "sl",
+                    close_side,
+                    pos.quantity,
+                    self.inst.make_price(sl).raw,
+                    self._oid(),
+                ),
+                protection=protection,
             )
         if tp is not None:
             self._send(
-                _Cmd(self.now, "tp", close_side, qty, self.inst.make_price(tp).raw, self._oid()),
-                protection=True,
+                _Cmd(
+                    self.now,
+                    "tp",
+                    close_side,
+                    pos.quantity,
+                    self.inst.make_price(tp).raw,
+                    self._oid(),
+                ),
+                protection=protection,
             )
+
+    def _on_opened(self) -> None:
+        """PositionOpened: hand over the level snapshot, then arm the protection."""
+        pos = self.positions[-1]
+        self.pos_open = True
+        self.pos_side = "BUY" if pos.is_long else "SELL"
+        s = self.strat
+        if self.sl_levels:
+            s._levels, s._pending_levels = s._pending_levels, None
+        self._arm_protection(pos, bool(pos.is_long), protection=True)
 
     def _on_closed(self, closing_oid: int) -> None:
         """PositionClosed: the venue drops the position's reduce-only orders; the strategy reacts."""
@@ -490,27 +506,23 @@ class Emulator:
         elif kind in ("sl", "tp"):
             if not self.pos_open:
                 return  # a reduce-only order with nothing to reduce is denied
-            self.resting.append(
-                _Rest(cmd.oid, kind, str(cmd.side), int(cmd.price_raw or 0), cmd.qty)
-            )
+            assert cmd.price_raw is not None  # sl/tp are built from make_price(...).raw
+            price_raw = cmd.price_raw
+            self.resting.append(_Rest(cmd.oid, kind, str(cmd.side), price_raw, cmd.qty))
             from nautilus_trader.model.objects import Price
 
             self.res.levels.append(
                 Level(
                     self.now,
                     "STOP_MARKET" if kind == "sl" else "LIMIT",
-                    str(Price.from_raw(int(cmd.price_raw or 0), self.prec)),
+                    str(Price.from_raw(price_raw, self.prec)),
                     str(cmd.qty),
                 )
             )
             if (
                 kind == "sl"
                 and self.last is not None
-                and (
-                    self.last <= int(cmd.price_raw or 0)
-                    if cmd.side == "SELL"
-                    else self.last >= int(cmd.price_raw or 0)
-                )
+                and (self.last <= price_raw if cmd.side == "SELL" else self.last >= price_raw)
             ):
                 # a stop already triggered by the last price fills at once, at that price
                 self._fill(
@@ -526,11 +538,7 @@ class Emulator:
                 kind == "tp"
                 and self.pos_open
                 and self.last is not None
-                and (
-                    self.last >= int(cmd.price_raw or 0)
-                    if cmd.side == "SELL"
-                    else self.last <= int(cmd.price_raw or 0)
-                )
+                and (self.last >= price_raw if cmd.side == "SELL" else self.last <= price_raw)
             ):
                 # a limit already marketable at submission fills at once as a taker at the book
                 self._fill(
@@ -745,10 +753,6 @@ class Emulator:
         qty = self._size(k, new_side == "BUY")
         if qty is None:
             return
-        if not self.pos_open:
-            if self.sl_levels:
-                self.strat._pending_levels = None
-            return
         self._drop_queued_protection()
         for rid in self._live_protection_ids():
             self._send(_Cmd(self.now, "cancel", ids=(rid,)))
@@ -801,37 +805,7 @@ class Emulator:
         self._drop_queued_protection()
         for rid in self._live_protection_ids():
             self._send(_Cmd(self.now, "cancel", ids=(rid,)))
-        pos = self.positions[-1]
-        entry = float(pos.avg_px_open)
-        sl = s._calculate_sl_price(entry, is_long)
-        if sl is not None and sl <= 0:
-            sl = None
-        tp = s._calculate_tp_price(entry, is_long)
-        if tp is not None and tp <= 0:
-            tp = None
-        close_side = "SELL" if is_long else "BUY"
-        if sl is not None:
-            self._send(
-                _Cmd(
-                    self.now,
-                    "sl",
-                    close_side,
-                    pos.quantity,
-                    self.inst.make_price(sl).raw,
-                    self._oid(),
-                )
-            )
-        if tp is not None:
-            self._send(
-                _Cmd(
-                    self.now,
-                    "tp",
-                    close_side,
-                    pos.quantity,
-                    self.inst.make_price(tp).raw,
-                    self._oid(),
-                )
-            )
+        self._arm_protection(self.positions[-1], is_long)
 
     # ----------------------------------------------------------------------------------
     # the run
@@ -892,7 +866,7 @@ class Emulator:
                 oid=self._oid(),
                 finalize=False,
             )
-        self.res.sizing_skips = dict(getattr(self.strat, "_sizing_skips", {}) or {})
+        self.res.sizing_skips = dict(self.strat._sizing_skips)
         return self.res
 
     def _px(self, raw: int) -> float:

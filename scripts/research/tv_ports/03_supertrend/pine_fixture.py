@@ -75,8 +75,8 @@ def bars() -> dict[str, np.ndarray]:
 
 def _supertrend(
     src: np.ndarray, close: np.ndarray, atr: np.ndarray, multiplier: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """``(trend, atr)`` of the Pine ratchet; ``trend`` is +/-1 (NaN only where ``atr`` is)."""
+) -> np.ndarray:
+    """``trend`` of the Pine ratchet: +/-1 (NaN only where ``atr`` is)."""
     size = src.size
     trend = np.ones(size)
     prev_up = math.nan
@@ -97,19 +97,17 @@ def _supertrend(
             current = -1
         prev_up, prev_dn = up, dn
         trend[t] = current
-    return trend, atr
+    return trend
 
 
 def events(bar_data: dict[str, np.ndarray]) -> list[tuple[int, str, str]]:
     """``(bar, side, action)`` of every Pine signal (script inputs at their defaults)."""
-    open_ = bar_data["open"]
     high = bar_data["high"]
     low = bar_data["low"]
     close = bar_data["close"]
     src = (high + low) / 2.0  # input(hl2)
     atr = _rma(_true_range(high, low, close), 10)  # Periods 10, changeATR true
-    trend, atr = _supertrend(src, close, atr, 3.0)  # Multiplier 3.0
-    _ = open_
+    trend = _supertrend(src, close, atr, 3.0)  # Multiplier 3.0
     prev = np.concatenate([[math.nan], trend[:-1]])
     ready = np.isfinite(atr)
     out: list[tuple[int, str, str]] = []

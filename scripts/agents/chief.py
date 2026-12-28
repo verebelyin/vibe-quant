@@ -79,11 +79,6 @@ def _sibling(name: str) -> Any:
 SWARM_ROOT = _sibling("ledger").SWARM_ROOT
 
 
-def _now(now: datetime | None) -> datetime:
-    now = now or datetime.now(UTC)
-    return now if now.tzinfo is not None else now.replace(tzinfo=UTC)
-
-
 def model_ids(path: Path | None = None) -> dict[str, str]:
     """Ledger model key -> the telemetry model id it records (models.json `target.model`)."""
     models = _sibling("models")
@@ -249,22 +244,13 @@ def done_without_handoff_lines(msgs: list[dict[str, object]], job: Path) -> list
     )
 
 
-def status_block(
-    job: Path,
-    now: datetime | None = None,
-    records: list[dict[str, Any]] | None = None,
-    models: dict[str, str] | None = None,
-    titles: dict[str, str] | None = None,
-) -> list[str]:
+def status_block(job: Path) -> list[str]:
     """The bus screen for ``job``, then `Running:` with a plain-words line and ETA per agent."""
-    when = _now(now)
-    if records is None:
-        records = _sibling("telemetry").read_records()
-    if models is None:
-        models = model_ids()
+    when = datetime.now(UTC)
+    records = _sibling("telemetry").read_records()
+    models = model_ids()
     rows = latest_rows(job / "ledger.md")
-    if titles is None:
-        titles = bead_titles(rows)
+    titles = bead_titles(rows)
     bus = _sibling("bus")
     lines: list[str] = bus.status_report(job / "bus", "chief")
     lines += done_without_handoff_lines(bus._all(job / "bus"), job)

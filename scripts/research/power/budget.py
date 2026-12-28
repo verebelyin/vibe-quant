@@ -60,7 +60,6 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = Path("data/research/power/budget.json")
-SYMBOL = "BTCUSDT"
 
 #: Rung -> (population, generations). The ascending budget ladder.
 LADDER: dict[str, tuple[int, int]] = {
@@ -88,7 +87,6 @@ VARIANTS: dict[str, float] = {
 ACCEPT_TOL = 0.1  # R1: TRAIN S within [0.9S, 1.1S]
 DEFAULT_DELTA0 = 2e-5
 MAX_BUILDS = 4
-PRICE_RATIO_LIMIT = 3.0
 #: per-timeframe discovery timeout (design-budget.md § Approach).
 TIMEOUT_S: dict[str, float] = {"4h": 2400.0, "1d": 3600.0}
 
@@ -126,10 +124,6 @@ P4H_LONG = replace(layer2.P4H, direction="long")
 load_state = layer2.load_state
 update_state = layer2.update_state
 build_root = layer2.build_root
-
-
-class IsolationViolation(RuntimeError):
-    """R31/LONG machinery defect of a harvested run: exit 3, score nothing."""
 
 
 # --- provenance -----------------------------------------------------------------------------
@@ -1035,12 +1029,6 @@ def cmd_discover(ctx: layer2.Ctx, args: argparse.Namespace) -> int:
     variant, rung, seed = args.variant, args.rung, int(args.seed)
     probe = args.probe == PROBE_FULL_POOL
     fitness = args.fitness or "v1"
-    if variant not in VARIANTS:
-        msg = f"unknown variant {variant!r}"
-        raise layer2.Layer2Error(msg)
-    if rung not in LADDER:
-        msg = f"unknown rung {rung!r}"
-        raise layer2.Layer2Error(msg)
     tf = tf_of(variant)
     key = run_key(variant, rung, seed, probe, fitness)
     state = load_state(ctx.out)
@@ -1398,9 +1386,6 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.cmd](ctx, args)
-    except IsolationViolation as exc:
-        print(f"budget: {exc}")
-        return 3
     except layer2.Layer2Error as exc:
         print(f"budget: {exc}")
         return 2

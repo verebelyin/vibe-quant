@@ -79,12 +79,9 @@ def _load_plan_from_db(campaign_id: str, state: StateManager) -> CampaignPlan | 
             continue
 
         campaign_name = str(params.get("campaign_name", campaign_name))
-        try:
-            syms = json.loads(row[3])
-            if syms:
-                symbol = str(syms[0])
-        except (json.JSONDecodeError, IndexError):
-            pass
+        syms = json.loads(row[3])
+        if syms:
+            symbol = str(syms[0])
         timeframe = str(row[4] or timeframe)
 
         if row[1] == RUN_MODE_DISCOVERY:

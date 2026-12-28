@@ -113,10 +113,6 @@ def unseen_ok(m: Row) -> bool:
     )
 
 
-def _finite(v: float) -> float:
-    return v if math.isfinite(v) else 0.0
-
-
 # --------------------------------------------------------------------------- collect
 
 
@@ -273,7 +269,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     for k in keepers:
         k["label"] = f"single-coin, selected from {n_trials[k['round']]:,} trials, not evidence"
         k["n_trials"] = n_trials[k["round"]]
-    keepers.sort(key=lambda k: -_finite(k["unseen"]["sharpe"]))
+    keepers.sort(key=lambda k: -preset_grid._finite(k["unseen"]["sharpe"]))
     (out / "checked.jsonl").write_text("".join(json.dumps(c) + "\n" for c in checked))
     (out / "keepers.jsonl").write_text("".join(json.dumps(k) + "\n" for k in keepers))
 
@@ -537,12 +533,8 @@ def yaml_load(path: Path) -> dict[str, Any]:
 # --------------------------------------------------------------------------- summary
 
 
-def _p(v: float | None) -> str:
-    return "n/a" if v is None or not math.isfinite(v) else f"{v * 100:+.1f}%"
-
-
-def _n(v: float | None, nd: int = 2) -> str:
-    return "n/a" if v is None or not math.isfinite(v) else f"{v:.{nd}f}"
+def _n(v: float | None) -> str:
+    return "n/a" if v is None or not math.isfinite(v) else f"{v:.2f}"
 
 
 def cmd_summary(args: argparse.Namespace) -> int:
@@ -565,7 +557,9 @@ def cmd_summary(args: argparse.Namespace) -> int:
     sharpe_gaps: list[float] = []
     for name, r in sorted(
         latest.items(),
-        key=lambda kv: -_finite(keep[kv[0]]["unseen"]["sharpe"]) if kv[0] in keep else 0,
+        key=lambda kv: (
+            -preset_grid._finite(keep[kv[0]]["unseen"]["sharpe"]) if kv[0] in keep else 0
+        ),
     ):
         k = keep.get(name)
         u = k["unseen"] if k else {}
@@ -585,17 +579,17 @@ def cmd_summary(args: argparse.Namespace) -> int:
             if v["sharpe_ratio"] is not None and s.get("sharpe") is not None:
                 sharpe_gaps.append(v["sharpe_ratio"] - s["sharpe"])
         lines.append(
-            f"| {name} | {r['run_id']} | {r['start']}..{r['end']} | {_p(u.get('ret'))} / {_n(u.get('sharpe'))} / "
-            f"{_n(u.get('pf'))} / {_p(u.get('dd'))} | {_p(s.get('ret'))} / {s.get('trades')} / {_n(s.get('sharpe'))} / "
-            f"{_p(s.get('dd'))} | {_p(v['total_return'])} / {v['total_trades']} / {_n(v['sharpe_ratio'])} / "
-            f"{_n(v['profit_factor'])} / {_p(v['max_drawdown'])} | {_p(gap)} |"
+            f"| {name} | {r['run_id']} | {r['start']}..{r['end']} | {oa._pct(u.get('ret'))} / {_n(u.get('sharpe'))} / "
+            f"{_n(u.get('pf'))} / {oa._pct(u.get('dd'))} | {oa._pct(s.get('ret'))} / {s.get('trades')} / {_n(s.get('sharpe'))} / "
+            f"{oa._pct(s.get('dd'))} | {oa._pct(v['total_return'])} / {v['total_trades']} / {_n(v['sharpe_ratio'])} / "
+            f"{_n(v['profit_factor'])} / {oa._pct(v['max_drawdown'])} | {oa._pct(gap)} |"
         )
     if gaps:
         diffs = [a - b for a, b in gaps]
         lines += [
             "",
-            f"Validation minus screening total return over {len(gaps)} runs: median {_p(statistics.median(diffs))}, "
-            f"mean {_p(statistics.fmean(diffs))}; validation > 0 on {sum(a > 0 for a, _ in gaps)}, "
+            f"Validation minus screening total return over {len(gaps)} runs: median {oa._pct(statistics.median(diffs))}, "
+            f"mean {oa._pct(statistics.fmean(diffs))}; validation > 0 on {sum(a > 0 for a, _ in gaps)}, "
             f"screening > 0 on {sum(b > 0 for _, b in gaps)}; validation equity / screening equity "
             f"median {statistics.median((1 + a) / (1 + b) for a, b in gaps):.3f}; validation below "
             f"screening on {sum(a < b for a, b in gaps)}; Sharpe (val - scr) median "

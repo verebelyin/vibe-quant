@@ -36,7 +36,6 @@ import pstats
 import random
 import resource
 import sqlite3
-import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -50,6 +49,11 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = REPO_ROOT / "data" / "catalog"
 ARCHIVE_DB_PATH = REPO_ROOT / "data" / "archive" / "raw_data.db"
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import mutate  # noqa: E402  (sibling script: main checkout of a linked worktree)
 
 TIMES: dict[str, float] = defaultdict(float)
 
@@ -77,16 +81,10 @@ def _resolve_db_path() -> Path:
     if candidate.exists():
         return candidate
     try:
-        common = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=REPO_ROOT,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+        main = mutate.main_checkout(REPO_ROOT)
+    except OSError:
         return candidate
-    main_db = Path(common).parent / "data" / "state" / "vibe_quant.db"
+    main_db = main / "data" / "state" / "vibe_quant.db" if main else candidate
     return main_db if main_db.exists() else candidate
 
 
@@ -112,11 +110,11 @@ def split_windows(start: str, end: str) -> list[tuple[str, str]]:
     return [(start, mid.isoformat()), (mid.isoformat(), end)]
 
 
-def apply_pool(pool: str, tf: str) -> list[str] | None:
+def apply_pool(pool: str, tf: str) -> None:
     """Restrict ``operators.INDICATOR_POOL`` exactly as a discovery run's pool filter does.
 
     ``full`` passes ``None`` (no restriction); otherwise the comma list is the discovery
-    ``--indicator-pool`` set. Returns the names for the CFG line (None = full pool).
+    ``--indicator-pool`` set.
     """
     from vibe_quant.discovery.pipeline import DiscoveryConfig, DiscoveryPipeline
 
@@ -124,7 +122,6 @@ def apply_pool(pool: str, tf: str) -> list[str] | None:
     DiscoveryPipeline(
         DiscoveryConfig(indicator_pool=names, timeframe=tf), lambda *a, **k: {}
     )._apply_indicator_pool_filter()
-    return names
 
 
 def random_genomes(n: int, pool: str, seed: int, tf: str) -> list[StrategyChromosome]:
@@ -209,7 +206,6 @@ def _load_dsl_config(sid: int | None, dsl_path: str | None, tf: str | None) -> d
 
 
 def _install_wrappers() -> None:
-    """Single-eval mode: import the stack and time the screening phases."""
     from nautilus_trader.backtest.node import BacktestNode
 
     import vibe_quant.data.catalog as cat
@@ -247,7 +243,6 @@ def _install_random_wrappers() -> None:
 
 
 def _single_mode(a: argparse.Namespace) -> int:
-    """One named strategy through NTScreeningRunner, `--calls` times."""
     t0 = time.perf_counter()
     _install_wrappers()
     print(f"imports {time.perf_counter() - t0:.2f}s")
@@ -302,7 +297,6 @@ def _single_mode(a: argparse.Namespace) -> int:
 
 
 def _random_mode(a: argparse.Namespace) -> int:
-    """N seeded random LONG genomes, two sub-windows each: phase.py's table in one command."""
     t0 = time.perf_counter()
     _install_random_wrappers()
     print(f"imports {time.perf_counter() - t0:.2f}s")

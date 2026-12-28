@@ -73,11 +73,12 @@ def _load(name: str) -> ModuleType:
 
 
 bus = _load("bus")
+boardctl = _load("boardctl")
 
 
 def job_dir(job: str) -> Path:
     raw = os.environ.get("SWARM_JOBS")
-    return (Path(raw) if raw else bus._repo_root() / "data" / "swarm") / job
+    return (Path(raw) if raw else boardctl.main_checkout() / "data" / "swarm") / job
 
 
 def job_material(jdir: Path, limit: int = MATERIAL_CHARS) -> str:

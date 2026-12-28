@@ -459,14 +459,11 @@ def watch(
     interval_s: float = 30.0,
     kill: bool = False,
     once: bool = False,
-    max_passes: int | None = None,
 ) -> int:
     thresholds = Thresholds(log_idle_min=log_idle_min, edit_idle_min=edit_idle_min)
     alerted: dict[tuple[str, int], bool] = {}
     sizes: dict[tuple[str, int], list[float]] = {}
-    passes = 0
     while True:
-        passes += 1
         workers = live_workers(job_dir)
         if not workers:
             return 0
@@ -501,8 +498,6 @@ def watch(
                 _kill_worker(job_dir, worker, body)
         if once:
             return 0
-        if max_passes is not None and passes >= max_passes:
-            return 0
         time.sleep(interval_s)
 
 
@@ -536,7 +531,6 @@ def main(argv: list[str] | None = None) -> int:
         help="SIGTERM a stalled worker (killpg only for a worker leading its own group)",
     )
     w.add_argument("--once", action="store_true", help="a single pass, then exit")
-    w.add_argument("--max-passes", type=int, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.cmd == "register-start":
         print(json.dumps(register_start(args.job, args.agent, args.pid, args.log, args.cwd)))
@@ -550,7 +544,6 @@ def main(argv: list[str] | None = None) -> int:
             interval_s=args.interval_s,
             kill=args.kill,
             once=args.once,
-            max_passes=args.max_passes,
         )
     return 0
 

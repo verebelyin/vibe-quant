@@ -76,10 +76,6 @@ STAGE1_PLACEBO_MEAN_D = 0.015016243777912584
 REPRO_TOL = 1e-12
 
 
-def _day(year: int, month: int, day: int) -> int:
-    return (date(year, month, day) - EPOCH).days
-
-
 def _month_key(day: int) -> int:
     d = EPOCH + timedelta(days=day)
     return d.year * 12 + d.month - 1

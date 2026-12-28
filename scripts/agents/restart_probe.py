@@ -165,7 +165,6 @@ def child_python(repo: Path) -> str:
 
 
 def run_rev(repo: Path, rev: str) -> dict[str, dict[str, object]]:
-    """The chain's per-step record on `rev` (git archive of it, imported in a child)."""
     with tempfile.TemporaryDirectory(prefix="restart-probe-tree-") as tree:
         archive = subprocess.run(
             ["git", "-C", str(repo), "archive", rev], capture_output=True, check=True
@@ -184,7 +183,6 @@ def run_rev(repo: Path, rev: str) -> dict[str, dict[str, object]]:
 
 
 def compare(results: dict[str, dict[str, dict[str, object]]]) -> list[str]:
-    """Steps where some rev's record differs from the first rev's."""
     revs = list(results)
     return [s for s in STEPS if any(results[r][s] != results[revs[0]][s] for r in revs[1:])]
 

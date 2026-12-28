@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 MIN_MS = 60_000
 BAR_MIN = 240  # 4h
 DRIFT_BARS = 6
-DRIFT_MIN = DRIFT_BARS * BAR_MIN  # 1,440 minutes
 RSI_PERIOD = 14
 RSI_LEVEL = 30.0
 
@@ -409,7 +408,7 @@ def _write_bars(catalog: Any, symbol: str, planted: Klines) -> None:
         for i in range(len(planted.open_time))
     ]
     sp, pp = instrument.size_precision, instrument.price_precision
-    bars_1m = klines_to_bars(rows, instrument.id, get_bar_type(symbol, "1m"), sp, pp)  # type: ignore[arg-type]
+    bars_1m = klines_to_bars(rows, get_bar_type(symbol, "1m"), sp, pp)  # type: ignore[arg-type]
     catalog.write_bars(bars_1m)
     for interval in AGGREGATION_INTERVALS:
         agg = aggregate_bars(

@@ -273,8 +273,6 @@ def _child(seq: np.random.SeedSequence, *key: int) -> np.random.Generator:
 
 @dataclass(frozen=True, slots=True)
 class Tapes:
-    """One replicate's market: train windows and holdout per symbol, plus 1d closes."""
-
     train: dict[str, list[tn.WindowTape]]
     holdout: dict[str, tn.WindowTape]
     closes: dict[str, dict[int, float]]
@@ -357,8 +355,6 @@ def draw_tapes(cfg: Config, seq: np.random.SeedSequence) -> Tapes:
 
 @dataclass(frozen=True, slots=True)
 class Schedule:
-    """One zero-edge candidate: spans per symbol and train window, and on the holdout."""
-
     train: dict[str, list[list[tn.TradeSpan]]]
     holdout: dict[str, list[tn.TradeSpan]]
 
@@ -541,7 +537,7 @@ def candidate_bt(cfg: Config, tapes: Tapes, sched: Schedule, case: str) -> dict[
         ]
         rows = cast("list[dict[str, float | int]]", results)
         agg: dict[str, Any] = dict(NTBacktestFn._aggregate_multi_window(rows, min_trades=0))
-        agg["mtm_daily_returns"] = NTBacktestFn._chain_window_series(rows, key="mtm_daily_returns")
+        agg["mtm_daily_returns"] = NTBacktestFn._chain_window_series(rows)
         per_symbol.append(agg)
     return _symbols_bt(per_symbol, cfg.symbols)
 

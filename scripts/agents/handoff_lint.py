@@ -521,7 +521,6 @@ improve: <one change to a script, check or brief template that would have saved 
 
 
 def template(role: str) -> str:
-    """The handoff block to fill in for ``role`` (maker, reviewer or research)."""
     if role == "research":
         head = _TEMPLATE_HEAD.replace("role: <agent id>", "role: <role name> (<agent id>)")
         return head + _TEMPLATE_RESEARCH + _TEMPLATE_TAIL

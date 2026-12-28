@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 import sys
 import time
@@ -37,7 +36,6 @@ def _blocks(entry: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def session_stats(path: Path, big: int) -> dict[str, Any]:
-    """The numbers for one transcript (a chief session or a subagent)."""
     tools: Counter[str] = Counter()
     bash: Counter[str] = Counter()
     uses: dict[str, dict[str, Any]] = {}
@@ -174,5 +172,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
     sys.exit(main())

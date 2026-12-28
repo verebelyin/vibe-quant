@@ -62,7 +62,6 @@ def _create_run(db: Path, timeframe: str, start: str, end: str) -> int:
 
 
 def _persisted_notes(db: Path, run_id: int) -> dict[str, Any]:
-    """The run's persisted notes."""
     from vibe_quant.db.state_manager import StateManager
 
     state = StateManager(db)

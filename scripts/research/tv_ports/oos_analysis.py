@@ -259,9 +259,7 @@ def stationary_bootstrap_indices(
     return idx
 
 
-def bootstrap_sharpe_ci(
-    daily: np.ndarray, *, n_boot: int = BOOT_N, level: float = BOOT_LEVEL, seed: int = 0
-) -> tuple[float, float]:
+def bootstrap_sharpe_ci(daily: np.ndarray, *, seed: int = 0) -> tuple[float, float]:
     """Percentile CI of the annualized daily Sharpe under the stationary bootstrap.
 
     Mean block length ``round(n ** (1/3))`` days (same rate as the trade-level moving-block
@@ -274,13 +272,13 @@ def bootstrap_sharpe_ci(
     if n < 10:
         return float("-inf"), float("inf")
     idx = stationary_bootstrap_indices(
-        n, float(default_block_length(n)), n_boot, np.random.default_rng(seed)
+        n, float(default_block_length(n)), BOOT_N, np.random.default_rng(seed)
     )
     samples = x[idx]
     std = samples.std(axis=1, ddof=1)
     with np.errstate(divide="ignore", invalid="ignore"):
         sharpes = np.where(std > 0, samples.mean(axis=1) / std, 0.0) * ANNUAL
-    tail = (1.0 - level) / 2.0
+    tail = (1.0 - BOOT_LEVEL) / 2.0
     return float(np.quantile(sharpes, tail)), float(np.quantile(sharpes, 1.0 - tail))
 
 
@@ -323,7 +321,7 @@ def _capturing_backtest_fn(coin: str, tf: str, start: str, end: str) -> Any:
                     liquidation=self.liquidation,
                     sizing=self.sizing,
                 ),
-                pta_precompute=getattr(self, "pta_precompute", True),
+                pta_precompute=self.pta_precompute,
             )
 
     base = preset_grid._backtest_fn(coin, tf, start, end)
@@ -600,7 +598,7 @@ def coin_oos(
         sharpe=annual_sharpe(vals),
         pf=profit_factor(pnl_rets),
         dd=max_drawdown(vals),
-        exposure=exposure_ns / total_ns if total_ns else 0.0,
+        exposure=exposure_ns / total_ns,
         alpha=alpha,
         beta=beta,
         days=len(vals),

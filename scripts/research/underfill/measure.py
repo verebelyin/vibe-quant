@@ -254,7 +254,7 @@ def _validate(db: Path, item: dict[str, Any], balance: int) -> dict[str, Any]:
         orig = runner._extract_results
 
         def hook(*a: Any, **kw: Any) -> Any:
-            captured.append(_collect(kw["engine"] if "engine" in kw else a[3]))
+            captured.append(_collect(kw["engine"]))
             return orig(*a, **kw)
 
         runner._extract_results = hook  # type: ignore[method-assign]

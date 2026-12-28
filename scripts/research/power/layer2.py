@@ -64,7 +64,7 @@ def _pin_scratch_db() -> str:
     return os.environ["VIBE_QUANT_DB"]
 
 
-PARENT_DB = _pin_scratch_db()
+_pin_scratch_db()
 
 import argparse  # noqa: E402
 import contextlib  # noqa: E402
@@ -136,7 +136,6 @@ DRIFT_KEYS: dict[str, tuple[str, ...]] = {
     "btc2.0": ("train_S", "full_S"),
     "btc5.0": ("train_S",),
 }
-SEEDS = (1, 2)
 RUN_TIMEOUT_S = 600.0  # R32: a run > 10 min is killed and marked timeout
 
 #: Direct-chain N for the positive control (R28) and the reported marginals (T4a).
@@ -361,8 +360,6 @@ def _json_default(obj: object) -> object:
         return obj.item()
     if isinstance(obj, np.ndarray):
         return obj.tolist()
-    if isinstance(obj, Path):
-        return str(obj)
     return str(obj)
 
 
@@ -995,7 +992,7 @@ def discovery_command(
 
 
 def discover_command_fn(
-    pop: int, gens: int, seed_run: int | None, profile: Profile = P4H
+    pop: int, gens: int, seed_run: int | None
 ) -> Callable[[int, Path, int], list[str]]:
     """Bind ``--pop/--gens/--seed-from-run`` into the ``command_fn`` ``run_discovery`` calls.
 
@@ -1010,8 +1007,6 @@ def discover_command_fn(
             kwargs["gens"] = gens
         if seed_run is not None:
             kwargs["seed_run"] = seed_run
-        if profile != P4H:
-            kwargs["profile"] = profile
         return discovery_command(run_id, db, seed, **kwargs)
 
     return command
@@ -1123,7 +1118,7 @@ def run_discovery(
     """Launch one isolated discovery run (cwd = scratch root, own DB) and poll it to a final status.
 
     ``profile`` sets the timeframe and dates persisted on the run row; ``command_fn`` must be bound
-    to the same profile (``discover_command_fn(..., profile)``)."""
+    to the same profile, or the row misreports what ran."""
     root, run_dir = root.resolve(), run_dir.resolve()  # the child runs with cwd = root
     run_dir.mkdir(parents=True, exist_ok=True)
     db = run_dir / "state.db"
@@ -1401,8 +1396,6 @@ def corr_threshold(c95: float, btc0_max_corr: float | None) -> float:
 
 def load_null_pool(path: Path) -> list[tuple[StrategyChromosome, float, float | None]]:
     """The recorded null pool as ``(chromosome, adjusted_score, corr)`` triples (R47 harvest)."""
-    from vibe_quant.discovery.genome import serializable_to_chromosome
-
     raw: list[dict[str, Any]] = json.loads(Path(path).read_text())
     return [
         (serializable_to_chromosome(entry["chromosome"]), float(entry["score"]), entry.get("corr"))
@@ -1559,7 +1552,6 @@ def worker_null(payload: dict[str, Any]) -> list[dict[str, Any]]:
     DSL against the planted rule's train series (design-l2-followup.md §1(b)).
     """
     from vibe_quant.discovery.fitness import MIN_TRADES, _evaluate_single
-    from vibe_quant.discovery.genome import chromosome_to_dsl
 
     root = Path(payload["root"]).resolve()
     _assert_worker_cwd(root)

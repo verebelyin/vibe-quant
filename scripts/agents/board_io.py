@@ -97,12 +97,10 @@ EMPTY_TEXT = "(empty)"
 REASON_WIDTH = 200
 #: A job-bus row reads back with ``job`` = its job dir: plan_write labels every job-bus write
 #: with its job (the old job file left the field out: the file itself was the job).
-JOB_ROW_JOB = "job dir"
 #: R25: one board message has one state, so a mirror (a job-bus copy of a persistent post) is
 #: hidden in its job view whenever the persistent board hides it (retired, superseded, or a
 #: reply under such a post): the old job file never saw the global retire. Non-mirror job rows
 #: are compared strictly; a mirror the job hid but the persistent board shows still fails.
-MIRROR_HIDDEN = "mirror hidden by the persistent board"
 #: An old search hit whose thread root is in one of these channels is listed, not failed:
 #: kb/ is the knowledge search, needs-user and chat are no knowledge channels (chief ruling).
 #: A hit in lobby or a job channel still fails.
@@ -204,11 +202,6 @@ def post_text(body: object) -> str:
     return text if text.strip() else EMPTY_TEXT
 
 
-def one_line(text: object, width: int = REASON_WIDTH) -> str:
-    """REASON_WIDTH's rule: one line, whitespace runs folded, cut at ``width``."""
-    return " ".join(str(text).split())[:width]
-
-
 def as_msg(row: Row) -> dict[str, object]:
     """The row as the old-shape message plan_write takes (NOT_CARRIED dropped, text as stored)."""
     msg = {k: v for k, v in row.rec.items() if k not in NOT_CARRIED}
@@ -270,11 +263,6 @@ def would_be_refused(row: Row) -> bool:
     return any(boardctl.looks_like_secret(v) for v in (p.text, *p.labels.values()))
 
 
-def _labels(m: Mapping[str, object]) -> dict[str, str]:
-    raw = m.get("labels")
-    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
-
-
 #: The export's record keys, in file order: the old shape, then R26's state override.
 EXPORT_KEYS = (*FIELDS, "state", "state_reason")
 _HIDING = ("retired", "superseded")
@@ -282,7 +270,7 @@ _HIDING = ("retired", "superseded")
 
 def export_id(m: Mapping[str, object]) -> str:
     """A board message's id in the export: its ``legacy-id``, else ``b<board id>``."""
-    return _labels(m).get("legacy-id") or f"b{m['id']}"
+    return bs._labels(m).get("legacy-id") or f"b{m['id']}"
 
 
 def _derived_states(rows: list[dict[str, object]]) -> dict[str, tuple[str, str | None]]:
@@ -291,7 +279,10 @@ def _derived_states(rows: list[dict[str, object]]) -> dict[str, tuple[str, str |
     out: dict[str, tuple[str, str | None]] = {}
     for row in rows:
         if row.get("retires"):
-            out[str(row["retires"])] = ("retired", one_line(row.get("reason") or row["body"]))
+            out[str(row["retires"])] = (
+                "retired",
+                bs._one_line(row.get("reason") or row["body"], REASON_WIDTH),
+            )
     for row in rows:
         if row.get("supersedes"):
             out.setdefault(str(row["supersedes"]), ("superseded", None))
@@ -317,7 +308,7 @@ def export_rows(
     )
     rows: list[dict[str, object]] = []
     for m, msg in zip(live, bs.map_messages(live, {**targets, **by_id}, prefix), strict=True):
-        lab = _labels(m)
+        lab = bs._labels(m)
         row = {k: msg[k] for k in FIELDS if msg.get(k) not in (None, "")}
         row["id"] = export_id(m)
         parent = m.get("replyTo") or m.get("re")
@@ -331,7 +322,7 @@ def export_rows(
     derived = _derived_states(rows)
     own = {export_id(m): m for m in live}
     for row in rows:
-        lab = _labels(own[str(row["id"])])
+        lab = bs._labels(own[str(row["id"])])
         state, reason = lab.get("state"), lab.get("reason")
         hidden = state if state in _HIDING else None
         want_state, want_reason = derived.get(str(row["id"]), (None, None))
@@ -418,7 +409,7 @@ class _Run:
         return out
 
     def reject(self, row: Row, step: str, error: object) -> None:
-        self.rejects.append({"id": row.id, "step": step, "error": one_line(error, 300)})
+        self.rejects.append({"id": row.id, "step": step, "error": bs._one_line(error, 300)})
 
     def post(self, row: Row) -> None:
         p = plan(row, self.lookup(row))
@@ -436,7 +427,7 @@ class _Run:
         where = msg.get("replyTo") or msg.get("re") if p.re else msg.get("channel")
         if (
             msg.get("text") != p.text
-            or _labels(msg).get("legacy-id") != row.id
+            or bs._labels(msg).get("legacy-id") != row.id
             or where != (p.re or p.channel)
         ):
             self.reject(
@@ -464,8 +455,8 @@ class _Run:
         old = lookup.get(str(row.get("supersedes")))
         if (
             old is not None
-            and _labels(old).get("state") in ("retired", "superseded")
-            and _labels(old).get("superseded-by") != new
+            and bs._labels(old).get("state") in ("retired", "superseded")
+            and bs._labels(old).get("superseded-by") != new
         ):
             self.first_wins += 1  # already retired or superseded by another: the earlier one stays
         for board_id, labels, when in bs.side_effects(as_msg(row), new, lookup):
@@ -479,7 +470,7 @@ class _Run:
             if ok:
                 self.raw[board_id] = {
                     **self.raw[board_id],
-                    "labels": {**_labels(self.raw[board_id]), **labels},
+                    "labels": {**bs._labels(self.raw[board_id]), **labels},
                 }
             else:
                 self.first_wins += 1
@@ -561,7 +552,7 @@ def expected_value(row: Row, name: str) -> object:
     if name == "job" and row.source != PERSISTENT and value in (None, ""):
         return row.source  # JOB_ROW_JOB
     if name == "reason" and value not in (None, ""):
-        return one_line(value)  # REASON_WIDTH
+        return bs._one_line(value, REASON_WIDTH)  # REASON_WIDTH
     if name == "user_answer":
         return True if value else None
     return None if value in (None, "") else value
@@ -665,7 +656,7 @@ def verify(rows: list[Row], map_file: Path, queries: list[str]) -> dict[str, obj
     msgs = {i: m for i, m in board_raw().items() if not m.get("deleted")}
     by_legacy: dict[str, list[str]] = {}
     for m in msgs.values():
-        lid = _labels(m).get("legacy-id")
+        lid = bs._labels(m).get("legacy-id")
         if lid is not None:
             by_legacy.setdefault(lid, []).append(str(m["id"]))
     legacy_of = {new: old for old, news in by_legacy.items() for new in news}
@@ -713,13 +704,13 @@ def verify(rows: list[Row], map_file: Path, queries: list[str]) -> dict[str, obj
             )
         want = row.get("ref") if row.get("ref") in expected else None
         have = legacy_of.get(parent_new, f"board:{parent_new}") if parent_new is not None else None
-        if have != want or (want is None and _labels(m).get("ref") != row.get("ref")):
+        if have != want or (want is None and bs._labels(m).get("ref") != row.get("ref")):
             mismatches.append(
                 {
                     "check": "parent",
                     "id": old,
                     "old": row.get("ref"),
-                    "new": have or _labels(m).get("ref"),
+                    "new": have or bs._labels(m).get("ref"),
                 }
             )
 
@@ -729,7 +720,7 @@ def verify(rows: list[Row], map_file: Path, queries: list[str]) -> dict[str, obj
     def hidden(new: str) -> bool:
         if new not in memo:
             memo[new] = False  # a cycle reads as visible
-            labels = _labels(msgs[new])
+            labels = bs._labels(msgs[new])
             parent = msgs[new].get("replyTo") or msgs[new].get("re")
             memo[new] = (
                 labels.get("state") in ("retired", "superseded")

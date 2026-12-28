@@ -98,27 +98,6 @@ def bars() -> dict[str, np.ndarray]:
     }
 
 
-def levels(bar_data: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """The signal-bar stop/target levels of ``compute_signal_levels`` (rr mode, defaults)."""
-    high = bar_data["high"]
-    low = bar_data["low"]
-    close = bar_data["close"]
-    atr = _rma(_true_range(high, low, close), ATR_LENGTH)
-    lowest = np.full(close.size, math.nan)
-    highest = np.full(close.size, math.nan)
-    for t in range(4, close.size):
-        lowest[t] = low[t - 4 : t + 1].min()
-        highest[t] = high[t - 4 : t + 1].max()
-    long_stop = lowest - atr
-    short_stop = highest + atr
-    return {
-        "long_stop": long_stop,
-        "long_target": close + (close - long_stop),
-        "short_stop": short_stop,
-        "short_target": close - (short_stop - close),
-    }
-
-
 def events(bar_data: dict[str, np.ndarray]) -> list[tuple[int, str, str]]:
     """``(bar, side, action)`` of every Pine signal (script inputs at their defaults)."""
     close = bar_data["close"]

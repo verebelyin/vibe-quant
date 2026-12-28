@@ -22,7 +22,6 @@ Not on the mypy baseline (``files = ["vibe_quant"]``); kept typed and ruff-clean
 from __future__ import annotations
 
 import math
-import random
 from array import array
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
@@ -30,13 +29,6 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from vibe_quant.discovery.backtest_fn import NTBacktestFn
-from vibe_quant.discovery.fitness import (
-    MIN_TRADES,
-    FitnessResult,
-    _const_backtest,
-    _evaluate_single,
-)
-from vibe_quant.discovery.genome import generate_random_chromosome
 from vibe_quant.metrics import DailyReturns, daily_balance_returns, profit_factor
 from vibe_quant.trade_ledger import moments_from_returns
 from vibe_quant.utils import compute_day_count
@@ -46,8 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from numpy.typing import NDArray
-
-    from vibe_quant.discovery.operators import StrategyChromosome
 
 #: Nanoseconds per UTC day; the bucketing unit of ``daily_balance_returns``.
 DAY_NS: int = 86_400 * 1_000_000_000
@@ -169,8 +159,6 @@ class Schedule:
 
 @dataclass(frozen=True, slots=True)
 class WindowGen:
-    """One eval window: the bt dict, its trades and its realized cash events."""
-
     window: tuple[str, str]
     bt: dict[str, Any]
     trades: tuple[Trade, ...]
@@ -179,8 +167,6 @@ class WindowGen:
 
 @dataclass(frozen=True, slots=True)
 class Generated:
-    """A whole plan's synthetic train run: schedule, per-window gens, aggregate bt."""
-
     schedule: Schedule
     windows: tuple[WindowGen, ...]
     bt: dict[str, Any]
@@ -249,6 +235,23 @@ def holdout_trades(n: int, T: int, holdout_days: int) -> int:
     return max(1, round(n * holdout_days / T))
 
 
+def _scatter(
+    returns: NDArray[np.float64],
+    entries: Sequence[int],
+    x: NDArray[np.float64],
+    first_day: int,
+    hold: int,
+) -> None:
+    """Write the drawn returns (``hold`` per entry) at the entries' day offsets."""
+    k = 0
+    for entry in entries:
+        offset = entry - first_day
+        assert offset >= 0 and offset + hold <= len(returns)
+        for d in range(offset, offset + hold):
+            returns[d] = x[k]
+            k += 1
+
+
 def build_schedule(plan: Plan | str, n: int, S: float, seed: int) -> Schedule:
     """Lay ``n`` non-overlapping trades over the train calendar days and draw them.
 
@@ -271,13 +274,7 @@ def build_schedule(plan: Plan | str, n: int, S: float, seed: int) -> Schedule:
     draws = rng.standard_t(T_DOF, size=n * hold)
     x = mu + DEFAULT_SIGMA * T5_SCALE * draws
     returns = np.zeros(n_days, dtype=np.float64)
-    k = 0
-    for entry in entries:
-        offset = entry - first_day
-        assert offset >= 0 and offset + hold <= n_days
-        for d in range(offset, offset + hold):
-            returns[d] = x[k]
-            k += 1
+    _scatter(returns, entries, x, first_day, hold)
     return Schedule(
         plan=plan,
         n=n,
@@ -413,9 +410,7 @@ def train_mtm_values(sched: Schedule) -> NDArray[np.float64]:
         {"mtm_daily_returns": window_daily_returns(sched, ws, we)}
         for ws, we in sched.plan.eval_windows
     ]
-    chained = NTBacktestFn._chain_window_series(
-        cast("list[dict[str, float | int]]", results), key="mtm_daily_returns"
-    )
+    chained = NTBacktestFn._chain_window_series(cast("list[dict[str, float | int]]", results))
     assert chained is not None
     return np.frombuffer(chained.values, dtype=np.float64)
 
@@ -429,7 +424,7 @@ def aggregate_windows(windows: Sequence[WindowGen]) -> dict[str, Any]:
         )
     )
     agg["mtm_daily_returns"] = NTBacktestFn._chain_window_series(
-        cast("list[dict[str, float | int]]", results), key="mtm_daily_returns"
+        cast("list[dict[str, float | int]]", results)
     )
     return agg
 
@@ -466,13 +461,7 @@ def holdout(plan: Plan | str, n: int, S: float, seed: int) -> HoldoutGen:
     draws = rng.standard_t(T_DOF, size=n_trades * hold)
     x = mu + DEFAULT_SIGMA * T5_SCALE * draws
     returns = np.zeros(holdout_days, dtype=np.float64)
-    k = 0
-    for entry in entries:
-        offset = entry - first_day
-        assert offset >= 0 and offset + hold <= holdout_days
-        for d in range(offset, offset + hold):
-            returns[d] = x[k]
-            k += 1
+    _scatter(returns, entries, x, first_day, hold)
     window = grid_window(
         returns, first_day, entries, hold, resolved.holdout[0], resolved.holdout[1]
     )
@@ -485,21 +474,6 @@ def holdout(plan: Plan | str, n: int, S: float, seed: int) -> HoldoutGen:
         seed=seed,
         window=window,
     )
-
-
-def evaluate(
-    plan: Plan | str,
-    n: int,
-    S: float,
-    seed: int,
-    min_trades: int = MIN_TRADES,
-    timeframe: str | None = None,
-) -> FitnessResult:
-    """Fitness of the synthetic train run through the real ``_evaluate_single``."""
-    resolved = PLANS[plan] if isinstance(plan, str) else plan
-    bt = generate(resolved, n, S, seed).bt
-    chrom: StrategyChromosome = generate_random_chromosome(random.Random(seed))
-    return _evaluate_single(chrom, _const_backtest(bt), None, min_trades, timeframe)
 
 
 def blend(shared: NDArray[np.float64], own: NDArray[np.float64], rho: float) -> NDArray[np.float64]:

@@ -160,10 +160,6 @@ def recorded_base(repo: Path, branch: str) -> str:
     return ""
 
 
-def task_fork(repo: Path, start: str, task: Task) -> str:
-    return task_fork_source(repo, start, task)[0]
-
-
 def task_fork_source(repo: Path, start: str, task: Task) -> tuple[str, str]:
     """(fork sha, where it came from). A stacked task forks at its parent's tip; else at the
     SHA worktree.sh recorded for its worktree (``.vq-base``; merge-base would swallow earlier

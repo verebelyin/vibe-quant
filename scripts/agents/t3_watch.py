@@ -81,7 +81,6 @@ class Cut(NamedTuple):
     thread_id: str
     title: str
     run_id: str
-    failed_at: float
 
 
 def _epoch(stamp: str) -> float:
@@ -204,7 +203,7 @@ def cut_threads(db: sqlite3.Connection, root: Path, now: float) -> list[Cut]:
         failed_at = _epoch(completed)
         failure = json.loads(item).get("failure") or {}
         if SETTLE_S <= now - failed_at <= MAX_AGE_S and is_cut(failure):
-            out.append(Cut(thread_id, title, run_id, failed_at))
+            out.append(Cut(thread_id, title, run_id))
     return out
 
 
@@ -215,9 +214,9 @@ def due(cuts: list[Cut], log: list[dict[str, object]], now: float) -> list[Cut]:
     return [c for c in cuts if c.run_id not in done and recent.count(c.thread_id) < MAX_PER_DAY]
 
 
-def online(host: str = API_HOST) -> bool:
+def online() -> bool:
     try:
-        socket.create_connection((host, 443), timeout=5).close()
+        socket.create_connection((API_HOST, 443), timeout=5).close()
     except OSError:
         return False
     return True
