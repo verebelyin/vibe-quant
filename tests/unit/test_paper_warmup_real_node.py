@@ -70,9 +70,11 @@ class _Cancels:
 class _RecordingExecClient(_AdoptingExecClient):
     async def _cancel_order(self, command: Any) -> None:
         _Cancels.cancelled.append(command)
+        await super()._cancel_order(command)
 
     async def _cancel_all_orders(self, command: Any) -> None:
         _Cancels.cancelled.append(command)
+        await super()._cancel_all_orders(command)
 
 
 class _RecordingExecFactory(_AdoptingExecFactory):

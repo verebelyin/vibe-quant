@@ -49,7 +49,7 @@ from nautilus_trader.config import ActorConfig
 from nautilus_trader.core.rust.common import ComponentState
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.execution.messages import SubmitOrder, SubmitOrderList
-from nautilus_trader.model.enums import OrderSide, OrderStatus, PriceType
+from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, PriceType
 from nautilus_trader.model.events import (
     OrderDenied,
     OrderRejected,
@@ -137,6 +137,17 @@ def checked_hold(hold: Callable[[], str | None]) -> str | None:
 _STRATEGY_NOT_STARTED: frozenset[ComponentState] = frozenset(
     {ComponentState.PRE_INITIALIZED, ComponentState.READY, ComponentState.STARTING}
 )
+
+#: Starts a warning that is sent ONCE and needs the operator: the node sends it as critical,
+#: or the 60 s error limit would drop it for good (each refused close alerts just before it).
+URGENT_PREFIX = "URGENT: "
+# Cancels the guard tick sends for one resting entry before it tells the operator and stops.
+ENTRY_CANCELS = 3
+#: wmltk R2: refused closes of one open position before the operator is told (once).
+_CLOSE_REFUSALS_WARN = 3
+#: wmltk R3d: a cancel unanswered this long counts as stuck (NT can leave an order
+#: PENDING_CANCEL for good after a hold).
+_CANCEL_ANSWER_NS = 60 * 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -493,6 +504,15 @@ class TradingGuard(Actor):  # type: ignore[misc]
         # Strategies recorded for stopping while they were not running yet (a
         # halt in on_start, before NT starts them): they still owe a market exit.
         self._pending_exit: set[str] = set()
+        # wmltk R1: stopped strategies a flatten (close-all or halt) was requested for.
+        # A stopped strategy has no exit timer, so the guard tick re-sends a refused close
+        # until the strategy is flat; dropped when flat or when the halt lifts.
+        self._owed_close: set[str] = set()
+        # wmltk R2: refused closes per open position, keyed (position id, ts_opened): a
+        # netting account reuses the id for the next position on the coin.
+        self._close_refusals: dict[tuple[str, int], int] = {}
+        # Cancels the guard tick sent per resting entry of a stopped strategy.
+        self._entry_cancels: dict[str, int] = {}
         self._gate_installed = False
         self._warned: set[str] = set()
         self._gate_denials = 0
@@ -760,15 +780,20 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 f"{GATE_DENIAL_PREFIX}: {instrument_id} already has net position {net}; "
                 "order would add to or flip it"
             )
+        unclosed = self._unclosed_orders(instrument_id=instrument_id)
         pending = unique_pending_entries(
-            self._unclosed_orders(instrument_id=instrument_id),
-            (),
-            exclude_client_order_id=order.client_order_id,
+            unclosed, (), exclude_client_order_id=order.client_order_id
         )
         if pending:
             return (
                 f"{GATE_DENIAL_PREFIX}: entry order {pending[0].client_order_id} for "
                 f"{instrument_id} still pending"
+            )
+        leftover = self._leftover_reduce_only(order, unclosed)
+        if leftover is not None:
+            return (
+                f"{GATE_DENIAL_PREFIX}: reduce-only order {leftover.client_order_id} for "
+                f"{instrument_id} still open; no entry until it is closed"
             )
         open_count = len(self.cache.positions_open())
         if open_count >= self._limits.max_position_count:
@@ -777,6 +802,35 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 f"max_position_count {self._limits.max_position_count}"
             )
         return self._margin_denial(order)
+
+    def _leftover_reduce_only(self, order: Any, unclosed: list[Any]) -> Any:
+        """wmltk R3: an unclosed reduce-only order of the entry's own strategy on its (flat)
+        coin, e.g. an old SL/TP whose cancel is not answered yet: it would act on the new
+        position. The entry's own bracket legs (same order list) do not count. R3c/R3d: a
+        blocker not waiting for a cancel answer (its cancel was refused or never sent), or
+        waiting for one longer than 60 s, warns the operator once per order id, so the coin is
+        never blocked silently."""
+        for other in unclosed:
+            if (
+                other.is_reduce_only
+                and other.strategy_id == order.strategy_id
+                and (other.order_list_id is None or other.order_list_id != order.order_list_id)
+            ):
+                waiting = (
+                    other.status == OrderStatus.PENDING_CANCEL
+                    and self.clock.timestamp_ns() - other.last_event.ts_init <= _CANCEL_ANSWER_NS
+                )
+                if not waiting:
+                    coin = order.instrument_id
+                    self._warn_once(
+                        f"leftover:{other.client_order_id}",
+                        f"{URGENT_PREFIX}{coin} reduce-only order {other.client_order_id}: "
+                        "new trades on "
+                        f"{coin} are blocked until this old order is gone; cancel it on "
+                        "Binance, or restart the bot if Binance does not show it",
+                    )
+                return other
+        return None
 
     # ----------------------------------------------------------- margin limit
 
@@ -933,6 +987,7 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 if error.startswith(UNOWNED_PREFIX):
                     continue  # _flatten already warned it (vibe-quant-v4fi4)
                 self._listener.on_warning(f"deferred flatten: {error}")
+        self._close_stopped_strategies()
 
     def _on_account_event(self, _event: Any) -> None:
         self.evaluate_risk()
@@ -944,6 +999,36 @@ class TradingGuard(Actor):  # type: ignore[misc]
         elif isinstance(event, OrderDenied):
             by_gate = str(event.reason).startswith(GATE_DENIAL_PREFIX)
             self._listener.on_order_denied(event, by_gate=by_gate)
+        if isinstance(event, (OrderRejected, OrderDenied)):
+            self._count_refused_close(event)
+
+    def _count_refused_close(self, event: Any) -> None:
+        """wmltk R2: a refused (rejected or denied) reduce-only market close counts against
+        the open position it was closing; the third one warns the operator, once per
+        position. Retrying is left to whoever sends the closes. Under a hold nothing is sent
+        and the HOLD alert says so: those denials do not count."""
+        if self._hold() is not None:
+            return
+        order = self.cache.order(event.client_order_id)
+        if order is None or not order.is_reduce_only or order.order_type != OrderType.MARKET:
+            return
+        positions = self.cache.positions_open(
+            instrument_id=event.instrument_id, strategy_id=event.strategy_id
+        )
+        if not positions:
+            return
+        position = positions[0]
+        key = (str(position.id), position.ts_opened)
+        count = self._close_refusals.get(key, 0) + 1
+        self._close_refusals[key] = count
+        if count == _CLOSE_REFUSALS_WARN:
+            side = "long" if position.is_long else "short"
+            self._warn_once(
+                f"refused_closes:{key}",
+                f"{URGENT_PREFIX}{event.strategy_id}: refused {count} closes of the "
+                f"{position.instrument_id} {side} {position.quantity} position; it is "
+                "still open, closing goes on",
+            )
 
     def _on_position_event(self, event: Any) -> None:
         guarded = self._is_guarded_strategy(event.strategy_id)
@@ -1140,6 +1225,7 @@ class TradingGuard(Actor):  # type: ignore[misc]
             sid = str(strategy.id)
             self._pending_stop.discard(sid)
             self._pending_exit.discard(sid)
+            self._owed_close.discard(sid)
             if strategy.is_stopped:
                 strategy.resume()
                 sync = getattr(strategy, "_sync_position_state", None)
@@ -1194,12 +1280,74 @@ class TradingGuard(Actor):  # type: ignore[misc]
         return result
 
     def _flatten_stopped_strategy(self, strategy: Any) -> None:
-        """A stopped strategy gets no events; cancel + close via its order API."""
+        """A stopped strategy gets no events; cancel + close via its order API. A refused
+        close is sent again from the guard tick (``_close_stopped_strategies``)."""
+        self._owed_close.add(str(strategy.id))
         instruments = {o.instrument_id for o in self.cache.orders_open(strategy_id=strategy.id)}
         instruments |= {p.instrument_id for p in self.cache.positions_open(strategy_id=strategy.id)}
         for instrument_id in instruments:
             strategy.cancel_all_orders(instrument_id)
             strategy.close_all_positions(instrument_id, reduce_only=True)
+
+    def _close_working(self, strategy_id: Any, instrument_id: Any) -> bool:
+        """A reduce-only market close of the strategy on the coin is not closed yet
+        (INITIALIZED included): a second one must not go out beside it."""
+        return any(
+            o.is_reduce_only and o.order_type == OrderType.MARKET
+            for o in self._unclosed_orders(instrument_id=instrument_id, strategy_id=strategy_id)
+        )
+
+    def _resting_entries(self, strategy_id: Any) -> list[Any]:
+        return [o for o in self.cache.orders_open(strategy_id=strategy_id) if not o.is_reduce_only]
+
+    def _cancel_entry_again(self, strategy: Any, entry: Any) -> None:
+        cid = str(entry.client_order_id)
+        sent = self._entry_cancels.get(cid, 0)
+        if sent >= ENTRY_CANCELS:
+            self._warn_once(
+                f"entry_rests:{cid}",
+                f"{URGENT_PREFIX}{strategy.id}: entry order {cid} still rests on "
+                f"{entry.instrument_id} after {sent} cancels; cancel it on Binance (if it "
+                "fills, the bot closes the position)",
+            )
+            return
+        self._entry_cancels[cid] = sent + 1
+        strategy.cancel_order(entry)
+
+    def _drop_finished_close(self, strategy_id: Any) -> None:
+        """wmltk R1c: flat with no entry left to fill, so the requested flatten is done (a
+        later position is not its)."""
+        if not self._resting_entries(strategy_id):
+            self._owed_close.discard(str(strategy_id))
+
+    def _close_stopped_strategies(self) -> None:
+        """wmltk R1/R5: a stopped strategy has no exit timer, so a refused close of its open
+        position is never sent again by itself. Each tick sends one new reduce-only close per
+        open position with none working, for a stopped strategy a flatten was requested for,
+        or for any stopped one while a strategy-stopping halt stands (an entry that filled
+        after the stop). Such a strategy's still resting entries are cancelled again first,
+        so none fills later: ``ENTRY_CANCELS`` times each, then the operator is told once.
+        Nothing is sent under a hold or before the venue check agreed."""
+        if self._hold() is not None or not self._venue_verified():
+            return
+        halted = (
+            self._halt.state == GuardState.HALTED
+            and self._halt.reason not in _KEEP_STRATEGIES_RUNNING
+        )
+        for strategy in self._strategies:
+            sid = str(strategy.id)
+            if not strategy.is_stopped or not (halted or sid in self._owed_close):
+                continue
+            for entry in self._resting_entries(strategy.id):
+                if not entry.is_pending_cancel:
+                    self._cancel_entry_again(strategy, entry)
+            positions = self.cache.positions_open(strategy_id=strategy.id)
+            if not positions:
+                self._drop_finished_close(strategy.id)
+                continue
+            for position in positions:
+                if not self._close_working(strategy.id, position.instrument_id):
+                    strategy.close_position(position, reduce_only=True)
 
     def _stop_exited_strategies(self) -> None:
         if not self._pending_stop or self._hold() is not None or not self._venue_verified():
@@ -1227,10 +1375,15 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 continue
             if strategy.is_exiting():
                 continue
-            if self.cache.positions_open(strategy_id=strategy.id):
-                # market_exit gave up with positions still open: try again.
-                self._listener.on_warning(
-                    f"{sid}: market exit finished with open positions; retrying flatten"
+            positions = self.cache.positions_open(strategy_id=strategy.id)
+            if positions:
+                # market_exit gave up with positions still open: try again (told once per
+                # set of positions, not every tick).
+                opened = ",".join(sorted(f"{p.id}@{p.ts_opened}" for p in positions))
+                self._warn_once(
+                    f"exit_open:{opened}",
+                    f"{URGENT_PREFIX}{sid}: market exit finished with open positions; "
+                    "retrying flatten",
                 )
                 strategy.market_exit()
                 continue
@@ -1251,6 +1404,8 @@ class TradingGuard(Actor):  # type: ignore[misc]
         instrument_id = event.instrument_id
         if self.cache.positions_open(instrument_id=instrument_id, strategy_id=strategy_id):
             return
+        if not self.cache.positions_open(strategy_id=strategy_id):
+            self._drop_finished_close(strategy_id)
         for order in self.cache.orders_open(
             instrument_id=instrument_id, strategy_id=strategy_id
         ) + self.cache.orders_inflight(instrument_id=instrument_id, strategy_id=strategy_id):
@@ -1285,6 +1440,7 @@ __all__ = [
     "RESTORED_HALTS",
     "RESTORED_HALT_PREFIX",
     "UNOWNED_PREFIX",
+    "URGENT_PREFIX",
     "WAITING_CLOSE_CANCELLED",
     "WIRE_HOLD_PREFIX",
     "WIRE_UNCHECKED_PREFIX",

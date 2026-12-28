@@ -1123,6 +1123,8 @@ async def test_close_all_after_agreement_takes_over_the_owed_close() -> None:
         assert live.transport.writes() == []
 
         live.verified = True
+        # Binance fills the close (a refused one is sent again from the tick: wmltk R1).
+        _healthy_venue(live)
         assert guard.close_all().errors == []
         await live.drain()
         after_retry = live.transport.writes()
@@ -1131,6 +1133,7 @@ async def test_close_all_after_agreement_takes_over_the_owed_close() -> None:
 
     assert after_retry == [("POST", "/fapi/v1/order")]
     assert live.transport.writes() == after_retry, "one close in total"
+    assert live.kernel.cache.positions_open() == []
 
 
 def _compiled(*, name: str = "wire_hold_probe", extra: dict[str, object] | None = None) -> Strategy:

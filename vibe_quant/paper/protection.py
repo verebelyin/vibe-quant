@@ -23,7 +23,9 @@ backtest number moves):
 * ``protected`` only once every leg is accepted; a repair leg Binance refused, or a
   resize whose replacement Binance refused, is ``unprotected`` (with the legs still owed);
 * flat on Binance, NT and the bot's record (RO-R2): the bot's own leftover reduce-only
-  legs of that strategy are cancelled by their ids.
+  legs of that strategy are cancelled by their ids, ``pending`` until Binance answers; a
+  refused cancel is sent again, at most ``LEFTOVER_CANCELS`` times per leg, then the leg
+  is ``unprotected`` (the user cancels it on Binance).
 
 The caller keeps one :class:`RepairMemo` per strategy for the session (it resets when
 the position changes) and calls again on order events until the report is final.
@@ -68,6 +70,8 @@ _UNANSWERED = (
 _WORKING = (OrderStatus.ACCEPTED, OrderStatus.TRIGGERED, OrderStatus.PARTIALLY_FILLED)
 _ATR_STOPS = ("atr_fixed", "atr_trailing")
 _REASON_MAX_CHARS = 200
+#: Cancels the repair sends to one own leftover leg on a flat coin before it tells the user.
+LEFTOVER_CANCELS = 3
 #: Binance's answer to a stop the market already crossed (code -2021).
 _WOULD_TRIGGER = ("-2021", "would immediately trigger")
 #: A refusal by the bot's own wire gate while held (opspt P1/P4), not by Binance: the
@@ -108,9 +112,12 @@ class RepairMemo:
     #: leg -> (level, Binance's reason) of a repair leg Binance refused: never re-sent
     #: at that level.
     refused: dict[str, tuple[Any, str]] = field(default_factory=dict)
-    #: leg -> every "cannot be placed" text already reported for it on this position
-    #: (forgotten once the leg rests, so the same problem recurring alerts again).
+    #: leg (flat: a leftover's client order id) -> every "cannot be placed" text already
+    #: reported for it on this position (forgotten once the leg rests, so the same problem
+    #: recurring alerts again).
     reported: dict[str, set[str]] = field(default_factory=dict)
+    #: client order id -> cancels sent to that own leftover leg on a flat coin.
+    leftover_cancels: dict[str, int] = field(default_factory=dict)
 
     def follow(self, position: tuple[str, int] | None) -> None:
         """Start over when the open position is another one (or none)."""
@@ -203,23 +210,44 @@ def _level_of(order: Any) -> Any:
 
 
 def _cancel_leftovers(
-    strategy: Any, orders: list[Any], is_own: Callable[[str], bool]
-) -> tuple[str, ...]:
+    strategy: Any, orders: list[Any], is_own: Callable[[str], bool], memo: RepairMemo
+) -> ProtectionReport:
     """RO-R2: cancel, by id, the strategy's own working reduce-only legs left on a coin
-    that is flat everywhere (an SL/TP fill whose partner's cancel was refused)."""
-    sent = []
+    that is flat everywhere (an SL/TP fill whose partner's cancel was refused). ``pending``
+    while a cancel is unanswered or was just sent; a leg still working after
+    ``LEFTOVER_CANCELS`` cancels is ``unprotected`` (reported once per leg)."""
+    symbol = _symbol(strategy.instrument_id)
+    sent: list[str] = []
+    stuck: dict[str, str] = {}
+    waiting = False
     for order in orders:
         leg = next((k for k, t in _LEG_TYPES.items() if t == order.order_type), None)
-        if (
-            leg is None
-            or not order.is_reduce_only
-            or order.status not in _WORKING
-            or not is_own(str(order.client_order_id))
-        ):
+        cid = str(order.client_order_id)
+        if leg is None or not order.is_reduce_only or not is_own(cid):
             continue
+        if order.status == OrderStatus.PENDING_CANCEL:
+            waiting = True
+            continue
+        if order.status not in _WORKING:
+            continue
+        if memo.leftover_cancels.get(cid, 0) >= LEFTOVER_CANCELS:
+            stuck[cid] = (
+                f"{symbol}: the bot's old {_SHORT_NAMES[leg]} {cid} still rests on Binance on "
+                f"a flat coin ({LEFTOVER_CANCELS} cancels refused); new trades on "
+                f"{symbol} stay blocked until it is cancelled on Binance (not shown there: restart)"
+            )
+            continue
+        memo.leftover_cancels[cid] = memo.leftover_cancels.get(cid, 0) + 1
         strategy.cancel_order(order)
         sent.append(f"cancel {leg}")
-    return tuple(sent)
+    if waiting or sent:
+        return ProtectionReport(PENDING, sent=tuple(sent))
+    if not stuck:
+        return ProtectionReport(FLAT)
+    new = any(text not in memo.reported.get(cid, ()) for cid, text in stuck.items())
+    for cid, text in stuck.items():
+        memo.reported.setdefault(cid, set()).add(text)
+    return ProtectionReport(UNPROTECTED, "; ".join(stuck.values()), new_problem=new)
 
 
 def _unresolved(orders: list[Any], memo: RepairMemo) -> bool:
@@ -312,7 +340,7 @@ def repair(
     if position is None:
         if owned != 0 or not venue_flat or is_own is None:
             return ProtectionReport(FLAT)
-        return ProtectionReport(FLAT, sent=_cancel_leftovers(strategy, orders, is_own))
+        return _cancel_leftovers(strategy, orders, is_own, memo)
     quantity = position.quantity
     is_long = position.side == PositionSide.LONG
     if (quantity.as_decimal() if is_long else -quantity.as_decimal()) != owned:

@@ -123,10 +123,26 @@ class _AdoptingExecClient(_VerifiedExecClient):
         )
 
     async def _cancel_order(self, command: Any) -> None:
-        return
+        self._answer_cancel(self._cache.order(command.client_order_id))
 
     async def _cancel_all_orders(self, command: Any) -> None:
-        return
+        for order in self._cache.orders_open(
+            instrument_id=command.instrument_id, strategy_id=command.strategy_id
+        ):
+            self._answer_cancel(order)
+
+    def _answer_cancel(self, order: Any) -> None:
+        """The venue confirms the cancel (an unanswered one keeps the old leg on the coin,
+        and the guard then refuses the next entry: wmltk R3)."""
+        if order is None or order.is_closed:
+            return
+        self.generate_order_canceled(
+            order.strategy_id,
+            order.instrument_id,
+            order.client_order_id,
+            order.venue_order_id,
+            self._clock.timestamp_ns(),
+        )
 
     def fill_at(self, order: Any, px: str) -> None:
         """The venue fills ``order`` fully (the SL closes the adopted long)."""

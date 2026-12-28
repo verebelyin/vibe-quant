@@ -98,6 +98,7 @@ from vibe_quant.paper.guard import (
     HOLD_NOT_SENT_PREFIX,
     MARGIN_DENIAL_PREFIX,
     UNOWNED_PREFIX,
+    URGENT_PREFIX,
     WAITING_CLOSE_CANCELLED,
     WIRE_HOLD_PREFIX,
     WIRE_UNCHECKED_PREFIX,
@@ -4281,9 +4282,12 @@ class PaperTradingNode:
             {"action": "warning", "message": message},
             # 7fylz: the unowned-position text is the operator's only report of a
             # position the close-all left open, so it bypasses the 60 s ERROR limit
-            # (the old composed close-all alert was critical too).
+            # (the old composed close-all alert was critical too). URGENT texts are sent once
+            # and need the operator, so the limit must not drop them either (wmltk).
             alert=Alert(
-                "error", f"WARNING: {message}", critical=message.startswith(UNOWNED_PREFIX)
+                "error",
+                f"WARNING: {message}",
+                critical=message.startswith((UNOWNED_PREFIX, URGENT_PREFIX)),
             ),
         )
 
@@ -5124,6 +5128,41 @@ class PaperTradingNode:
                 type(exc).__name__,
             )
 
+    def _alert_left_open(self) -> None:
+        """wmltk: NT has stopped, so its cancels and closes are answered or never will be.
+        One critical alert names every position left without a resting stop and every entry
+        order Binance may still fill (nobody would give that position a stop until the next
+        start). Silent when neither exists; never raises."""
+        if self._guard is None:
+            return  # the start failed before anything could trade
+        try:
+            entries = [
+                f"{self._symbol(o.instrument_id)} {o.side.name} {o.leaves_qty} ({o.client_order_id})"
+                for o in self._trading_node.cache.orders()  # type: ignore[union-attr]
+                if not o.is_closed and not o.is_reduce_only
+            ]
+            exposed_by = _hold_report(self._guard, self._symbol, None, None)[1]
+            if exposed_by is not None and not any(exposed_by.values()) and not entries:
+                return
+            parts = []
+            if exposed_by is None or any(exposed_by.values()):
+                parts.append(_hold_action(exposed_by))
+            if entries:
+                parts.append(
+                    f"Entry orders that may still fill, with no stop: {', '.join(entries)}: "
+                    "cancel them by hand on Binance."
+                )
+            text = bounded_alert_detail(" ".join(parts), HOLD_ALERT_MAX_CHARS)
+            self._journal.record(
+                EventType.RISK_CHECK,
+                {"action": "left_open_at_stop", "passed": False, "message": text},
+                alert=Alert(
+                    "error", f"paper {self._config.trader_id} stopped: {text}", critical=True
+                ),
+            )
+        except Exception as exc:
+            logger.error("left-open check at shutdown failed (%s)", type(exc).__name__)
+
     async def _shutdown(self) -> None:
         # 68m53 (R4): the verifier first (initialization failure or cancellation paths).
         self._mark_stopping()
@@ -5204,6 +5243,8 @@ class PaperTradingNode:
                 logger.error(
                     "trading node stop failed (%s); continuing shutdown", type(exc).__name__
                 )
+
+            self._alert_left_open()
 
         # The node (its cache) stays until the post-stop save: a checkpoint captured
         # without it would store no positions, orders or balance.

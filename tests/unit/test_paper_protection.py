@@ -1214,7 +1214,9 @@ def _resting_on_flat_coin(cid: str, kind: str) -> Callable[[_Live], Any]:
 @pytest.mark.parametrize(
     ("cid", "kind", "own", "deletes"),
     [
-        pytest.param(_OWN_ORPHAN, "stop", True, [("DELETE", "/fapi/v1/algoOrder")], id="own_sl"),
+        pytest.param(
+            _OWN_ORPHAN, "stop", True, [("DELETE", "/fapi/v1/algoOrder")] * 3, id="own_sl"
+        ),
         pytest.param(_HAND_TP, "tp", False, [], id="hand_reduce_only_limit"),
     ],
 )
@@ -1227,8 +1229,9 @@ async def test_leftover_reduce_only_leg_on_a_flat_coin(
 ) -> None:
     """RO-R2 (chief #8076): a restart where the bot's record, NT's view AND Binance are
     flat on BTC, and the bot's own stop from before still rests: the first agreement's
-    repair cancels it by its own id (never symbol-wide). A hand reduce-only LIMIT on the
-    flat coin is never touched (the check holds on it)."""
+    repair cancels it by its own id (never symbol-wide; this Binance refuses every cancel:
+    three in all). A hand reduce-only LIMIT on the flat coin is never touched (the check
+    holds on it)."""
     prior = {
         "state": "running",
         "owned_net": {"BTCUSDT": "0"},
@@ -1244,4 +1247,4 @@ async def test_leftover_reduce_only_leg_on_a_flat_coin(
 
     assert agreed is own
     assert writes == deletes
-    assert ids == ([cid] if own else [])
+    assert ids == ([cid] * 3 if own else [])
