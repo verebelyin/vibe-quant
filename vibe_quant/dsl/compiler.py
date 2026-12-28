@@ -312,7 +312,7 @@ class StrategyCompiler:
             CompilerError: If compilation fails
         """
         source = self.compile(dsl)
-        self._validate_generated_source(source)
+        tree = self._validate_generated_source(source)
         module_name = generated_module_name(dsl.name, source)
 
         spec = importlib.util.spec_from_loader(module_name, loader=None)
@@ -324,7 +324,7 @@ class StrategyCompiler:
         sys.modules[module_name] = module
 
         try:
-            exec(source, module.__dict__)  # noqa: S102
+            exec(compile(tree, "<dsl-generated>", "exec"), module.__dict__)  # noqa: S102
         except Exception as e:
             sys.modules.pop(module_name, None)
             msg = f"Failed to execute compiled strategy: {e}"
@@ -332,8 +332,8 @@ class StrategyCompiler:
 
         return module
 
-    def _validate_generated_source(self, source: str) -> None:
-        """Validate generated source before dynamic execution."""
+    def _validate_generated_source(self, source: str) -> ast.Module:
+        """Validate generated source before dynamic execution; return its parsed AST."""
         try:
             tree = ast.parse(source, filename="<dsl-generated>", mode="exec")
         except SyntaxError as e:
@@ -364,6 +364,7 @@ class StrategyCompiler:
                     if (root_name, attr_name) in _BLOCKED_ATTR_CALLS:
                         msg = f"Unsafe call in generated source: {root_name}.{attr_name}"
                         raise CompilerError(msg)
+        return tree
 
     def _gather_indicator_info(self, dsl: StrategyDSL) -> list[IndicatorInfo]:
         indicators: list[IndicatorInfo] = []

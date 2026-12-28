@@ -321,6 +321,118 @@ def test_funding_z_series_cached(funding_archive: Path, monkeypatch: pytest.Monk
     assert calls["n"] == 1
 
 
+def test_archive_created_after_a_miss_is_found(tmp_path: Path) -> None:
+    """A missing archive is not remembered: a file downloaded later in the session is read."""
+    clear_rate_cache()
+    path = tmp_path / "late.db"
+    closes = np.array([DAY0 + 4 * 8 * H], dtype=np.int64)
+    aux_data.configure(path, None)
+    try:
+        with pytest.raises(AuxDataUnavailableError, match="funding archive"):
+            aux_data.funding_asof("BTCUSDT", closes)
+        with pytest.raises(AuxDataUnavailableError, match="funding archive"):
+            aux_data.funding_z_asof("BTCUSDT", closes, 5)
+        rows = [(DAY0 // MS + i * 8 * 3_600_000, 1e-4 * (i + 1)) for i in range(5)]
+        _make_archive(path, rows)
+        assert aux_data.funding_asof("BTCUSDT", closes)[0] == pytest.approx(5e-4)
+        window = np.array([1e-4 * (i + 1) for i in range(5)])
+        expected = (window[-1] - window.mean()) / window.std(ddof=1)
+        assert aux_data.funding_z_asof("BTCUSDT", closes, 5)[0] == pytest.approx(expected)
+    finally:
+        aux_data.configure(None, None)
+        clear_rate_cache()
+
+
+def test_configure_switches_archive_at_once(tmp_path: Path) -> None:
+    """configure() drops the remembered archive: the very next lookup reads the new file."""
+    clear_rate_cache()
+    first = _make_archive(tmp_path / "a.db", [(DAY0 // MS, 1e-4)])
+    second = _make_archive(tmp_path / "b.db", [(DAY0 // MS, 2e-4)])
+    closes = np.array([DAY0], dtype=np.int64)
+    try:
+        aux_data.configure(first, None)
+        assert aux_data.funding_asof("BTCUSDT", closes)[0] == pytest.approx(1e-4)
+        aux_data.configure(second, None)
+        assert aux_data.funding_asof("BTCUSDT", closes)[0] == pytest.approx(2e-4)
+        aux_data.configure(first, None)
+        assert aux_data.funding_asof("BTCUSDT", closes)[0] == pytest.approx(1e-4)
+    finally:
+        aux_data.configure(None, None)
+        clear_rate_cache()
+
+
+def _count_file_checks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every file-system call the wrapped functions make (behaviour unchanged)."""
+    import os
+    from pathlib import Path as _Path
+
+    checks: list[str] = []
+
+    def wrap(target: object, name: str) -> None:
+        real = getattr(target, name)
+
+        def counted(*args: object, **kwargs: object) -> object:
+            checks.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(target, name, counted)
+
+    for target, name in (
+        (_Path, "exists"),
+        (_Path, "is_file"),
+        (os, "stat"),
+        (os, "lstat"),
+        (os, "getcwd"),
+        (os.path, "exists"),
+        (os.path, "lexists"),
+        (os.path, "isfile"),
+    ):
+        wrap(target, name)
+    return checks
+
+
+def test_per_bar_funding_lookups_touch_no_file_system(
+    funding_archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the first lookup, funding per-bar lookups make no stat/getcwd/exists call."""
+    closes = np.array([DAY0 + k * 8 * H for k in range(8)], dtype=np.int64)
+    aux_data.funding_asof("BTCUSDT", closes[:1])  # warm: resolve + load once
+    aux_data.funding_z_asof("BTCUSDT", closes[:5], 5)
+    aux_data.is_funding_settlement("BTCUSDT-PERP.BINANCE", int(closes[1]))
+    checks = _count_file_checks(monkeypatch)
+    for k in range(1, 8):
+        aux_data.funding_asof("BTCUSDT", closes[: k + 1])
+        aux_data.funding_z_asof("BTCUSDT", closes[: k + 1], 5)
+        aux_data.is_funding_settlement("BTCUSDT-PERP.BINANCE", int(closes[k]))
+    assert checks == []
+
+
+def test_relative_default_archive_is_not_reread_per_bar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default relative archive resolves once per run; bars do not call getcwd/stat."""
+    from pathlib import Path as _Path
+
+    import vibe_quant.data.archive as archive_mod
+
+    clear_rate_cache()
+    _make_archive(tmp_path / "raw_data.db", [(DAY0 // MS, 1e-4)])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(archive_mod, "DEFAULT_ARCHIVE_PATH", _Path("raw_data.db"))
+    aux_data.configure(None, None)
+    closes = np.array([DAY0, DAY0 + 8 * H], dtype=np.int64)
+    try:
+        assert aux_data.funding_asof("BTCUSDT", closes[:1])[0] == pytest.approx(1e-4)
+        assert aux_data.is_funding_settlement("BTCUSDT-PERP.BINANCE", int(closes[0]))
+        checks = _count_file_checks(monkeypatch)
+        assert aux_data.funding_asof("BTCUSDT", closes)[0] == pytest.approx(1e-4)
+        assert aux_data.is_funding_settlement("BTCUSDT-PERP.BINANCE", int(closes[1]))
+        assert checks == []
+    finally:
+        aux_data.configure(None, None)
+        clear_rate_cache()
+
+
 def _raising_backtest(chrom):  # type: ignore[no-untyped-def]
     raise AuxDataUnavailableError("simulated mid-run data loss")
 

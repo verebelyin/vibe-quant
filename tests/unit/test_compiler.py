@@ -123,6 +123,67 @@ class TestCompileToModule:
         with pytest.raises(CompilerError, match="Disallowed import"):
             compiler.compile_to_module(dsl)
 
+    def test_compile_to_module_parses_generated_source_once(
+        self,
+        compiler: StrategyCompiler,
+        minimal_strategy_yaml: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The generated text is parsed once: the validated AST is compiled, not the text again."""
+        import ast
+        import builtins
+
+        compiled: list[object] = []
+        real_compile = builtins.compile
+
+        def counting(source, filename, mode, *a, **k):  # type: ignore[no-untyped-def]
+            compiled.append(source)
+            return real_compile(source, filename, mode, *a, **k)
+
+        monkeypatch.setattr(builtins, "compile", counting)
+        dsl = parse_strategy_string(minimal_strategy_yaml)
+        module = compiler.compile_to_module(dsl)
+
+        assert module.TestMinimalConfig is not None
+        generated = [
+            c for c in compiled if isinstance(c, str) and c.startswith('"""Auto-generated')
+        ]
+        trees = [c for c in compiled if isinstance(c, ast.AST)]
+        assert len(generated) == 1  # ast.parse compiled the text; exec must not parse it again
+        assert len(trees) == 1
+
+    def test_compile_to_module_syntax_error_text_and_class(
+        self,
+        compiler: StrategyCompiler,
+        minimal_strategy_yaml: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A generated syntax error still surfaces as the AST-parse CompilerError."""
+        dsl = parse_strategy_string(minimal_strategy_yaml)
+        monkeypatch.setattr(compiler, "compile", lambda _dsl: "def broken(:\n")
+
+        with pytest.raises(CompilerError, match="Generated source failed AST parse"):
+            compiler.compile_to_module(dsl)
+
+    def test_compile_to_module_exec_failure_text_and_class(
+        self,
+        compiler: StrategyCompiler,
+        minimal_strategy_yaml: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A runtime error in the generated module still surfaces as the execute CompilerError."""
+        import sys
+
+        from vibe_quant.dsl.compiler import generated_module_name
+
+        dsl = parse_strategy_string(minimal_strategy_yaml)
+        bad = "raise ValueError('boom')\n"
+        monkeypatch.setattr(compiler, "compile", lambda _dsl: bad)
+
+        with pytest.raises(CompilerError, match="Failed to execute compiled strategy: boom"):
+            compiler.compile_to_module(dsl)
+        assert generated_module_name(dsl.name, bad) not in sys.modules
+
 
 class TestEdgeCases:
     def test_macd_signal_forces_pandas_ta_fallback(self, compiler: StrategyCompiler) -> None:

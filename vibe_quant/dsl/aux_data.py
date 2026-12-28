@@ -71,6 +71,15 @@ PREFLIGHT_START_MARGIN_NS = 3 * 24 * 3_600 * 1_000_000_000
 _archive_path: Path | None = None
 _catalog_path: Path | None = None
 
+# Per-run remembered path resolutions, dropped by configure() (and by launch checks).
+# _ARCHIVE_HOT: (configured archive path object, absolute path), stored only after an
+# existence hit; a miss is never remembered, so an archive downloaded later is found.
+_ARCHIVE_HOT: tuple[Path, Path] | None = None
+# _CATALOG_HOT: (configured catalog path object, cwd token or None when absolute, absolute).
+# A relative catalog resolves against the cwd, so it is remembered only while the cwd
+# directory is the same (dev, ino): a chdir between runs is followed as before.
+_CATALOG_HOT: tuple[Path, tuple[int, int] | None, Path] | None = None
+
 # (archive path, symbol) -> (source tuple from _RATE_CACHE, snapped ts, rates)
 _SNAPPED: dict[tuple[str, str], tuple[object, np.ndarray, np.ndarray]] = {}
 # (archive path, symbol, kind, period) -> (source tuple, derived series)
@@ -87,9 +96,11 @@ _DEFAULT_INTERVAL_H = 8
 
 def configure(archive_path: Path | str | None, catalog_path: Path | str | None = None) -> None:
     """Point aux-data lookups at the run's archive / catalog (None = default)."""
-    global _archive_path, _catalog_path, _TAKER_HOT, _METRICS_HOT
+    global _archive_path, _catalog_path, _TAKER_HOT, _METRICS_HOT, _ARCHIVE_HOT, _CATALOG_HOT
     _TAKER_HOT = None
     _METRICS_HOT = None
+    _ARCHIVE_HOT = None
+    _CATALOG_HOT = None
     _archive_path = Path(archive_path) if archive_path else None
     _catalog_path = Path(catalog_path) if catalog_path else None
     # Reference bars are resolved once per run (preflight / first use), not per bar.
@@ -109,12 +120,35 @@ def _resolved_archive() -> Path:
     return _archive_path or DEFAULT_ARCHIVE_PATH
 
 
+def _existing_archive() -> Path | None:
+    """The configured archive as an absolute path, or None when it does not exist.
+
+    The existence check is remembered for the run only AFTER it succeeds
+    (:func:`configure` and the launch checks drop it), so a data file that appears
+    after a miss in the same session is still found.
+    """
+    global _ARCHIVE_HOT
+    from vibe_quant.data.archive import DEFAULT_ARCHIVE_PATH
+
+    configured = _archive_path or DEFAULT_ARCHIVE_PATH
+    hot = _ARCHIVE_HOT
+    if hot is not None and hot[0] is configured:
+        return hot[1]
+    path = Path(os.path.abspath(configured))  # noqa: PTH100
+    if not path.exists():
+        return None
+    _ARCHIVE_HOT = (configured, path)
+    return path
+
+
 def _source(symbol: str) -> tuple[Path, tuple[list[int], list[float]]]:
     from vibe_quant.validation.funding import FundingCalculator
 
-    path = _resolved_archive()
-    if not path.exists():
-        msg = f"FUNDING indicators need the funding archive, but {path} does not exist"
+    path = _existing_archive()
+    if path is None:
+        msg = (
+            f"FUNDING indicators need the funding archive, but {_resolved_archive()} does not exist"
+        )
         raise AuxDataUnavailableError(msg)
     return path, FundingCalculator(path)._load_rates(symbol)
 
@@ -201,10 +235,11 @@ def is_funding_settlement(instrument_id: str, hour_ns: int) -> bool:
         from vibe_quant.validation.funding import FundingCalculator
 
         symbol = FundingCalculator.symbol_from_instrument_id(instrument_id)
-        if not path.exists():
+        existing = _existing_archive()
+        if existing is None:
             _log_grid_fallback_once(path, symbol, f"funding archive {path} not found")
         else:
-            grid = _settlement_grid(path, symbol)
+            grid = _settlement_grid(existing, symbol)
             if grid is None:
                 _log_grid_fallback_once(path, symbol, f"no funding intervals archived in {path}")
             else:
@@ -255,6 +290,9 @@ def preflight(
     from vibe_quant.dsl.indicators import indicator_registry
     from vibe_quant.validation.funding import _FUNDING_PERIOD_NS
 
+    global _ARCHIVE_HOT
+
+    _ARCHIVE_HOT = None  # a launch check re-resolves the archive (fresh existence check)
     start_ns, end_ns = _date_ns(start_date), _date_ns(end_date)
     _preflight_regime(indicator_types, symbols, start_ns, end_ns, start_date, end_date)
     _preflight_taker(indicator_types, symbols, start_ns, end_ns, start_date, end_date)
@@ -489,10 +527,11 @@ def _taker_klines(symbol: str, *, revalidate: bool = False) -> _TakerEntry:
     served from a stale cache. Per-bar lookups skip the stat (~7 us per call)
     and reuse the entry loaded for this process.
     """
-    global _TAKER_HOT
+    global _TAKER_HOT, _ARCHIVE_HOT
     path = _taker_archive_path()
     if revalidate:
         _TAKER_HOT = None
+        _ARCHIVE_HOT = None
     else:
         cached = _TAKER_KLINES.get((str(path), symbol))
         if cached is not None:
@@ -695,11 +734,12 @@ def _archive_series(
     reuse the entry loaded for this process (see ``_taker_klines``). ``missing`` builds
     the error for a missing archive file or table, or no rows.
     """
-    global _METRICS_HOT
+    global _METRICS_HOT, _ARCHIVE_HOT
     path = _taker_archive_path()
     key = (str(path), *source)
     if revalidate:
         _METRICS_HOT = None
+        _ARCHIVE_HOT = None
     else:
         cached = _METRICS.get(key)
         if cached is not None:
@@ -1012,18 +1052,34 @@ _TF_NS = {"1h": 3_600 * 10**9, "4h": 14_400 * 10**9, "1d": 86_400 * 10**9}
 
 # (catalog path, symbol, tf) -> (BarSeries identity, rounded close ts, close)
 _REF: dict[tuple[str, str, str], tuple[object, np.ndarray, np.ndarray]] = {}
-# (catalog path, symbol, tf, kind, period) -> (BarSeries identity, derived series)
-_REF_DERIVED: dict[tuple[str, str, str, str, int], tuple[object, np.ndarray]] = {}
+# (symbol, tf, kind, period) -> (BarSeries identity, derived series); the identity
+# check recomputes when another catalog's bars (or a reloaded series) are in _REF.
+_REF_DERIVED: dict[tuple[str, str, str, int], tuple[object, np.ndarray]] = {}
+
+
+def _cwd_token() -> tuple[int, int]:
+    """The cwd directory's identity: a chdir (even without configure) gives a new one."""
+    st = os.stat(".")  # noqa: PTH116
+    return st.st_dev, st.st_ino
 
 
 def _resolved_catalog() -> Path:
+    global _CATALOG_HOT
     from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
 
     # Absolute: ``_REF``/``_REF_DERIVED`` are process-wide, so a relative catalog
     # ("data/catalog") would serve one root's bars under another cwd's spelling
     # of the same key. abspath, not resolve(): a symlinked data/catalog must keep
-    # working and keep its own key.
-    return Path(os.path.abspath(_catalog_path or DEFAULT_CATALOG_PATH))  # noqa: PTH100
+    # working and keep its own key. A relative path is remembered only while the
+    # cwd directory is the same (dev, ino), so a chdir is followed as before.
+    configured = _catalog_path or DEFAULT_CATALOG_PATH
+    token = None if configured.is_absolute() else _cwd_token()
+    hot = _CATALOG_HOT
+    if hot is not None and hot[0] is configured and hot[1] == token:
+        return hot[2]
+    resolved = Path(os.path.abspath(configured))  # noqa: PTH100
+    _CATALOG_HOT = (configured, token, resolved)
+    return resolved
 
 
 def _ref_bar_type(symbol: str, tf: str) -> str:
@@ -1080,7 +1136,7 @@ def _ref_derived(symbol: str, tf: str, kind: str, period: int) -> tuple[np.ndarr
     import pandas as pd
 
     bars, ts, close = _ref_bars(symbol, tf)
-    key = (str(_resolved_catalog()), symbol, tf, kind, period)
+    key = (symbol, tf, kind, period)
     hit = _REF_DERIVED.get(key)
     if hit is not None and hit[0] is bars:
         return ts, hit[1]
