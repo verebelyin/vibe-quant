@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import logging
@@ -16,7 +17,7 @@ import httpx
 from vibe_quant.utils import generate_month_range
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,16 @@ def _call_with_retry[T](fn: Callable[[], T], label: str) -> T:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+@contextlib.contextmanager
+def _http_client(client: httpx.Client | None, timeout: float) -> Iterator[httpx.Client]:
+    """Yield *client*, or a new client with *timeout* that is closed on exit."""
+    if client is not None:
+        yield client
+        return
+    with httpx.Client(timeout=timeout) as owned:
+        yield owned
+
+
 def download_monthly_klines(
     symbol: str,
     interval: str,
@@ -149,8 +160,14 @@ def download_monthly_klines(
         MonthlyDownloadError: Transient failures persisted through the retry
             schedule, or a non-retryable error (e.g. 403) occurred.
     """
-    return _download_monthly_zip(
-        BINANCE_VISION_BASE, symbol, interval, year, month, timeout, client
+    return _download_zip(
+        BINANCE_VISION_BASE,
+        symbol,
+        interval,
+        f"{year}-{month:02d}",
+        timeout,
+        client,
+        MonthlyDownloadError,
     )
 
 
@@ -185,8 +202,14 @@ def download_monthly_mark_klines(
         MonthlyDownloadError: Transient failures persisted through the retry
             schedule, or a non-retryable error (e.g. 403) occurred.
     """
-    return _download_monthly_zip(
-        BINANCE_VISION_MARK_BASE, symbol, interval, year, month, timeout, client
+    return _download_zip(
+        BINANCE_VISION_MARK_BASE,
+        symbol,
+        interval,
+        f"{year}-{month:02d}",
+        timeout,
+        client,
+        MonthlyDownloadError,
     )
 
 
@@ -217,7 +240,15 @@ def download_daily_klines(
         DailyDownloadError: Transient failures persisted through the retry
             schedule, or a non-retryable error (e.g. 403) occurred.
     """
-    return _download_daily_zip(BINANCE_VISION_DAILY_BASE, symbol, interval, day, timeout, client)
+    return _download_zip(
+        BINANCE_VISION_DAILY_BASE,
+        symbol,
+        interval,
+        day.isoformat(),
+        timeout,
+        client,
+        DailyDownloadError,
+    )
 
 
 def download_daily_mark_klines(
@@ -246,8 +277,14 @@ def download_daily_mark_klines(
         DailyDownloadError: Transient failures persisted through the retry
             schedule, or a non-retryable error (e.g. 403) occurred.
     """
-    return _download_daily_zip(
-        BINANCE_VISION_DAILY_MARK_BASE, symbol, interval, day, timeout, client
+    return _download_zip(
+        BINANCE_VISION_DAILY_MARK_BASE,
+        symbol,
+        interval,
+        day.isoformat(),
+        timeout,
+        client,
+        DailyDownloadError,
     )
 
 
@@ -283,71 +320,40 @@ def download_monthly_funding_intervals(
     filename = f"{symbol}-fundingRate-{year}-{month:02d}.zip"
     url = f"{BINANCE_VISION_FUNDING_BASE}/{symbol}/{filename}"
 
-    own_client = client is None
-    if own_client:
-        client = httpx.Client(timeout=timeout)
-    assert client is not None  # narrowing for mypy
     try:
-        return _call_with_retry(
-            lambda: _fetch_funding_intervals_zip(client, url, filename, symbol, year, month),
-            f"{symbol} fundingRate {year}-{month:02d}",
-        )
+        with _http_client(client, timeout) as http:
+            return _call_with_retry(
+                lambda: _fetch_funding_intervals_zip(http, url, filename, symbol, year, month),
+                f"{symbol} fundingRate {year}-{month:02d}",
+            )
     except DownloadError as e:
         raise MonthlyDownloadError(str(e)) from e.__cause__
-    finally:
-        if own_client:
-            client.close()
 
 
-def _download_monthly_zip(
+def _download_zip(
     base_url: str,
     symbol: str,
     interval: str,
-    year: int,
-    month: int,
+    period: str,
     timeout: float,
     client: httpx.Client | None,
+    error: type[DownloadError],
 ) -> list[tuple[Any, ...]] | None:
-    """Fetch one monthly Vision zip from *base_url* under the shared contract."""
-    # Format: BTCUSDT-1m-2024-01.zip
-    filename = f"{symbol}-{interval}-{year}-{month:02d}.zip"
+    """Fetch one Vision zip for *period* from *base_url* under the shared contract."""
+    # Format: BTCUSDT-1m-2024-01.zip or BTCUSDT-1m-2024-01-04.zip
+    filename = f"{symbol}-{interval}-{period}.zip"
     try:
         return _download_vision_zip(
             base_url,
             symbol,
             interval,
             filename,
-            f"{symbol} {interval} {year}-{month:02d}",
+            f"{symbol} {interval} {period}",
             timeout,
             client,
         )
     except DownloadError as e:
-        raise MonthlyDownloadError(str(e)) from e.__cause__
-
-
-def _download_daily_zip(
-    base_url: str,
-    symbol: str,
-    interval: str,
-    day: date,
-    timeout: float,
-    client: httpx.Client | None,
-) -> list[tuple[Any, ...]] | None:
-    """Fetch one daily Vision zip from *base_url* under the shared contract."""
-    # Format: BTCUSDT-1m-2024-01-04.zip
-    filename = f"{symbol}-{interval}-{day.isoformat()}.zip"
-    try:
-        return _download_vision_zip(
-            base_url,
-            symbol,
-            interval,
-            filename,
-            f"{symbol} {interval} {day.isoformat()}",
-            timeout,
-            client,
-        )
-    except DownloadError as e:
-        raise DailyDownloadError(str(e)) from e.__cause__
+        raise error(str(e)) from e.__cause__
 
 
 def _download_vision_zip(
@@ -368,18 +374,11 @@ def _download_vision_zip(
     """
     url = f"{base_url}/{symbol}/{interval}/{filename}"
 
-    own_client = client is None
-    if own_client:
-        client = httpx.Client(timeout=timeout)
-    assert client is not None  # narrowing for mypy
-    try:
+    with _http_client(client, timeout) as http:
         return _call_with_retry(
-            lambda: _fetch_vision_csv_zip(client, url, filename),
+            lambda: _fetch_vision_csv_zip(http, url, filename),
             label,
         )
-    finally:
-        if own_client:
-            client.close()
 
 
 def _fetch_vision_csv_zip(
@@ -391,35 +390,11 @@ def _fetch_vision_csv_zip(
         return None
     response.raise_for_status()
 
-    # Extract CSV from ZIP
     with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
         csv_filename = filename.replace(".zip", ".csv")
         with zf.open(csv_filename) as f:
             reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8"))
-            klines: list[tuple[Any, ...]] = []
-            for row in reader:
-                # Skip header row if present
-                if row[0] == "open_time":
-                    continue
-                # Binance kline format:
-                # open_time, open, high, low, close, volume, close_time,
-                # quote_volume, count, taker_buy_volume, taker_buy_quote_volume, ignore
-                klines.append(
-                    (
-                        int(row[0]),  # open_time
-                        float(row[1]),  # open
-                        float(row[2]),  # high
-                        float(row[3]),  # low
-                        float(row[4]),  # close
-                        float(row[5]),  # volume
-                        int(row[6]),  # close_time
-                        float(row[7]),  # quote_volume
-                        int(row[8]),  # trade_count
-                        float(row[9]),  # taker_buy_volume
-                        float(row[10]),  # taker_buy_quote_volume
-                    )
-                )
-            return klines
+            return [_rest_kline_tuple(row) for row in reader if row[0] != "open_time"]
 
 
 def _fetch_funding_intervals_zip(
@@ -463,15 +438,15 @@ def _fetch_funding_intervals_zip(
     return rows
 
 
-def _to_float(value: Any, default: float = 0.0) -> float:
-    """Parse an API numeric field, falling back to *default* when blank.
+def _to_float(value: Any) -> float:
+    """Parse an API numeric field, falling back to 0.0 when blank.
 
     Binance returns "" for missing numeric fields on older records.
     """
     if value is None:
-        return default
+        return 0.0
     if isinstance(value, str) and not value.strip():
-        return default
+        return 0.0
     return float(value)
 
 
@@ -563,7 +538,6 @@ def download_funding_rates(
             if len(data) < limit:
                 break
 
-            # Move start time past the last received rate
             current_start = data[-1]["fundingTime"] + 1
 
     if skipped:
@@ -605,7 +579,7 @@ KlineRaw = tuple[int, str, str, str, str, str, int]
 
 
 def _rest_kline_tuple(k: Any) -> tuple[Any, ...]:
-    """The full float/int kline tuple ``download_recent_klines`` returns."""
+    """The 11-column float/int kline tuple (CSV rows and REST rows share the layout)."""
     return (
         int(k[0]),  # open_time
         float(k[1]),  # open
@@ -675,7 +649,6 @@ def _page_klines[T](
 
             rows.extend(convert(k) for k in data)
 
-            # Move start time past the last candle
             current_start = data[-1][0] + 1
 
     return rows
@@ -720,14 +693,7 @@ def fetch_closed_klines(
 
 
 def get_years_months_to_download(years: int = 2) -> list[tuple[int, int]]:
-    """Get list of (year, month) to download for N years of history.
-
-    Args:
-        years: Number of years of history to download.
-
-    Returns:
-        List of (year, month) tuples.
-    """
+    """Get list of (year, month) to download for N years of history."""
     now = datetime.now(UTC)
     start = now - timedelta(days=365 * years)
     return get_months_in_range(start, now)

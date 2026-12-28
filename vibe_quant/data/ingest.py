@@ -54,6 +54,8 @@ from vibe_quant.utils import generate_month_range
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from nautilus_trader.model.data import Bar
+
     from vibe_quant.data.metrics import VisionFile
 
 logger = logging.getLogger(__name__)
@@ -112,18 +114,7 @@ def _interval_to_minutes(interval: str) -> int:
     Raises:
         ValueError: If interval format is unrecognized.
     """
-    interval = interval.strip().lower()
-    if interval.endswith("s"):
-        return 0  # Sub-minute: cannot aggregate from 1m bars
-    elif interval.endswith("m"):
-        return int(interval[:-1])
-    elif interval.endswith("h"):
-        return int(interval[:-1]) * 60
-    elif interval.endswith("d"):
-        return int(interval[:-1]) * 1440
-    else:
-        msg = f"Unrecognized interval format '{interval}'. Use suffixes: s, m, h, d"
-        raise ValueError(msg)
+    return _interval_to_seconds(interval) // 60
 
 
 def _interval_to_seconds(interval: str) -> int:
@@ -353,7 +344,6 @@ def update_symbol(
         last_dt = datetime.fromtimestamp(last_timestamp / 1000, tz=UTC)
         print(f"{symbol}: fetching from {last_dt.isoformat()} to now...")
 
-    # Download new klines via REST API
     new_klines = _fetch_rest_klines(symbol, "1m", start_time, now_ms, failed_ranges)
     new_klines = _drop_unclosed_klines(new_klines, now_ms)
     if new_klines:
@@ -378,17 +368,15 @@ def update_symbol(
     for interval in ["1m", *AGGREGATION_INTERVALS]:
         catalog.clear_bar_data(symbol, interval)
 
-    # Convert to 1m bars
     bar_type_1m = get_bar_type(symbol, "1m")
     size_prec = instrument.size_precision
     price_prec = instrument.price_precision
-    bars_1m = klines_to_bars(all_klines, instrument.id, bar_type_1m, size_prec, price_prec)
+    bars_1m = klines_to_bars(all_klines, bar_type_1m, size_prec, price_prec)
     catalog.write_bars(bars_1m)
     counts["bars_1m"] = len(bars_1m)
     if verbose:
         print(f"  Wrote {len(bars_1m)} 1m bars to catalog")
 
-    # Aggregate to higher timeframes
     for interval in AGGREGATION_INTERVALS:
         minutes = _interval_to_minutes(interval)
 
@@ -814,6 +802,27 @@ def _fill_unpublished_tail_days(
         )
 
 
+def _write_aggregated_bars(
+    catalog: CatalogManager,
+    symbol: str,
+    bars_1m: list[Bar],
+    counts: dict[str, Any],
+    size_precision: int,
+    price_precision: int,
+    verbose: bool,
+) -> None:
+    """Write the higher-timeframe bars aggregated from 1m bars and record their counts."""
+    for interval in AGGREGATION_INTERVALS:
+        bar_type = get_bar_type(symbol, interval)
+        agg_bars = aggregate_bars(
+            bars_1m, bar_type, _interval_to_minutes(interval), size_precision, price_precision
+        )
+        catalog.write_bars(agg_bars)
+        counts[f"bars_{interval}"] = len(agg_bars)
+        if verbose:
+            print(f"Wrote {len(agg_bars)} {interval} bars")
+
+
 def ingest_symbol(
     symbol: str,
     years: int = 2,
@@ -956,13 +965,11 @@ def ingest_symbol(
     # Final unresolved interior days, read from the archive after ALL fill passes.
     counts["missing_days"] = _final_missing_days(archive, symbol, "1m", day_range, mark=False)
 
-    # Create and write instrument
     instrument = create_instrument(symbol)
     catalog.write_instrument(instrument)
     if verbose:
         print(f"Wrote instrument: {instrument.id}")
 
-    # Get all klines from archive
     all_klines = archive.get_klines(symbol, "1m")
     if not all_klines:
         if verbose:
@@ -974,26 +981,16 @@ def ingest_symbol(
     for interval in ["1m", *AGGREGATION_INTERVALS]:
         catalog.clear_bar_data(symbol, interval)
 
-    # Convert to 1m bars and write
     bar_type_1m = get_bar_type(symbol, "1m")
     size_prec = instrument.size_precision
     price_prec = instrument.price_precision
-    bars_1m = klines_to_bars(all_klines, instrument.id, bar_type_1m, size_prec, price_prec)
+    bars_1m = klines_to_bars(all_klines, bar_type_1m, size_prec, price_prec)
     catalog.write_bars(bars_1m)
     counts["bars_1m"] = len(bars_1m)
     if verbose:
         print(f"Wrote {len(bars_1m)} 1m bars")
 
-    # Aggregate to higher timeframes
-    for interval in AGGREGATION_INTERVALS:
-        bar_type = get_bar_type(symbol, interval)
-        minutes = _interval_to_minutes(interval)
-
-        agg_bars = aggregate_bars(bars_1m, bar_type, minutes, size_prec, price_prec)
-        catalog.write_bars(agg_bars)
-        counts[f"bars_{interval}"] = len(agg_bars)
-        if verbose:
-            print(f"Wrote {len(agg_bars)} {interval} bars")
+    _write_aggregated_bars(catalog, symbol, bars_1m, counts, size_prec, price_prec, verbose)
 
     return counts
 
@@ -1036,8 +1033,6 @@ def ingest_mark_klines(
         ``failed_days`` (day zip errored after retries); ``missing_days`` is the
         interior days still empty after every pass.
 
-    Raises:
-        ValueError: If symbol is not in INSTRUMENT_CONFIGS.
     """
     if symbol not in INSTRUMENT_CONFIGS:
         supported = sorted(INSTRUMENT_CONFIGS.keys())
@@ -1047,6 +1042,14 @@ def ingest_mark_klines(
         archive = RawDataArchive()
 
     now = now or datetime.now(UTC)
+
+    def _mark_coverage_end() -> str:
+        coverage = archive.get_mark_date_range(symbol, "1m")
+        return (
+            datetime.fromtimestamp(coverage[1] / 1000, tz=UTC).strftime("%Y-%m-%d")
+            if coverage
+            else "none archived"
+        )
 
     counts: dict[str, Any] = {"mark_klines_fetched": 0, "mark_klines_inserted": 0}
     failed_months: list[str] = []
@@ -1103,15 +1106,9 @@ def ingest_mark_klines(
         else:
             unavailable_months.append(f"{year}-{month:02d}")
             if verbose:
-                coverage = archive.get_mark_date_range(symbol, "1m")
-                coverage_end = (
-                    datetime.fromtimestamp(coverage[1] / 1000, tz=UTC).strftime("%Y-%m-%d")
-                    if coverage
-                    else "none archived"
-                )
                 print(
                     f"  {year}-{month:02d}: unavailable (not yet published) - "
-                    f"mark coverage ends {coverage_end}"
+                    f"mark coverage ends {_mark_coverage_end()}"
                 )
 
     # Fill the missing tail from the daily zips — every zero-row day after the
@@ -1131,13 +1128,7 @@ def ingest_mark_klines(
         now=now,
     )
     if verbose and unavailable_months:
-        coverage = archive.get_mark_date_range(symbol, "1m")
-        coverage_end = (
-            datetime.fromtimestamp(coverage[1] / 1000, tz=UTC).strftime("%Y-%m-%d")
-            if coverage
-            else "none archived"
-        )
-        print(f"  mark coverage now ends {coverage_end}")
+        print(f"  mark coverage now ends {_mark_coverage_end()}")
 
     # Repair interior days the monthly mark zips omitted (skipped months included).
     _fill_interior_missing_days(
@@ -1334,7 +1325,6 @@ def ingest_detail_data(
             f"~{est_requests:,} API requests"
         )
 
-    # Download via REST API (paginated)
     failed_ranges: list[str] = []
     counts["failed_ranges"] = failed_ranges
     klines = _fetch_rest_klines(symbol, interval, start_ms, end_ms, failed_ranges)
@@ -1344,14 +1334,12 @@ def ingest_detail_data(
             print(f"  No {interval} data available")
         return counts
 
-    # Archive raw data
     inserted = archive.insert_klines(symbol, interval, klines, "binance_api")
     counts["klines_fetched"] = len(klines)
     counts["klines_inserted"] = inserted
     if verbose:
         print(f"  Archived {len(klines):,} klines ({inserted:,} new)")
 
-    # Write to catalog
     instrument = create_instrument(symbol)
     catalog.write_instrument(instrument)
 
@@ -1363,7 +1351,7 @@ def ingest_detail_data(
     bar_type = get_bar_type(symbol, interval)
     size_prec = instrument.size_precision
     price_prec = instrument.price_precision
-    bars = klines_to_bars(all_klines, instrument.id, bar_type, size_prec, price_prec)
+    bars = klines_to_bars(all_klines, bar_type, size_prec, price_prec)
     catalog.write_bars(bars)
     counts["bars"] = len(bars)
     if verbose:
@@ -1379,18 +1367,7 @@ def ingest_all(
     end_date: datetime | None = None,
     verbose: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Ingest data for all symbols.
-
-    Args:
-        symbols: List of symbols to ingest. Uses SUPPORTED_SYMBOLS if not provided.
-        years: Number of years of history (used if start_date not given).
-        start_date: Explicit start date (overrides years).
-        end_date: Explicit end date (defaults to now).
-        verbose: Print progress messages.
-
-    Returns:
-        Dict mapping symbol to counts dict.
-    """
+    """Ingest data for all symbols."""
     if symbols is None:
         symbols = SUPPORTED_SYMBOLS
 
@@ -1398,7 +1375,6 @@ def ingest_all(
     catalog = CatalogManager()
     results: dict[str, dict[str, Any]] = {}
 
-    # Create audit session
     session_id = archive.create_download_session(
         symbols=symbols,
         source="mixed",
@@ -1437,8 +1413,8 @@ def ingest_all(
                 )
                 counts["funding_rates"] = funding_count
                 results[symbol] = counts
-                total_klines_fetched += counts.get("klines_fetched", 0)
-                total_klines_inserted += counts.get("klines_inserted", 0)
+                total_klines_fetched += counts["klines_fetched"]
+                total_klines_inserted += counts["klines_inserted"]
                 total_funding += funding_count
 
         has_failures, summary = _failed_downloads_summary(results)
@@ -1474,7 +1450,6 @@ def ingest_all(
 
 
 def _format_size(size_bytes: int) -> str:
-    """Format byte count as human-readable string."""
     if size_bytes < 1024:
         return f"{size_bytes} B"
     elif size_bytes < 1024 * 1024:
@@ -1484,7 +1459,6 @@ def _format_size(size_bytes: int) -> str:
 
 
 def _dir_size(path: Path) -> int:
-    """Get total size of a directory recursively."""
     if not path.exists():
         return 0
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
@@ -1498,35 +1472,33 @@ def _print_summary(
     total_inserted: int,
     total_funding: int,
 ) -> None:
-    """Print formatted download summary."""
     print(f"\n{'=' * 60}")
     print("SUMMARY")
     print(f"{'=' * 60}")
 
     for sym, cnts in results.items():
-        fetched = cnts.get("klines_fetched", 0)
-        inserted = cnts.get("klines_inserted", 0)
+        fetched = cnts["klines_fetched"]
+        inserted = cnts["klines_inserted"]
         bars_1m = cnts.get("bars_1m", 0)
-        funding = cnts.get("funding_rates", 0)
-        skipped = cnts.get("months_skipped", 0)
-        downloaded = cnts.get("months_downloaded", 0)
+        funding = cnts["funding_rates"]
+        skipped = cnts["months_skipped"]
+        downloaded = cnts["months_downloaded"]
 
         print(f"\n  {sym}:")
         print(f"    Months: {downloaded} downloaded, {skipped} skipped")
-        if cnts.get("unavailable_months"):
+        if cnts["unavailable_months"]:
             print(f"    Unavailable (404): {', '.join(cnts['unavailable_months'])}")
-        if cnts.get("failed_months"):
+        if cnts["failed_months"]:
             print(f"    FAILED months (re-run ingest): {', '.join(cnts['failed_months'])}")
-        if cnts.get("failed_ranges"):
+        if cnts["failed_ranges"]:
             print(f"    FAILED REST ranges (re-run): {', '.join(cnts['failed_ranges'])}")
-        if cnts.get("missing_days"):
+        if cnts["missing_days"]:
             print(
                 f"    UNFILLED interior days (re-run ingest): {_format_days(cnts['missing_days'])}"
             )
         print(f"    Klines: {fetched:,} fetched, {inserted:,} new")
         print(f"    Archive total: {bars_1m:,} 1m bars")
 
-        # Higher timeframes
         htf = []
         for tf in AGGREGATION_INTERVALS:
             key = f"bars_{tf}"
@@ -1538,7 +1510,6 @@ def _print_summary(
         if funding:
             print(f"    Funding rates: {funding:,}")
 
-    # File sizes
     archive_size = archive_path.stat().st_size if archive_path and archive_path.exists() else 0
     catalog_size = _dir_size(catalog_path)
 
@@ -1547,7 +1518,6 @@ def _print_summary(
     print(f"    Catalog dir: {_format_size(catalog_size)}")
     print(f"    Total:       {_format_size(archive_size + catalog_size)}")
 
-    # Totals if multiple symbols
     if len(results) > 1:
         print(
             f"\n  Totals: {total_fetched:,} fetched, {total_inserted:,} new, "
@@ -1582,24 +1552,10 @@ def _research_status(archive: RawDataArchive, symbol: str) -> dict[str, dict[str
     return research
 
 
-def get_status(
-    archive_path: Path | None = None,
-    catalog_path: Path | None = None,
-) -> dict[str, Any]:
-    """Get status of data archive and catalog.
-
-    Args:
-        archive_path: Path to archive database.
-        catalog_path: Path to catalog directory.
-
-    Returns:
-        Status dict with symbol info.
-    """
-    from vibe_quant.data.archive import DEFAULT_ARCHIVE_PATH
-    from vibe_quant.data.catalog import DEFAULT_CATALOG_PATH
-
-    archive = RawDataArchive(archive_path or DEFAULT_ARCHIVE_PATH)
-    catalog = CatalogManager(catalog_path or DEFAULT_CATALOG_PATH)
+def get_status() -> dict[str, Any]:
+    """Get status of data archive and catalog."""
+    archive = RawDataArchive()
+    catalog = CatalogManager()
 
     status: dict[str, Any] = {"symbols": {}}
 
@@ -1609,38 +1565,31 @@ def get_status(
     for symbol in sorted({*archive.get_symbols(), *metrics_symbols}):
         sym_status: dict[str, Any] = {}
 
-        # Archive info
         date_range = archive.get_date_range(symbol, "1m")
         if date_range:
-            start_dt = datetime.fromtimestamp(date_range[0] / 1000, tz=UTC)
-            end_dt = datetime.fromtimestamp(date_range[1] / 1000, tz=UTC)
             sym_status["archive"] = {
                 "klines_1m": archive.get_kline_count(symbol, "1m"),
-                "start": start_dt.isoformat(),
-                "end": end_dt.isoformat(),
+                "start": _iso_ms(date_range[0]),
+                "end": _iso_ms(date_range[1]),
             }
         else:
             research = _research_status(archive, symbol)
             if research:
                 sym_status["research"] = research
 
-        # Detail interval archive info (sub-minute data)
         for detail_interval in ["1s", "5s"]:
             detail_count = archive.get_kline_count(symbol, detail_interval)
             if detail_count > 0:
                 detail_range = archive.get_date_range(symbol, detail_interval)
                 if detail_range:
-                    d_start = datetime.fromtimestamp(detail_range[0] / 1000, tz=UTC)
-                    d_end = datetime.fromtimestamp(detail_range[1] / 1000, tz=UTC)
                     if "detail" not in sym_status:
                         sym_status["detail"] = {}
                     sym_status["detail"][detail_interval] = {
                         "klines": detail_count,
-                        "start": d_start.isoformat(),
-                        "end": d_end.isoformat(),
+                        "start": _iso_ms(detail_range[0]),
+                        "end": _iso_ms(detail_range[1]),
                     }
 
-        # Catalog info
         for interval in ["1s", "5s", "1m", "5m", "15m", "1h", "4h"]:
             bar_count = catalog.get_bar_count(symbol, interval)
             if bar_count > 0:
@@ -1745,7 +1694,6 @@ def _rebuild_locked(catalog_path: Path, verbose: bool) -> dict[str, dict[str, in
 
         counts: dict[str, int] = {}
 
-        # Create and write instrument
         try:
             instrument = create_instrument(symbol)
         except KeyError:
@@ -1757,7 +1705,6 @@ def _rebuild_locked(catalog_path: Path, verbose: bool) -> dict[str, dict[str, in
         if verbose:
             print(f"Wrote instrument: {instrument.id}")
 
-        # Get all klines from archive
         all_klines = archive.get_klines(symbol, "1m")
         if not all_klines:
             if verbose:
@@ -1769,32 +1716,20 @@ def _rebuild_locked(catalog_path: Path, verbose: bool) -> dict[str, dict[str, in
         bar_type_1m = get_bar_type(symbol, "1m")
         size_prec = instrument.size_precision
         price_prec = instrument.price_precision
-        bars_1m = klines_to_bars(all_klines, instrument.id, bar_type_1m, size_prec, price_prec)
+        bars_1m = klines_to_bars(all_klines, bar_type_1m, size_prec, price_prec)
         catalog.write_bars(bars_1m)
         counts["bars_1m"] = len(bars_1m)
         if verbose:
             print(f"Wrote {len(bars_1m)} 1m bars")
 
-        # Aggregate to higher timeframes (same logic as ingest_symbol)
-        for interval in AGGREGATION_INTERVALS:
-            bar_type = get_bar_type(symbol, interval)
-            minutes = _interval_to_minutes(interval)
+        _write_aggregated_bars(catalog, symbol, bars_1m, counts, size_prec, price_prec, verbose)
 
-            agg_bars = aggregate_bars(bars_1m, bar_type, minutes, size_prec, price_prec)
-            catalog.write_bars(agg_bars)
-            counts[f"bars_{interval}"] = len(agg_bars)
-            if verbose:
-                print(f"Wrote {len(agg_bars)} {interval} bars")
-
-        # Rebuild detail (sub-minute) data if present in archive
         for detail_interval in ["1s", "5s"]:
             detail_klines = archive.get_klines(symbol, detail_interval)
             if detail_klines:
                 catalog.clear_bar_data(symbol, detail_interval)
                 detail_bar_type = get_bar_type(symbol, detail_interval)
-                detail_bars = klines_to_bars(
-                    detail_klines, instrument.id, detail_bar_type, size_prec, price_prec
-                )
+                detail_bars = klines_to_bars(detail_klines, detail_bar_type, size_prec, price_prec)
                 catalog.write_bars(detail_bars)
                 counts[f"bars_{detail_interval}"] = len(detail_bars)
                 if verbose:
@@ -1836,12 +1771,14 @@ SHORT_HISTORY_DAYS = 365
 
 # Free disk that must remain after the estimated download.
 DISK_HEADROOM_BYTES = 5 * 1024**3
+# Refusal printed by every disk gate (fail-closed: exit 1).
+_DISK_REFUSAL = "Error: refusing to download: free disk is below estimate + 5 GB headroom"
 
 # The research tier's own cap, independent of free disk (user ruling 2026-11-19:
 # disk is limited): the estimate must fit, and measured growth stops the run.
 RESEARCH_BUDGET_BYTES = 2 * 1024**3
 
-# MEASURED 2026-11-22 on a tmp archive (50k rows each, both indexes included):
+# MEASURED 2026-11-22 on a tmp archive (50k rows each, with an index newer archives lack):
 # raw_klines 205 B/row, raw_funding_rates 125 B, raw_funding_intervals 86 B.
 _EST_ROW_BYTES = {"kline": 210, "funding": 130, "interval": 90}
 # Funding settlements per day assumed for the estimate (4h symbols; 8h = 3).
@@ -1956,13 +1893,11 @@ def _parse_bar_label(text: str, interval: str) -> int:
 
 def _months_touched(lo_ms: int, hi_ms: int) -> list[tuple[int, int]]:
     """Every calendar month ``[lo_ms, hi_ms]`` touches, oldest first."""
-    lo = datetime.fromtimestamp(lo_ms / 1000, tz=UTC).date().replace(day=1)
-    hi = datetime.fromtimestamp(hi_ms / 1000, tz=UTC).date().replace(day=1)
-    months: list[tuple[int, int]] = []
-    while (lo.year, lo.month) <= (hi.year, hi.month):
-        months.append((lo.year, lo.month))
-        lo = date(lo.year + lo.month // 12, lo.month % 12 + 1, 1)
-    return months
+    lo = datetime.fromtimestamp(lo_ms / 1000, tz=UTC).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    hi = datetime.fromtimestamp(hi_ms / 1000, tz=UTC)
+    return list(generate_month_range(lo, hi))
 
 
 def _served_in(rows: list[tuple[Any, ...]], lo_ms: int, hi_ms: int) -> bool:
@@ -2088,10 +2023,6 @@ def ingest_research_symbol(
     <from>..<to>"), as is a unit that fails after retries (a month, the REST
     backfill, the funding history: it writes nothing); a re-run fetches only
     what is still missing (INSERT OR IGNORE keeps it duplicate-free).
-
-    Returns:
-        ``{"klines_inserted": {interval: n}, "funding_rates": n,
-        "funding_intervals": n, "failed": [...], "unavailable": [...]}``.
     """
     now_ms = int(now.timestamp() * 1000)
     listing_dt = datetime.fromtimestamp(listing_ms / 1000, tz=UTC)
@@ -2188,7 +2119,6 @@ def ingest_research_symbol(
 
 
 def _archive_bytes(path: Path) -> int:
-    """Archive DB + WAL size on disk."""
     return sum(p.stat().st_size for p in (path, path.with_name(path.name + "-wal")) if p.exists())
 
 
@@ -2291,10 +2221,7 @@ def _full_tier_preflight(
         f"free disk: {_format_size(free)} (needs estimate + {_format_size(DISK_HEADROOM_BYTES)})"
     )
     if free < estimate + DISK_HEADROOM_BYTES:
-        print(
-            "Error: refusing to download: free disk is below estimate + 5 GB headroom",
-            file=sys.stderr,
-        )
+        print(_DISK_REFUSAL, file=sys.stderr)
         return 1
     if not yes and not _confirm():
         print("aborted: nothing written")
@@ -2349,10 +2276,7 @@ def download_research_tier(*, yes: bool, dry_run: bool, include_full: bool = Fal
     if as_of is not None:
         print(universe.honesty_note(as_of))
     if free < estimate + DISK_HEADROOM_BYTES:
-        print(
-            "Error: refusing to download: free disk is below estimate + 5 GB headroom",
-            file=sys.stderr,
-        )
+        print(_DISK_REFUSAL, file=sys.stderr)
         return 1
     if estimate > RESEARCH_BUDGET_BYTES:
         print(
@@ -2466,10 +2390,7 @@ def _disk_gate(archive_path: Path, estimate: int, *, yes: bool, dry_run: bool) -
     _total, _used, free = shutil.disk_usage(_existing_dir(archive_path))
     print(f"free disk: {_format_size(free)} (needs estimate + {_format_size(DISK_HEADROOM_BYTES)})")
     if free < estimate + DISK_HEADROOM_BYTES:
-        print(
-            "Error: refusing to download: free disk is below estimate + 5 GB headroom",
-            file=sys.stderr,
-        )
+        print(_DISK_REFUSAL, file=sys.stderr)
         return 1
     if dry_run:
         print("Dry run: nothing written.")
@@ -2706,8 +2627,7 @@ def _print_kline_verify(archive: RawDataArchive, symbol: str) -> bool:
         has_issues = True
         print(f"  GAPS ({len(gaps)}):")
         for start_ts, _end_ts, gap_min in gaps[:5]:  # Show first 5
-            start_dt = datetime.fromtimestamp(start_ts / 1000, tz=UTC)
-            print(f"    {start_dt.isoformat()} - {gap_min} min gap")
+            print(f"    {_iso_ms(start_ts)} - {gap_min} min gap")
         if len(gaps) > 5:
             print(f"    ... and {len(gaps) - 5} more")
     else:
@@ -2717,8 +2637,7 @@ def _print_kline_verify(archive: RawDataArchive, symbol: str) -> bool:
         has_issues = True
         print(f"  OHLC ERRORS ({len(ohlc_errors)}):")
         for ts, msg in ohlc_errors[:5]:  # Show first 5
-            err_dt = datetime.fromtimestamp(ts / 1000, tz=UTC)
-            print(f"    {err_dt.isoformat()}: {msg}")
+            print(f"    {_iso_ms(ts)}: {msg}")
         if len(ohlc_errors) > 5:
             print(f"    ... and {len(ohlc_errors) - 5} more")
     else:
@@ -2789,9 +2708,7 @@ def _print_dvol_verify(archive: RawDataArchive) -> None:
             )
 
 
-def ack_metrics(
-    symbol: str, day_text: str, reason: str, *, client: httpx.Client | None = None
-) -> int:
+def ack_metrics(symbol: str, day_text: str, reason: str) -> int:
     """``ack-metrics``: acknowledge a drift/malformed metrics file, or refuse.
 
     Acknowledges the day's newest files row (the one ``verify`` judges) when
@@ -2816,15 +2733,13 @@ def ack_metrics(
     if not reason.strip():
         print("Error: --reason must not be blank (it is the evidence record)", file=sys.stderr)
         return 1
-    rows = list(
-        _read_archive(
-            archive_mod.DEFAULT_ARCHIVE_PATH,
-            "raw_metrics_files",
-            "SELECT f.id, f.status, f.md5, f.detail, a.id FROM raw_metrics_files f "
-            "LEFT JOIN raw_metrics_acks a ON a.file_id = f.id "
-            "WHERE f.symbol = ? AND f.day = ? ORDER BY f.id DESC",
-            (symbol, day.isoformat()),
-        )
+    rows = _read_archive(
+        archive_mod.DEFAULT_ARCHIVE_PATH,
+        "raw_metrics_files",
+        "SELECT f.id, f.status, f.md5, f.detail, a.id FROM raw_metrics_files f "
+        "LEFT JOIN raw_metrics_acks a ON a.file_id = f.id "
+        "WHERE f.symbol = ? AND f.day = ? ORDER BY f.id DESC",
+        (symbol, day.isoformat()),
     )
     if not rows or rows[0][1] not in ("drift", "malformed"):
         print(
@@ -2839,10 +2754,7 @@ def ack_metrics(
         return 0
     accepted = {md5} | {r[2] for r in rows[1:] if r[1] in ("ok", "same")}
     try:
-        if client is None:
-            with httpx.Client(timeout=60.0) as own:
-                listed = list_metrics_files(symbol, own)
-        else:
+        with httpx.Client(timeout=60.0) as client:
             listed = list_metrics_files(symbol, client)
     except (DownloadError, httpx.HTTPError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -2922,6 +2834,23 @@ def _run_universe(top: int, as_of: date | None) -> int:
     return 0
 
 
+def _parse_symbols(text: str) -> list[str]:
+    # A blank entry stays in the list, so the command refuses it as an unknown symbol.
+    return [s.strip() for s in text.split(",")]
+
+
+def _parse_date(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC)
+
+
+def _report_failures(heading: str, lines: list[str]) -> int:
+    """Print a failure listing to stderr and return the failing exit code."""
+    print(f"\n{heading}", file=sys.stderr)
+    for line in lines:
+        print(f"  {line}", file=sys.stderr)
+    return 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """The ``python -m vibe_quant.data`` parser: one subcommand per ``_COMMANDS`` entry."""
     from vibe_quant.data.universe import parse_as_of
@@ -2932,11 +2861,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Ingest command
     ingest_parser = subparsers.add_parser("ingest", help="Download and ingest data")
     ingest_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=",".join(SUPPORTED_SYMBOLS),
         help="Comma-separated symbols to ingest",
     )
@@ -2945,13 +2873,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ingest_parser.add_argument(
         "--start",
-        type=str,
+        type=_parse_date,
         default=None,
         help="Start date YYYY-MM-DD (overrides --years)",
     )
     ingest_parser.add_argument(
         "--end",
-        type=str,
+        type=_parse_date,
         default=None,
         help="End date YYYY-MM-DD (defaults to today)",
     )
@@ -2962,14 +2890,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "free-disk check still run)",
     )
 
-    # Status command
     subparsers.add_parser("status", help="Show data status")
 
-    # Update command
     update_parser = subparsers.add_parser("update", help="Update data with recent candles")
     update_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=",".join(SUPPORTED_SYMBOLS),
         help="Comma-separated symbols to update",
     )
@@ -2986,7 +2912,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not run the shadow tracker update after the data update",
     )
 
-    # Rebuild command
     rebuild_parser = subparsers.add_parser("rebuild", help="Rebuild catalog from archive")
     rebuild_parser.add_argument(
         "--from-archive",
@@ -2995,13 +2920,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Rebuild catalog from raw SQLite archive (required)",
     )
 
-    # Detail data command (sub-minute data for validation)
     detail_parser = subparsers.add_parser(
         "detail", help="Download sub-minute (1s/5s) detail data for validation"
     )
     detail_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default="BTCUSDT",
         help="Comma-separated symbols",
     )
@@ -3014,13 +2938,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     detail_parser.add_argument(
         "--start",
-        type=str,
+        type=_parse_date,
         required=True,
         help="Start date YYYY-MM-DD (required)",
     )
     detail_parser.add_argument(
         "--end",
-        type=str,
+        type=_parse_date,
         default=None,
         help="End date YYYY-MM-DD (defaults to today)",
     )
@@ -3031,19 +2955,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mark_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=",".join(SUPPORTED_SYMBOLS),
         help="Comma-separated symbols",
     )
     mark_parser.add_argument(
         "--start",
-        type=str,
+        type=_parse_date,
         required=True,
         help="Start date YYYY-MM-DD (required)",
     )
     mark_parser.add_argument(
         "--end",
-        type=str,
+        type=_parse_date,
         default=None,
         help="End date YYYY-MM-DD (defaults to today)",
     )
@@ -3059,19 +2983,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "free-disk check still run)",
     )
 
-    # Funding-intervals command (Binance Vision interval backfill)
     intervals_parser = subparsers.add_parser(
         "funding-intervals",
         help="Backfill Binance Vision funding intervals into the archive",
     )
     intervals_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=",".join(SUPPORTED_SYMBOLS),
         help="Comma-separated symbols",
     )
 
-    # Research universe: rank + write the frozen top-N file
     universe_parser = subparsers.add_parser(
         "universe",
         help="Rank Binance USDT-M perps by 30-day quote volume and write the frozen "
@@ -3088,7 +3010,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "(default: yesterday UTC). A file for the same as-of and --top is kept unchanged",
     )
 
-    # Research-tier download for the universe coins outside the full tier
     research_parser = subparsers.add_parser(
         "download-research",
         help="Download 1h + 1d LAST klines and funding (no 1m, no MARK) from each "
@@ -3135,7 +3056,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     metrics_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=None,
         help="Comma-separated symbols (default: SUPPORTED_SYMBOLS + the universe file)",
     )
@@ -3189,11 +3110,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ack_metrics_parser.add_argument("day", metavar="DAY", help="UTC day YYYY-MM-DD")
     ack_metrics_parser.add_argument("--reason", required=True, help="Evidence record (non-blank)")
 
-    # Verify command
     verify_parser = subparsers.add_parser("verify", help="Verify data quality")
     verify_parser.add_argument(
         "--symbols",
-        type=str,
+        type=_parse_symbols,
         default=None,
         help="Comma-separated symbols to verify (default: all in archive)",
     )
@@ -3201,15 +3121,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
-    symbols = [s.strip() for s in args.symbols.split(",")]
-    try:
-        start_date = (
-            datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC) if args.start else None
-        )
-        end_date = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-    except ValueError as e:
-        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-        return 1
+    symbols = args.symbols
+    start_date = args.start
+    end_date = args.end
     months = (
         get_months_in_range(start_date, end_date or datetime.now(UTC))
         if start_date is not None
@@ -3228,15 +3142,15 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         verbose=True,
     )
     failed = {
-        sym: [*cnts.get("failed_months", []), *cnts.get("failed_ranges", [])]
+        sym: [*cnts["failed_months"], *cnts["failed_ranges"]]
         for sym, cnts in ingest_results.items()
-        if cnts.get("failed_months") or cnts.get("failed_ranges")
+        if cnts["failed_months"] or cnts["failed_ranges"]
     }
     if failed:
-        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-        for sym, fm in failed.items():
-            print(f"  {sym}: {', '.join(fm)}", file=sys.stderr)
-        return 1
+        return _report_failures(
+            "ERROR: downloads failed (holes in archive):",
+            [f"{sym}: {', '.join(fm)}" for sym, fm in failed.items()],
+        )
     return 0
 
 
@@ -3270,13 +3184,9 @@ def _cmd_status(_args: argparse.Namespace) -> int:
 
 
 def _cmd_detail(args: argparse.Namespace) -> int:
-    symbols = [s.strip() for s in args.symbols.split(",")]
-    try:
-        start_date = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
-        end_date = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-    except ValueError as e:
-        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-        return 1
+    symbols = args.symbols
+    start_date = args.start
+    end_date = args.end
     archive = RawDataArchive()
     catalog = CatalogManager()
     detail_failed: list[str] = []
@@ -3294,24 +3204,17 @@ def _cmd_detail(args: argparse.Namespace) -> int:
                 catalog=catalog,
                 verbose=True,
             )
-            detail_failed += [f"{symbol}: {r}" for r in detail_counts.get("failed_ranges", [])]
+            detail_failed += [f"{symbol}: {r}" for r in detail_counts["failed_ranges"]]
     archive.close()
     if detail_failed:
-        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-        for line in detail_failed:
-            print(f"  {line}", file=sys.stderr)
-        return 1
+        return _report_failures("ERROR: downloads failed (holes in archive):", detail_failed)
     return 0
 
 
 def _cmd_download_mark(args: argparse.Namespace) -> int:
-    symbols = [s.strip() for s in args.symbols.split(",")]
-    try:
-        mark_start = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=UTC)
-        mark_end = datetime.strptime(args.end, "%Y-%m-%d").replace(tzinfo=UTC) if args.end else None
-    except ValueError as e:
-        print(f"Error: invalid date format (expected YYYY-MM-DD): {e}", file=sys.stderr)
-        return 1
+    symbols = args.symbols
+    mark_start = args.start
+    mark_end = args.end
     gate = _full_tier_preflight(
         symbols,
         get_months_in_range(mark_start, mark_end or datetime.now(UTC)),
@@ -3359,36 +3262,30 @@ def _cmd_download_mark(args: argparse.Namespace) -> int:
                 print(f"  {symbol}: {mark_bars:,} MARK 1m bars in catalog")
     mark_archive.close()
     if mark_failed:
-        print("\nERROR: mark-price downloads failed (holes in archive):", file=sys.stderr)
-        for line in mark_failed:
-            print(f"  {line}", file=sys.stderr)
-        return 1
+        return _report_failures(
+            "ERROR: mark-price downloads failed (holes in archive):", mark_failed
+        )
     return 0
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
-    if args.state_db is not None and not Path(args.state_db).exists():
+    if args.state_db is not None and not args.state_db.exists():
         print(f"ERROR: state DB {args.state_db} does not exist", file=sys.stderr)
         return 1
-    symbols = [s.strip() for s in args.symbols.split(",")]
+    symbols = args.symbols
     update_results = update_all(symbols=symbols, verbose=True)
     if not args.skip_shadow:
         from vibe_quant.db.connection import DEFAULT_DB_PATH
 
         _run_shadow_hook(args.state_db or DEFAULT_DB_PATH, update_results)
-    update_failed = [
-        f"{sym}: {r}" for sym, c in update_results.items() for r in c.get("failed_ranges", [])
-    ]
+    update_failed = [f"{sym}: {r}" for sym, c in update_results.items() for r in c["failed_ranges"]]
     if update_failed:
-        print("\nERROR: downloads failed (holes in archive):", file=sys.stderr)
-        for line in update_failed:
-            print(f"  {line}", file=sys.stderr)
-        return 1
+        return _report_failures("ERROR: downloads failed (holes in archive):", update_failed)
     return 0
 
 
 def _cmd_funding_intervals(args: argparse.Namespace) -> int:
-    symbols = [s.strip() for s in args.symbols.split(",")]
+    symbols = args.symbols
     intervals_archive = RawDataArchive()
     interval_failed = False
     for symbol in symbols:
@@ -3416,8 +3313,8 @@ def _cmd_download_research(args: argparse.Namespace) -> int:
 
 
 def _cmd_download_metrics(args: argparse.Namespace) -> int:
-    if args.symbols:
-        metric_symbols = [s.strip() for s in args.symbols.split(",")]
+    if args.symbols not in (None, [""]):
+        metric_symbols = args.symbols
     else:
         from vibe_quant.data import universe
 
@@ -3453,11 +3350,8 @@ def _cmd_rebuild(_args: argparse.Namespace) -> int:
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     archive = RawDataArchive()
-    symbols = (
-        [s.strip() for s in args.symbols.split(",")]
-        if args.symbols
-        else archive.get_symbols_with_mark()
-    )
+    blank = args.symbols in (None, [""])
+    symbols = archive.get_symbols_with_mark() if blank else args.symbols
 
     if not symbols:
         print("No symbols to verify")
@@ -3507,7 +3401,6 @@ _COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for data ingestion."""
     args = _build_parser().parse_args(argv)
     return _COMMANDS[args.command](args)
 

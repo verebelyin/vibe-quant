@@ -37,13 +37,13 @@ from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
-import httpx
-
 from vibe_quant.data.archive import MetricsFileMeta, MetricsRow
 from vibe_quant.data.downloader import DownloadError, _call_with_retry
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    import httpx
 
     from vibe_quant.data.archive import RawDataArchive
 
@@ -82,7 +82,6 @@ class VisionFile:
     day: date
     filename: str
     md5: str
-    size: int
     last_modified: str | None
 
 
@@ -125,7 +124,6 @@ def list_metrics_files(symbol: str, client: httpx.Client) -> list[VisionFile]:
                     day=date.fromisoformat(match["day"]),
                     filename=match.group(0),
                     md5=content.findtext(f"{_S3_NS}ETag", "").strip('"'),
-                    size=int(content.findtext(f"{_S3_NS}Size", "0")),
                     last_modified=content.findtext(f"{_S3_NS}LastModified"),
                 )
             )
@@ -220,7 +218,7 @@ def ingest_metrics(
     start: date | None = None,
     end: date | None = None,
     recheck: bool = False,
-    client: httpx.Client | None = None,
+    client: httpx.Client,
 ) -> dict[str, int]:
     """Download *symbol*'s listed metrics days in ``[start, end]`` into *archive*.
 
@@ -234,36 +232,30 @@ def ingest_metrics(
     Raises:
         DownloadError: the listing failed after retries.
     """
-    own_client = client is None
-    http = client if client is not None else httpx.Client(timeout=60.0)
-    try:
-        listed = [
-            f
-            for f in list_metrics_files(symbol, http)
-            if (start is None or f.day >= start) and (end is None or f.day <= end)
-        ]
-        counts = dict.fromkeys(COUNT_KEYS, 0)
-        if not listed:
-            return counts
-        recorded: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for row in archive.get_metrics_files(symbol):
-            recorded[row["day"]].append((row["status"], row["md5"]))
-        todo: list[VisionFile] = []
-        for vision_file in listed:
-            files = recorded[vision_file.day.isoformat()]
-            has_ok = any(status == "ok" for status, _ in files)
-            if any(md5 == vision_file.md5 for _, md5 in files) or has_ok != recheck:
-                counts["skipped"] += 1
-                continue
-            todo.append(vision_file)
-        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-            fetched = pool.map(partial(_fetch_or_error, symbol, client=http), todo)
-            for vision_file, content in zip(todo, fetched, strict=True):
-                _ingest_day(symbol, archive, vision_file, content, recheck, counts)
+    listed = [
+        f
+        for f in list_metrics_files(symbol, client)
+        if (start is None or f.day >= start) and (end is None or f.day <= end)
+    ]
+    counts = dict.fromkeys(COUNT_KEYS, 0)
+    if not listed:
         return counts
-    finally:
-        if own_client:
-            http.close()
+    recorded: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for row in archive.get_metrics_files(symbol):
+        recorded[row["day"]].append((row["status"], row["md5"]))
+    todo: list[VisionFile] = []
+    for vision_file in listed:
+        files = recorded[vision_file.day.isoformat()]
+        has_ok = any(status == "ok" for status, _ in files)
+        if any(md5 == vision_file.md5 for _, md5 in files) or has_ok != recheck:
+            counts["skipped"] += 1
+            continue
+        todo.append(vision_file)
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        fetched = pool.map(partial(_fetch_or_error, symbol, client=client), todo)
+        for vision_file, content in zip(todo, fetched, strict=True):
+            _ingest_day(symbol, archive, vision_file, content, recheck, counts)
+    return counts
 
 
 def _fetch_or_error(

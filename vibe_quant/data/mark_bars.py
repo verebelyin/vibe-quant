@@ -25,10 +25,8 @@ runs in every discovery worker. Two things live here:
   ``np.load(mmap_mode="r")``; a generation whose arrays disagree with its
   ``meta.json`` is never trusted.
 
-The price decoder mirrors ``vibe_quant.bar_loader._decode_price_column``
-(NT fixed-point columns). It is duplicated rather than imported so this
-data-layer module does not depend on the validation package; dedupe it into a
-shared helper when that file is next in scope.
+The price decoder is shared with :mod:`vibe_quant.bar_loader` (NT fixed-point
+columns).
 """
 
 from __future__ import annotations
@@ -45,8 +43,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 from nautilus_trader.model.enums import PriceType
-from nautilus_trader.model.objects import FIXED_PRECISION
 
+from vibe_quant.bar_loader import _decode_price_column
 from vibe_quant.data.catalog import (
     CatalogManager,
     create_instrument,
@@ -63,6 +61,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _NS_PER_MINUTE = 60_000_000_000
+_MAX_GAP_MINUTES = 60
 _CACHE_ARRAYS = ("ts", "open", "low", "high", "close")
 _CACHE_DTYPES = {
     "ts": np.int64,
@@ -100,7 +99,6 @@ def build_mark_bars(
     catalog: CatalogManager,
     archive: RawDataArchive,
     symbol: str,
-    interval: str = "1m",
 ) -> int:
     """Write a symbol's archived mark klines into the catalog as MARK bars.
 
@@ -108,12 +106,12 @@ def build_mark_bars(
     returns the number of bars written; 0 when the archive holds no mark rows
     for the symbol.
     """
-    rows = archive.get_mark_klines(symbol, interval)
+    rows = archive.get_mark_klines(symbol, "1m")
     if not rows:
         return 0
 
     instrument = create_instrument(symbol)
-    bar_type = get_bar_type(symbol, interval, price_type=PriceType.MARK)
+    bar_type = get_bar_type(symbol, "1m", price_type=PriceType.MARK)
     # Mark klines have no volume column; feed zero through the shared converter.
     kline_like = cast(
         "Sequence[sqlite3.Row]",
@@ -131,11 +129,11 @@ def build_mark_bars(
         ],
     )
     bars = klines_to_bars(
-        kline_like, instrument.id, bar_type, instrument.size_precision, instrument.price_precision
+        kline_like, bar_type, instrument.size_precision, instrument.price_precision
     )
 
     catalog.write_instrument(instrument)
-    catalog.clear_bar_data(symbol, interval, PriceType.MARK)
+    catalog.clear_bar_data(symbol, "1m", PriceType.MARK)
     catalog.write_bars(bars)
     return len(bars)
 
@@ -193,13 +191,12 @@ def require_mark_coverage(
     symbol: str,
     start_ns: int,
     end_ns: int,
-    max_gap_minutes: int = 60,
 ) -> None:
     """Fail closed unless MARK bars cover the half-open window ``[start_ns, end_ns)``.
 
     Coverage means every minute ``m`` with ``start_ns <= m < end_ns`` is either
     a bar (``ts`` holds bar OPEN times) or lies inside a gap of at most
-    ``max_gap_minutes`` between consecutive bars. So the last bar may open at
+    ``_MAX_GAP_MINUTES`` between consecutive bars. So the last bar may open at
     ``end_ns - 60 s`` (it covers the final minute) and the bar opening at
     ``end_ns`` itself is not required. Raises :class:`MarkDataMissing` naming
     the symbol and the first missing month/gap when
@@ -207,7 +204,7 @@ def require_mark_coverage(
     * the series is absent or empty,
     * the first bar opens after ``start_ns``,
     * the last bar opens before ``end_ns - 60 s``, or
-    * any gap between consecutive bars longer than ``max_gap_minutes``
+    * any gap between consecutive bars longer than ``_MAX_GAP_MINUTES``
       overlaps the window: wholly inside it, straddling either boundary, or
       the window lying entirely inside the gap. A gap between bars at ``a``
       and ``b`` spans ``(a + 60 s, b)``, compared at ns resolution so even a
@@ -232,7 +229,7 @@ def require_mark_coverage(
             f" {_month_label(end_ns)}) before requested end {_fmt_ns(end_ns)}"
         )
 
-    limit = max_gap_minutes * _NS_PER_MINUTE
+    limit = _MAX_GAP_MINUTES * _NS_PER_MINUTE
     diffs = np.diff(ts)
     for i in np.nonzero(diffs > limit)[0]:
         gap_start = int(ts[i])
@@ -243,7 +240,7 @@ def require_mark_coverage(
             minutes = (gap_end - gap_start) // _NS_PER_MINUTE
             raise MarkDataMissing(
                 f"{symbol}: MARK gap {_fmt_ns(gap_start)} -> {_fmt_ns(gap_end)}"
-                f" ({_month_label(gap_start)}, {minutes} min) exceeds {max_gap_minutes} min"
+                f" ({_month_label(gap_start)}, {minutes} min) exceeds {_MAX_GAP_MINUTES} min"
             )
 
 
@@ -268,28 +265,7 @@ def check_mark_coverage(
 def _snapshot(bar_dir: Path) -> tuple[list[Path], tuple[tuple[str, int, int], ...]]:
     """Glob the complete parquet set and sign it (raises FileNotFoundError if it moves)."""
     files = sorted(bar_dir.glob("*.parquet")) if bar_dir.is_dir() else []
-    return files, _parquet_signature(files)
-
-
-def _parquet_signature(files: list[Path]) -> tuple[tuple[str, int, int], ...]:
-    return tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
-
-
-def _decode_price_column(column: Any) -> np.ndarray:
-    """NT fixed-point price column (fixed_size_binary 8/16) -> float64."""
-    arr = column.combine_chunks() if hasattr(column, "combine_chunks") else column
-    width = arr.type.byte_width
-    buf = arr.buffers()[1]
-    raw = np.frombuffer(buf, dtype=np.uint8)[arr.offset * width : (arr.offset + len(arr)) * width]
-    if width == 16:
-        words = raw.view("<u8").reshape(-1, 2)
-        value = words[:, 1].view("<i8").astype(np.float64) * 18446744073709551616.0 + words[
-            :, 0
-        ].astype(np.float64)
-        return np.asarray(value / 10.0 ** int(FIXED_PRECISION), dtype=np.float64)
-    if width == 8:
-        return np.asarray(raw.view("<i8").astype(np.float64) / 1e9, dtype=np.float64)
-    raise ValueError(f"Unsupported NT price encoding: {width}-byte fixed binary")
+    return files, tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
 
 
 def _decode_mark_bars(files: list[Path]) -> MarkSeries:

@@ -61,7 +61,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.001",
         "min_quantity": "0.001",
         "min_notional": 50,
-        "max_leverage": Decimal("150"),
         "margin_init": Decimal("0.008"),
         "margin_maint": Decimal("0.004"),
         "maker_fee": Decimal("0.0002"),
@@ -76,7 +75,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.001",
         "min_quantity": "0.001",
         "min_notional": 20,
-        "max_leverage": Decimal("150"),
         "margin_init": Decimal("0.01"),
         "margin_maint": Decimal("0.005"),
         "maker_fee": Decimal("0.0002"),
@@ -91,7 +89,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.01",
         "min_quantity": "0.01",
         "min_notional": 5,
-        "max_leverage": Decimal("100"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -106,7 +103,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.01",
         "min_quantity": "0.01",
         "min_notional": 5,
-        "max_leverage": Decimal("75"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -121,7 +117,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.1",
         "min_quantity": "0.1",
         "min_notional": 5,
-        "max_leverage": Decimal("75"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -136,7 +131,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.001",
         "min_quantity": "0.001",
         "min_notional": 5,
-        "max_leverage": Decimal("75"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -151,7 +145,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "1",
         "min_quantity": "1",
         "min_notional": 5,
-        "max_leverage": Decimal("75"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -166,7 +159,6 @@ INSTRUMENT_CONFIGS = {
         "size_increment": "0.01",
         "min_quantity": "0.01",
         "min_notional": 5,
-        "max_leverage": Decimal("75"),
         "margin_init": Decimal("0.02"),
         "margin_maint": Decimal("0.01"),
         "maker_fee": Decimal("0.0002"),
@@ -188,14 +180,6 @@ INTERVAL_TO_AGGREGATION = {
 
 
 def create_instrument(symbol: str) -> CryptoPerpetual:
-    """Create NautilusTrader instrument for a symbol.
-
-    Args:
-        symbol: Trading symbol (e.g., 'BTCUSDT').
-
-    Returns:
-        CryptoPerpetual instrument.
-    """
     config = INSTRUMENT_CONFIGS[symbol]
     quote = Currency.from_str(config["quote"])
 
@@ -227,22 +211,17 @@ def create_instrument(symbol: str) -> CryptoPerpetual:
 
 def klines_to_bars(
     klines: Sequence[sqlite3.Row],
-    instrument_id: InstrumentId,
     bar_type: BarType,
-    size_precision: int = 8,
-    price_precision: int = 2,
+    size_precision: int,
+    price_precision: int,
 ) -> list[Bar]:
     """Convert raw klines to NautilusTrader Bar objects.
 
     Args:
         klines: Sequence of kline rows from archive.
-        instrument_id: NautilusTrader instrument ID.
         bar_type: NautilusTrader bar type.
         size_precision: Decimal places for volume (must match instrument).
-            Default 8 kept for API compatibility; callers should pass
-            instrument.size_precision explicitly for production use.
         price_precision: Decimal places for prices (must match instrument).
-            Default 2; callers should pass instrument.price_precision.
 
     Returns:
         List of Bar objects.
@@ -320,15 +299,9 @@ def aggregate_bars(
             group_key = bar_key
 
         if bar_key != group_key:
-            # Aggregate current group
-            if current_group:
-                aggregated.append(
-                    _aggregate_group(
-                        current_group, target_bar_type, size_precision, price_precision
-                    )
-                )
-
-            # Start new group
+            aggregated.append(
+                _aggregate_group(current_group, target_bar_type, size_precision, price_precision)
+            )
             current_group = [bar]
             group_key = bar_key
         else:
@@ -379,7 +352,6 @@ def _aggregate_group(
         return Price.from_str(f"{float(p):.{price_precision}f}")
 
     if len(bars) == 1:
-        # Fast path: single bar, no aggregation needed
         return Bar(
             bar_type=bar_type,
             open=_fmt_price(first.open),
@@ -391,7 +363,6 @@ def _aggregate_group(
             ts_init=first.ts_init,
         )
 
-    # Single-pass OHLCV computation
     high_price = first.high
     low_price = first.low
     total_volume = float(first.volume)
@@ -512,11 +483,6 @@ class CatalogManager:
     """Manager for NautilusTrader ParquetDataCatalog."""
 
     def __init__(self, catalog_path: Path | None = None) -> None:
-        """Initialize catalog manager.
-
-        Args:
-            catalog_path: Path to catalog directory. Uses default if not specified.
-        """
         self._catalog_path = catalog_path or DEFAULT_CATALOG_PATH
         self._catalog: ParquetDataCatalog | None = None
         self._catalog_lock = threading.Lock()
@@ -649,25 +615,10 @@ class CatalogManager:
 
         self.catalog.write_data(valid_bars)
 
-    def get_instruments(self) -> list[CryptoPerpetual]:
-        """Get all perpetuals from catalog (the only class it stores); a failed read raises.
-
-        Returns:
-            List of instruments.
-        """
-        return read_instruments(self.catalog.path)
-
     def get_bar_count(self, symbol: str, interval: str) -> int:
         """Get count of bars for a symbol and interval.
 
         Uses parquet metadata to count rows without loading data into RAM.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-
-        Returns:
-            Number of bars.
         """
         bar_type = get_bar_type(symbol, interval)
         bar_dir = self._catalog_path / "data" / "bar" / str(bar_type)
@@ -695,14 +646,7 @@ class CatalogManager:
     ) -> list[Bar]:
         """Get bars for a symbol and interval with optional date filtering.
 
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            start: Start datetime (inclusive).
-            end: End datetime (inclusive).
-
-        Returns:
-            List of Bar objects.
+        ``start`` and ``end`` are inclusive.
         """
         bar_type = get_bar_type(symbol, interval)
         return self.catalog.bars(
@@ -715,13 +659,6 @@ class CatalogManager:
         """Get date range of bars for a symbol and interval.
 
         Uses parquet metadata statistics to avoid loading data into RAM.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-
-        Returns:
-            (start_datetime, end_datetime) or None if no data.
         """
         bar_type = get_bar_type(symbol, interval)
         bar_dir = self._catalog_path / "data" / "bar" / str(bar_type)

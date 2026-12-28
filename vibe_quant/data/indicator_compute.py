@@ -97,8 +97,6 @@ def _make_display_label(indicator_type: str, output_name: str, params: dict[str,
 
 def _safe_value(v: Any) -> float | None:
     """Convert to float or None for NaN/inf."""
-    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
-        return None
     try:
         f = float(v)
         if math.isnan(f) or math.isinf(f):

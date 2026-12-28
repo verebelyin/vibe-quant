@@ -25,31 +25,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Environment variable for private key
 ENV_ETHEREAL_PRIVATE_KEY = "ETHEREAL_PRIVATE_KEY"
 
-# Ethereal API endpoints
 ETHEREAL_TESTNET_API = "https://api.etherealtest.net"
 ETHEREAL_MAINNET_API = "https://api.ethereal.trade"
 
-# Testnet chain ID
 ETHEREAL_TESTNET_CHAIN_ID = 11155111  # Sepolia
 ETHEREAL_MAINNET_CHAIN_ID = 1  # Ethereum mainnet
 
-# EIP-712 domain separator for Ethereal
 ETHEREAL_EIP712_DOMAIN_NAME = "Ethereal"
 ETHEREAL_EIP712_DOMAIN_VERSION = "1"
 
 
 class ConfigurationError(Exception):
-    """Error in Ethereal configuration."""
-
     pass
 
 
 class EtherealAPIError(Exception):
-    """Error from Ethereal API."""
-
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -63,15 +55,11 @@ class OrderSide(IntEnum):
 
 
 class OrderType(StrEnum):
-    """Order type enum."""
-
     MARKET = "market"
     LIMIT = "limit"
 
 
 class OrderStatus(StrEnum):
-    """Order status enum."""
-
     PENDING = "pending"
     OPEN = "open"
     FILLED = "filled"
@@ -146,19 +134,6 @@ class EtherealOrder:
 
 @dataclass(frozen=True)
 class Fill:
-    """Execution fill from Ethereal.
-
-    Attributes:
-        fill_id: Unique fill identifier.
-        order_id: Parent order ID.
-        symbol: Trading pair.
-        side: Buy or sell.
-        quantity: Filled quantity.
-        price: Execution price.
-        fee: Fee paid.
-        timestamp: Fill timestamp.
-    """
-
     fill_id: str
     order_id: str
     symbol: str
@@ -205,25 +180,15 @@ class EtherealConfig:
 
     @property
     def api_base(self) -> str:
-        """Get API base URL."""
         return ETHEREAL_TESTNET_API if self.testnet else ETHEREAL_MAINNET_API
 
     @property
     def chain_id(self) -> int:
-        """Get chain ID."""
         return ETHEREAL_TESTNET_CHAIN_ID if self.testnet else ETHEREAL_MAINNET_CHAIN_ID
 
 
 @dataclass
 class OrderResult:
-    """Result of order placement.
-
-    Attributes:
-        order_id: Server-assigned order ID.
-        client_order_id: Client-assigned ID (if provided).
-        status: Order status.
-    """
-
     order_id: str
     client_order_id: str | None
     status: OrderStatus
@@ -254,7 +219,6 @@ class EIP712OrderData:
     reduce_only: bool
 
     def to_message_data(self) -> dict[str, object]:
-        """Convert to EIP-712 message data dict."""
         return {
             "symbol": self.symbol,
             "side": self.side,
@@ -267,7 +231,6 @@ class EIP712OrderData:
         }
 
 
-# EIP-712 type definitions for Ethereal orders
 EIP712_ORDER_TYPES: dict[str, list[dict[str, str]]] = {
     "Order": [
         {"name": "symbol", "type": "string"},
@@ -283,7 +246,6 @@ EIP712_ORDER_TYPES: dict[str, list[dict[str, str]]] = {
 
 
 def generate_nonce() -> int:
-    """Generate unique nonce using timestamp + random bits."""
     ts = time.time_ns() // 1_000_000  # ms precision
     random_bits = int.from_bytes(secrets.token_bytes(4))
     return (ts << 32) | random_bits
@@ -350,24 +312,14 @@ class EtherealExecutionClient:
 
     @classmethod
     def from_env(cls, testnet: bool = True) -> EtherealExecutionClient:
-        """Create client from environment variables.
-
-        Args:
-            testnet: Use testnet API.
-
-        Returns:
-            EtherealExecutionClient instance.
-        """
         return cls(EtherealConfig.from_env(testnet=testnet))
 
     @property
     def wallet_address(self) -> str:
-        """Get wallet address derived from private key."""
         account = Account.from_key(self.config.private_key)
         return str(account.address)
 
     async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create async HTTP client."""
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 base_url=self.config.api_base,
@@ -380,19 +332,9 @@ class EtherealExecutionClient:
         order: EtherealOrder,
         expiry: int | None = None,
     ) -> EIP712OrderData:
-        """Prepare order data for signing.
-
-        Args:
-            order: Order to prepare.
-            expiry: Optional expiration timestamp.
-
-        Returns:
-            EIP712OrderData ready for signing.
-        """
         self._nonce_counter += 1
         nonce = generate_nonce() + self._nonce_counter
 
-        # Default expiry: 1 hour from now
         if expiry is None:
             expiry = int(time.time()) + 3600
 
@@ -468,7 +410,6 @@ class EtherealExecutionClient:
         Raises:
             EtherealAPIError: If cancellation fails.
         """
-        # Sign cancellation request
         cancel_nonce = generate_nonce()
         cancel_message = {
             "action": "cancel",
@@ -617,7 +558,6 @@ class EtherealExecutionClient:
             raise EtherealAPIError(f"Request failed: {e}") from e
 
     async def close(self) -> None:
-        """Close HTTP client."""
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
             self._client = None

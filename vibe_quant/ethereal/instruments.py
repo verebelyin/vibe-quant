@@ -13,32 +13,14 @@ from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.instruments import CryptoPerpetual
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 
-# Ethereal venue identifier
 ETHEREAL_VENUE = Venue("ETHEREAL")
 
 # USDe settlement currency (yield-bearing stablecoin)
 USDE = Currency.from_str("USDE")
 
-# Funding interval: 1 hour = 3600 seconds (vs Binance 8 hours)
-ETHEREAL_FUNDING_INTERVAL_SECS = 3600
-
 
 @dataclass(frozen=True)
 class EtherealInstrumentConfig:
-    """Configuration for an Ethereal perpetual instrument.
-
-    Attributes:
-        symbol: Trading symbol (e.g., "BTCUSD").
-        base_currency: Base currency code (e.g., "BTC").
-        max_leverage: Maximum allowed leverage (e.g., 20 for 20x).
-        price_precision: Number of decimal places for price.
-        size_precision: Number of decimal places for size.
-        price_increment: Minimum price tick size.
-        size_increment: Minimum size increment (lot size).
-        maker_fee: Maker fee rate (0% for Ethereal).
-        taker_fee: Taker fee rate (0.03% for Ethereal).
-    """
-
     symbol: str
     base_currency: str
     max_leverage: int
@@ -50,7 +32,6 @@ class EtherealInstrumentConfig:
     taker_fee: Decimal = Decimal("0.0003")  # 0.03%
 
 
-# Instrument configurations for Ethereal perpetuals
 ETHEREAL_INSTRUMENT_CONFIGS: dict[str, EtherealInstrumentConfig] = {
     "BTCUSD": EtherealInstrumentConfig(
         symbol="BTCUSD",
@@ -83,21 +64,8 @@ ETHEREAL_INSTRUMENT_CONFIGS: dict[str, EtherealInstrumentConfig] = {
 
 
 def create_ethereal_instrument(symbol: str) -> CryptoPerpetual:
-    """Create NautilusTrader CryptoPerpetual for an Ethereal symbol.
-
-    Args:
-        symbol: Trading symbol (e.g., "BTCUSD", "ETHUSD", "SOLUSD").
-
-    Returns:
-        CryptoPerpetual instrument configured for Ethereal.
-
-    Raises:
-        KeyError: If symbol is not a valid Ethereal instrument.
-    """
     config = ETHEREAL_INSTRUMENT_CONFIGS[symbol]
 
-    # Calculate margin requirements from leverage
-    # margin_init = 1 / max_leverage
     margin_init = Decimal(1) / Decimal(config.max_leverage)
     # margin_maint ~= 50% of initial margin
     margin_maint = margin_init / Decimal(2)
@@ -128,48 +96,5 @@ def create_ethereal_instrument(symbol: str) -> CryptoPerpetual:
     )
 
 
-def get_ethereal_instrument(symbol: str) -> CryptoPerpetual:
-    """Get Ethereal instrument by symbol.
-
-    Convenience alias for create_ethereal_instrument.
-
-    Args:
-        symbol: Trading symbol (e.g., "BTCUSD").
-
-    Returns:
-        CryptoPerpetual instrument.
-    """
-    return create_ethereal_instrument(symbol)
-
-
-def get_all_ethereal_instruments() -> dict[str, CryptoPerpetual]:
-    """Get all Ethereal instruments.
-
-    Returns:
-        Dictionary mapping symbol to CryptoPerpetual.
-    """
-    return {sym: create_ethereal_instrument(sym) for sym in ETHEREAL_INSTRUMENT_CONFIGS}
-
-
-def get_max_leverage(symbol: str) -> int:
-    """Get maximum leverage for an Ethereal symbol.
-
-    Args:
-        symbol: Trading symbol.
-
-    Returns:
-        Maximum leverage (e.g., 20 for BTC/ETH, 10 for SOL).
-
-    Raises:
-        KeyError: If symbol not found.
-    """
-    return ETHEREAL_INSTRUMENT_CONFIGS[symbol].max_leverage
-
-
 def get_ethereal_symbols() -> list[str]:
-    """Get list of all Ethereal trading symbols.
-
-    Returns:
-        List of symbols ["BTCUSD", "ETHUSD", "SOLUSD"].
-    """
     return list(ETHEREAL_INSTRUMENT_CONFIGS.keys())

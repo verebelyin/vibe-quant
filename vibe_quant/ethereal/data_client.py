@@ -31,7 +31,6 @@ class EtherealChannel(StrEnum):
     FUNDING_RATE = "FundingRate"
 
 
-# Ethereal WebSocket endpoints
 ETHEREAL_TESTNET_WS = "wss://ws.etherealtest.net"
 ETHEREAL_MAINNET_WS = "wss://ws.ethereal.trade"
 
@@ -42,7 +41,6 @@ SYMBOL_MAP = {
     "SOL-USD": "SOLUSD",
 }
 
-# Reverse mapping
 SYMBOL_MAP_REVERSE = {v: k for k, v in SYMBOL_MAP.items()}
 
 
@@ -65,15 +63,6 @@ class BookDepthUpdate:
 
 @dataclass
 class MarketPriceUpdate:
-    """Normalized market price (last trade) update.
-
-    Attributes:
-        symbol: Normalized symbol.
-        timestamp: Update timestamp.
-        price: Last trade price.
-        size: Last trade size.
-    """
-
     symbol: str
     timestamp: datetime
     price: Decimal
@@ -82,16 +71,6 @@ class MarketPriceUpdate:
 
 @dataclass
 class FundingRateUpdate:
-    """Normalized funding rate update.
-
-    Attributes:
-        symbol: Normalized symbol.
-        timestamp: Update timestamp.
-        funding_rate: Current funding rate.
-        mark_price: Current mark price.
-        next_funding_time: Next funding settlement time.
-    """
-
     symbol: str
     timestamp: datetime
     funding_rate: Decimal
@@ -99,7 +78,6 @@ class FundingRateUpdate:
     next_funding_time: datetime | None
 
 
-# Callback type aliases
 BookDepthCallback = Callable[[BookDepthUpdate], None]
 MarketPriceCallback = Callable[[MarketPriceUpdate], None]
 FundingRateCallback = Callable[[FundingRateUpdate], None]
@@ -107,8 +85,6 @@ FundingRateCallback = Callable[[FundingRateUpdate], None]
 
 @dataclass
 class SubscriptionState:
-    """Internal state for a symbol subscription."""
-
     symbol: str
     channels: set[EtherealChannel] = field(default_factory=set)
     book_depth_callback: BookDepthCallback | None = None
@@ -163,12 +139,10 @@ class EtherealDataClient:
 
     @property
     def connected(self) -> bool:
-        """Return True if connected to WebSocket."""
         return self._connected
 
     @property
     def testnet(self) -> bool:
-        """Return True if using testnet endpoint."""
         return self._testnet
 
     async def __aenter__(self) -> EtherealDataClient:
@@ -217,7 +191,6 @@ class EtherealDataClient:
             raise ConnectionError(f"Failed to connect to Ethereal: {e}") from e
 
     async def disconnect(self) -> None:
-        """Disconnect from Ethereal WebSocket."""
         self._shutdown_event.set()
 
         if self._reconnect_task is not None:
@@ -237,7 +210,6 @@ class EtherealDataClient:
         logger.info("Disconnected from Ethereal WebSocket")
 
     def _register_handlers(self) -> None:
-        """Register Socket.IO event handlers."""
         if self._sio is None:
             return
 
@@ -308,7 +280,6 @@ class EtherealDataClient:
                 continue
 
     async def _resubscribe_all(self) -> None:
-        """Resubscribe to all previous subscriptions after reconnect."""
         for state in self._subscriptions.values():
             try:
                 await self._send_subscribe(state.symbol, state.channels)
@@ -347,7 +318,6 @@ class EtherealDataClient:
         if symbol not in SYMBOL_MAP_REVERSE:
             raise ValueError(f"Unsupported symbol: {symbol}")
 
-        # Create or update subscription state
         if symbol not in self._subscriptions:
             self._subscriptions[symbol] = SubscriptionState(symbol=symbol)
 
@@ -368,7 +338,6 @@ class EtherealDataClient:
         symbol: str,
         channels: set[EtherealChannel],
     ) -> None:
-        """Send subscription request to server."""
         if self._sio is None:
             return
 
@@ -382,11 +351,6 @@ class EtherealDataClient:
             logger.debug("Subscribed to %s:%s", channel.value, ethereal_symbol)
 
     async def unsubscribe(self, symbol: str) -> None:
-        """Unsubscribe from all channels for a symbol.
-
-        Args:
-            symbol: Normalized symbol to unsubscribe.
-        """
         if symbol not in self._subscriptions:
             return
 
@@ -395,9 +359,7 @@ class EtherealDataClient:
         if self._sio is None or not self._connected:
             return
 
-        ethereal_symbol = SYMBOL_MAP_REVERSE.get(symbol)
-        if ethereal_symbol is None:
-            return
+        ethereal_symbol = SYMBOL_MAP_REVERSE[symbol]
 
         for channel in state.channels:
             try:
@@ -409,59 +371,51 @@ class EtherealDataClient:
             except Exception as e:
                 logger.warning("Error unsubscribing from %s: %s", channel.value, e)
 
-    async def _handle_book_depth(self, data: dict[str, Any]) -> None:
-        """Handle BookDepth message."""
+    def _dispatch[T](
+        self,
+        label: str,
+        data: dict[str, Any],
+        callback_of: Callable[[SubscriptionState], Callable[[T], None] | None],
+        normalize: Callable[[dict[str, Any], str], T],
+    ) -> None:
+        """Normalize *data* and invoke the subscribed callback, logging any error."""
         try:
-            ethereal_symbol = data.get("symbol", "")
-            symbol = SYMBOL_MAP.get(ethereal_symbol)
-
+            symbol = SYMBOL_MAP.get(data.get("symbol", ""))
             if symbol is None or symbol not in self._subscriptions:
                 return
-
-            state = self._subscriptions[symbol]
-            if state.book_depth_callback is None:
+            callback = callback_of(self._subscriptions[symbol])
+            if callback is None:
                 return
-
-            update = self._normalize_book_depth(data, symbol)
-            state.book_depth_callback(update)
+            callback(normalize(data, symbol))
         except Exception as e:
-            logger.error("Error handling BookDepth: %s", e)
+            logger.error("Error handling %s: %s", label, e)
+
+    async def _handle_book_depth(self, data: dict[str, Any]) -> None:
+        """Handle BookDepth message."""
+        self._dispatch(
+            "BookDepth",
+            data,
+            lambda state: state.book_depth_callback,
+            self._normalize_book_depth,
+        )
 
     async def _handle_market_price(self, data: dict[str, Any]) -> None:
         """Handle MarketPrice message."""
-        try:
-            ethereal_symbol = data.get("symbol", "")
-            symbol = SYMBOL_MAP.get(ethereal_symbol)
-
-            if symbol is None or symbol not in self._subscriptions:
-                return
-
-            state = self._subscriptions[symbol]
-            if state.market_price_callback is None:
-                return
-
-            update = self._normalize_market_price(data, symbol)
-            state.market_price_callback(update)
-        except Exception as e:
-            logger.error("Error handling MarketPrice: %s", e)
+        self._dispatch(
+            "MarketPrice",
+            data,
+            lambda state: state.market_price_callback,
+            self._normalize_market_price,
+        )
 
     async def _handle_funding_rate(self, data: dict[str, Any]) -> None:
         """Handle FundingRate message."""
-        try:
-            ethereal_symbol = data.get("symbol", "")
-            symbol = SYMBOL_MAP.get(ethereal_symbol)
-
-            if symbol is None or symbol not in self._subscriptions:
-                return
-
-            state = self._subscriptions[symbol]
-            if state.funding_rate_callback is None:
-                return
-
-            update = self._normalize_funding_rate(data, symbol)
-            state.funding_rate_callback(update)
-        except Exception as e:
-            logger.error("Error handling FundingRate: %s", e)
+        self._dispatch(
+            "FundingRate",
+            data,
+            lambda state: state.funding_rate_callback,
+            self._normalize_funding_rate,
+        )
 
     def _normalize_book_depth(
         self,
@@ -547,27 +501,3 @@ class EtherealDataClient:
             mark_price=Decimal(str(data.get("markPrice", "0"))),
             next_funding_time=next_funding_time,
         )
-
-
-def normalize_symbol(ethereal_symbol: str) -> str | None:
-    """Convert Ethereal symbol format to normalized format.
-
-    Args:
-        ethereal_symbol: Ethereal format symbol (e.g., "BTC-USD").
-
-    Returns:
-        Normalized symbol (e.g., "BTCUSD") or None if not found.
-    """
-    return SYMBOL_MAP.get(ethereal_symbol)
-
-
-def to_ethereal_symbol(normalized_symbol: str) -> str | None:
-    """Convert normalized symbol to Ethereal format.
-
-    Args:
-        normalized_symbol: Normalized symbol (e.g., "BTCUSD").
-
-    Returns:
-        Ethereal format symbol (e.g., "BTC-USD") or None if not found.
-    """
-    return SYMBOL_MAP_REVERSE.get(normalized_symbol)

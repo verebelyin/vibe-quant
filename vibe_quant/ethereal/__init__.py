@@ -15,8 +15,6 @@ from vibe_quant.ethereal.data_client import (
     MarketPriceCallback,
     MarketPriceUpdate,
     SubscriptionState,
-    normalize_symbol,
-    to_ethereal_symbol,
 )
 from vibe_quant.ethereal.execution_client import (
     ConfigurationError,
@@ -45,16 +43,12 @@ from vibe_quant.ethereal.ingestion import (
     klines_to_bars,
 )
 from vibe_quant.ethereal.instruments import (
-    ETHEREAL_FUNDING_INTERVAL_SECS,
     ETHEREAL_INSTRUMENT_CONFIGS,
     ETHEREAL_VENUE,
     USDE,
     EtherealInstrumentConfig,
     create_ethereal_instrument,
-    get_all_ethereal_instruments,
-    get_ethereal_instrument,
     get_ethereal_symbols,
-    get_max_leverage,
 )
 from vibe_quant.ethereal.venue import (
     ETHEREAL_FUNDING_INTERVAL,
@@ -63,9 +57,6 @@ from vibe_quant.ethereal.venue import (
     ETHEREAL_TAKER_FEE,
     EtherealLatencyPreset,
     EtherealVenueConfig,
-    get_ethereal_latency_model,
-    get_ethereal_venue_for_backtesting,
-    get_ethereal_venue_for_paper_trading,
 )
 
 __all__ = [
@@ -95,8 +86,6 @@ __all__ = [
     "MarketPriceCallback",
     "MarketPriceUpdate",
     "SubscriptionState",
-    "normalize_symbol",
-    "to_ethereal_symbol",
     # Execution Client
     "ConfigurationError",
     "EIP712OrderData",
@@ -111,16 +100,12 @@ __all__ = [
     "OrderType",
     "sign_order",
     # Instruments
-    "ETHEREAL_FUNDING_INTERVAL_SECS",
     "ETHEREAL_INSTRUMENT_CONFIGS",
     "ETHEREAL_VENUE",
     "USDE",
     "EtherealInstrumentConfig",
     "create_ethereal_instrument",
-    "get_all_ethereal_instruments",
-    "get_ethereal_instrument",
     "get_ethereal_symbols",
-    "get_max_leverage",
     # Venue
     "ETHEREAL_FUNDING_INTERVAL",
     "ETHEREAL_LATENCY_PRESETS",
@@ -128,7 +113,4 @@ __all__ = [
     "ETHEREAL_TAKER_FEE",
     "EtherealLatencyPreset",
     "EtherealVenueConfig",
-    "get_ethereal_latency_model",
-    "get_ethereal_venue_for_backtesting",
-    "get_ethereal_venue_for_paper_trading",
 ]

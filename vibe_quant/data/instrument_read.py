@@ -28,11 +28,7 @@ def _parquet_files(perp_dir: Path, instrument_id: str | None) -> list[str]:
 
     if not perp_dir.is_dir():
         return []
-    names = (
-        sorted(os.listdir(perp_dir))
-        if instrument_id is None
-        else [urisafe_identifier(instrument_id)]
-    )
+    names = os.listdir(perp_dir) if instrument_id is None else [urisafe_identifier(instrument_id)]
     files: list[str] = []
     for name in names:
         sub = perp_dir / name

@@ -35,15 +35,12 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
-# Ethereal archive base URL
 ETHEREAL_ARCHIVE_BASE = "https://archive.ethereal.trade"
 
-# Supported timeframes
 ETHEREAL_TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"]
 
-# Bar aggregation mapping
 TIMEFRAME_TO_AGGREGATION: dict[str, tuple[int, BarAggregation]] = {
     "1m": (1, BarAggregation.MINUTE),
     "5m": (5, BarAggregation.MINUTE),
@@ -53,8 +50,83 @@ TIMEFRAME_TO_AGGREGATION: dict[str, tuple[int, BarAggregation]] = {
     "1d": (1, BarAggregation.DAY),
 }
 
-# Default catalog path
 DEFAULT_CATALOG_PATH = Path("data/catalog")
+
+
+def _download_month_rows[T](
+    source: str,
+    filename_of: Callable[[int, int], str],
+    url_prefix: str,
+    start_date: datetime,
+    end_date: datetime,
+    timeout: float,
+    parse_row: Callable[[list[str], int], T],
+) -> list[T]:
+    """Fetch month CSV zips, keeping rows whose first column is inside the date range."""
+    rows: list[T] = []
+    start_ms = int(start_date.timestamp() * 1000)
+    end_ms = int(end_date.timestamp() * 1000)
+
+    with httpx.Client(timeout=timeout) as client:
+        for year, month in generate_month_range(start_date, end_date):
+            filename = filename_of(year, month)
+            url = f"{url_prefix}/{filename}"
+
+            try:
+                response = client.get(url)
+                if response.status_code == 404:
+                    continue
+                response.raise_for_status()
+
+                with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+                    csv_filename = filename.replace(".zip", "")
+                    with zf.open(csv_filename) as f:
+                        reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8"))
+                        for row in reader:
+                            if not row[0].isdigit():
+                                continue
+                            stamp = int(row[0])
+                            if start_ms <= stamp <= end_ms:
+                                rows.append(parse_row(row, stamp))
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "HTTP %d downloading %s%d-%02d: %s",
+                    exc.response.status_code,
+                    source,
+                    year,
+                    month,
+                    exc,
+                )
+                continue
+            except Exception:
+                logger.exception("Unexpected error downloading %s%d-%02d", source, year, month)
+                continue
+    return rows
+
+
+def _parse_bar_row(row: list[str], open_time: int) -> tuple[Any, ...]:
+    # Ethereal kline format:
+    # open_time,open,high,low,close,volume,close_time,quote_volume,trade_count
+    return (
+        open_time,  # open_time (ms)
+        float(row[1]),  # open
+        float(row[2]),  # high
+        float(row[3]),  # low
+        float(row[4]),  # close
+        float(row[5]),  # volume
+        int(row[6]),  # close_time (ms)
+        float(row[7]) if len(row) > 7 else 0.0,
+        int(row[8]) if len(row) > 8 else 0,
+    )
+
+
+def _parse_funding_row(row: list[str], funding_time: int) -> tuple[Any, ...]:
+    # Ethereal funding format: funding_time,funding_rate,mark_price
+    return (
+        funding_time,  # funding_time (ms)
+        float(row[1]),  # funding_rate
+        float(row[2]) if len(row) > 2 else 0.0,
+    )
 
 
 def download_bars(
@@ -81,71 +153,15 @@ def download_bars(
         msg = f"Unsupported timeframe: {timeframe}. Supported: {ETHEREAL_TIMEFRAMES}"
         raise ValueError(msg)
 
-    all_klines: list[tuple[Any, ...]] = []
-    start_ms = int(start_date.timestamp() * 1000)
-    end_ms = int(end_date.timestamp() * 1000)
-
-    # Download by month chunks
-    with httpx.Client(timeout=timeout) as client:
-        for year, month in generate_month_range(start_date, end_date):
-            # Format: ETHUSD-1m-2024-01.csv.zip
-            filename = f"{symbol}-{timeframe}-{year}-{month:02d}.csv.zip"
-            url = f"{ETHEREAL_ARCHIVE_BASE}/klines/{symbol}/{timeframe}/{filename}"
-
-            try:
-                response = client.get(url)
-                if response.status_code == 404:
-                    continue
-                response.raise_for_status()
-
-                # Extract CSV from ZIP
-                with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-                    csv_filename = filename.replace(".zip", "")
-                    with zf.open(csv_filename) as f:
-                        reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8"))
-                        for row in reader:
-                            # Skip header if present
-                            if row[0] == "open_time" or not row[0].isdigit():
-                                continue
-                            # Ethereal kline format:
-                            # open_time,open,high,low,close,volume,close_time,quote_volume,trade_count
-                            open_time = int(row[0])
-                            # Filter by date range
-                            if start_ms <= open_time <= end_ms:
-                                kline = (
-                                    open_time,  # open_time (ms)
-                                    float(row[1]),  # open
-                                    float(row[2]),  # high
-                                    float(row[3]),  # low
-                                    float(row[4]),  # close
-                                    float(row[5]),  # volume
-                                    int(row[6]),  # close_time (ms)
-                                    float(row[7]) if len(row) > 7 else 0.0,
-                                    int(row[8]) if len(row) > 8 else 0,
-                                )
-                                all_klines.append(kline)
-            except httpx.HTTPStatusError as exc:
-                logger.warning(
-                    "HTTP %d downloading bars %s %s/%d-%02d: %s",
-                    exc.response.status_code,
-                    symbol,
-                    timeframe,
-                    year,
-                    month,
-                    exc,
-                )
-                continue
-            except Exception:
-                logger.exception(
-                    "Unexpected error downloading bars %s %s/%s-%02d",
-                    symbol,
-                    timeframe,
-                    year,
-                    month,
-                )
-                continue
-
-    # Sort by open_time
+    all_klines = _download_month_rows(
+        source=f"bars {symbol} {timeframe}/",
+        filename_of=lambda year, month: f"{symbol}-{timeframe}-{year}-{month:02d}.csv.zip",
+        url_prefix=f"{ETHEREAL_ARCHIVE_BASE}/klines/{symbol}/{timeframe}",
+        start_date=start_date,
+        end_date=end_date,
+        timeout=timeout,
+        parse_row=_parse_bar_row,
+    )
     all_klines.sort(key=lambda x: x[0])
     return all_klines
 
@@ -169,71 +185,20 @@ def download_funding_rates(
     Returns:
         List of (funding_time, funding_rate, mark_price) tuples.
     """
-    all_rates: list[tuple[Any, ...]] = []
-    start_ms = int(start_date.timestamp() * 1000)
-    end_ms = int(end_date.timestamp() * 1000)
-
-    # Download by month chunks
-    with httpx.Client(timeout=timeout) as client:
-        for year, month in generate_month_range(start_date, end_date):
-            filename = f"{symbol}-funding-{year}-{month:02d}.csv.zip"
-            url = f"{ETHEREAL_ARCHIVE_BASE}/funding/{symbol}/{filename}"
-
-            try:
-                response = client.get(url)
-                if response.status_code == 404:
-                    continue
-                response.raise_for_status()
-
-                with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-                    csv_filename = filename.replace(".zip", "")
-                    with zf.open(csv_filename) as f:
-                        reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8"))
-                        for row in reader:
-                            # Skip header
-                            if row[0] == "funding_time" or not row[0].isdigit():
-                                continue
-                            # Ethereal funding format:
-                            # funding_time,funding_rate,mark_price
-                            funding_time = int(row[0])
-                            # Filter by date range
-                            if start_ms <= funding_time <= end_ms:
-                                rate = (
-                                    funding_time,  # funding_time (ms)
-                                    float(row[1]),  # funding_rate
-                                    float(row[2]) if len(row) > 2 else 0.0,
-                                )
-                                all_rates.append(rate)
-            except httpx.HTTPStatusError as exc:
-                logger.warning(
-                    "HTTP %d downloading funding %s %d-%02d: %s",
-                    exc.response.status_code,
-                    symbol,
-                    year,
-                    month,
-                    exc,
-                )
-                continue
-            except Exception:
-                logger.exception(
-                    "Unexpected error downloading funding %s %s/%s-%02d", symbol, year, month
-                )
-                continue
-
+    all_rates = _download_month_rows(
+        source=f"funding {symbol} ",
+        filename_of=lambda year, month: f"{symbol}-funding-{year}-{month:02d}.csv.zip",
+        url_prefix=f"{ETHEREAL_ARCHIVE_BASE}/funding/{symbol}",
+        start_date=start_date,
+        end_date=end_date,
+        timeout=timeout,
+        parse_row=_parse_funding_row,
+    )
     all_rates.sort(key=lambda x: x[0])
     return all_rates
 
 
 def get_ethereal_bar_type(symbol: str, timeframe: str) -> BarType:
-    """Get NautilusTrader BarType for Ethereal symbol and timeframe.
-
-    Args:
-        symbol: Trading symbol (e.g., 'ETHUSD').
-        timeframe: Timeframe (e.g., '1m', '1h').
-
-    Returns:
-        NautilusTrader BarType.
-    """
     instrument_id = InstrumentId(Symbol(f"{symbol}-PERP"), ETHEREAL_VENUE)
     step, aggregation = TIMEFRAME_TO_AGGREGATION[timeframe]
 
@@ -330,7 +295,6 @@ def archive_to_catalog(
 
         results[symbol] = {}
 
-        # Write instrument using existing create_ethereal_instrument
         instrument = create_ethereal_instrument(symbol)
         catalog.write_data([instrument])
         if verbose:
@@ -508,28 +472,14 @@ def ingest_all_ethereal(
     return results
 
 
-def get_ethereal_status(
-    archive_path: Path | None = None,
-    catalog_path: Path | None = None,
-) -> dict[str, Any]:
-    """Get status of Ethereal data archive and catalog.
-
-    Args:
-        archive_path: Path to archive database.
-        catalog_path: Path to catalog directory.
-
-    Returns:
-        Status dict with symbol info.
-    """
+def get_ethereal_status(archive_path: Path | None = None) -> dict[str, Any]:
     archive = EtherealArchive(archive_path or DEFAULT_ETHEREAL_ARCHIVE_PATH)
-    catalog_path = catalog_path or DEFAULT_CATALOG_PATH
 
     status: dict[str, Any] = {"symbols": {}}
 
     for symbol in archive.get_symbols():
         sym_status: dict[str, Any] = {}
 
-        # Archive info for each timeframe
         for timeframe in ETHEREAL_TIMEFRAMES:
             date_range = archive.get_date_range(symbol, timeframe)
             if date_range:
@@ -544,7 +494,6 @@ def get_ethereal_status(
                     "end": end_dt.isoformat(),
                 }
 
-        # Funding rates info
         funding_rates = archive.get_funding_rates(symbol)
         if funding_rates:
             if "archive" not in sym_status:

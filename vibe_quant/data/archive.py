@@ -161,13 +161,6 @@ CREATE TABLE IF NOT EXISTS raw_dvol (
     PRIMARY KEY(currency, resolution_s, open_time)
 ) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS idx_raw_klines_symbol_time
-    ON raw_klines(symbol, interval, open_time);
-CREATE INDEX IF NOT EXISTS idx_raw_mark_klines_symbol_time
-    ON raw_mark_klines(symbol, interval, open_time);
-CREATE INDEX IF NOT EXISTS idx_raw_funding_symbol_time
-    ON raw_funding_rates(symbol, funding_time);
-
 -- Download session audit log
 CREATE TABLE IF NOT EXISTS download_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,6 +184,9 @@ _DAY_MS = 24 * 60 * 60 * 1000
 
 # Days since the Unix epoch of ``_DAY_MS`` buckets (open_time // _DAY_MS).
 _EPOCH_DATE = date(1970, 1, 1)
+
+# Share of a month's expected bars that counts as covered.
+_MONTH_COVERAGE = 0.9
 
 
 def _month_bounds_ms(year: int, month: int) -> tuple[int, int]:
@@ -241,11 +237,6 @@ class RawDataArchive:
     """SQLite archive for raw downloaded market data."""
 
     def __init__(self, db_path: Path | None = None) -> None:
-        """Initialize archive.
-
-        Args:
-            db_path: Path to archive database. Uses default if not specified.
-        """
         self._db_path = db_path or DEFAULT_ARCHIVE_PATH
         self._conn: sqlite3.Connection | None = None
 
@@ -267,7 +258,6 @@ class RawDataArchive:
         return self._conn
 
     def close(self) -> None:
-        """Close database connection."""
         if self._conn is not None:
             self._conn.close()
             self._conn = None
@@ -312,12 +302,7 @@ class RawDataArchive:
             for k in klines
         ]
 
-        before = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_klines WHERE symbol = ? AND interval = ?",
-            (symbol, interval),
-        ).fetchone()[0]
-
-        self.conn.executemany(
+        cursor = self.conn.executemany(
             """INSERT OR IGNORE INTO raw_klines
                (symbol, interval, open_time, open, high, low, close, volume,
                 close_time, quote_volume, trade_count, taker_buy_volume,
@@ -326,12 +311,7 @@ class RawDataArchive:
             rows,
         )
         self.conn.commit()
-
-        after = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_klines WHERE symbol = ? AND interval = ?",
-            (symbol, interval),
-        ).fetchone()[0]
-        return int(after - before)
+        return cursor.rowcount
 
     def insert_mark_klines(
         self,
@@ -371,24 +351,14 @@ class RawDataArchive:
             for k in klines
         ]
 
-        before = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_mark_klines WHERE symbol = ? AND interval = ?",
-            (symbol, interval),
-        ).fetchone()[0]
-
-        self.conn.executemany(
+        cursor = self.conn.executemany(
             """INSERT OR IGNORE INTO raw_mark_klines
                (symbol, interval, open_time, open, high, low, close, close_time, source)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             rows,
         )
         self.conn.commit()
-
-        after = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_mark_klines WHERE symbol = ? AND interval = ?",
-            (symbol, interval),
-        ).fetchone()[0]
-        return int(after - before)
+        return cursor.rowcount
 
     def insert_funding_rates(
         self,
@@ -396,36 +366,17 @@ class RawDataArchive:
         rates: Iterable[tuple[Any, ...]],
         source: str,
     ) -> int:
-        """Insert funding rate data into archive.
-
-        Args:
-            symbol: Trading symbol (e.g., 'BTCUSDT').
-            rates: Iterable of (funding_time, funding_rate, mark_price) tuples.
-            source: Data source identifier.
-
-        Returns:
-            Number of rows inserted.
-        """
+        """Insert ``(funding_time, funding_rate, mark_price)`` tuples; returns rows inserted."""
         rows = [(symbol, r[0], r[1], r[2] if len(r) > 2 else None, source) for r in rates]
 
-        before = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_funding_rates WHERE symbol = ?",
-            (symbol,),
-        ).fetchone()[0]
-
-        self.conn.executemany(
+        cursor = self.conn.executemany(
             """INSERT OR IGNORE INTO raw_funding_rates
                (symbol, funding_time, funding_rate, mark_price, source)
                VALUES (?, ?, ?, ?, ?)""",
             rows,
         )
         self.conn.commit()
-
-        after = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_funding_rates WHERE symbol = ?",
-            (symbol,),
-        ).fetchone()[0]
-        return int(after - before)
+        return cursor.rowcount
 
     def insert_funding_intervals(
         self,
@@ -448,24 +399,14 @@ class RawDataArchive:
         """
         values = [(symbol, int(r[0]), int(r[1]), source) for r in rows]
 
-        before = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_funding_intervals WHERE symbol = ?",
-            (symbol,),
-        ).fetchone()[0]
-
-        self.conn.executemany(
+        cursor = self.conn.executemany(
             """INSERT OR IGNORE INTO raw_funding_intervals
                (symbol, funding_time, interval_hours, source)
                VALUES (?, ?, ?, ?)""",
             values,
         )
         self.conn.commit()
-
-        after = self.conn.execute(
-            "SELECT COUNT(*) FROM raw_funding_intervals WHERE symbol = ?",
-            (symbol,),
-        ).fetchone()[0]
-        return int(after - before)
+        return cursor.rowcount
 
     def get_funding_intervals(self, symbol: str) -> dict[int, int]:
         """Get archived funding intervals for a symbol.
@@ -602,7 +543,7 @@ class RawDataArchive:
             "SELECT COUNT(*), MIN(create_time), MAX(create_time) FROM raw_metrics WHERE symbol = ?",
             (symbol,),
         ).fetchone()
-        if row is None or not row[0]:
+        if not row[0]:
             return None
         return int(row[0]), int(row[1]), int(row[2])
 
@@ -662,17 +603,7 @@ class RawDataArchive:
         start_time: int | None = None,
         end_time: int | None = None,
     ) -> list[sqlite3.Row]:
-        """Get klines from archive.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            start_time: Start timestamp (ms), inclusive.
-            end_time: End timestamp (ms), inclusive.
-
-        Returns:
-            List of kline rows.
-        """
+        """Klines, oldest first; ``start_time``/``end_time`` are inclusive ms bounds."""
         query = "SELECT * FROM raw_klines WHERE symbol = ? AND interval = ?"
         params: list[Any] = [symbol, interval]
 
@@ -686,65 +617,23 @@ class RawDataArchive:
         query += " ORDER BY open_time"
         return list(self.conn.execute(query, params))
 
-    def get_mark_klines(
-        self,
-        symbol: str,
-        interval: str,
-        start_ms: int | None = None,
-        end_ms: int | None = None,
-    ) -> list[sqlite3.Row]:
-        """Get mark-price klines from the archive, oldest first.
+    def get_mark_klines(self, symbol: str, interval: str) -> list[sqlite3.Row]:
+        """Mark-price klines, oldest first."""
+        return list(
+            self.conn.execute(
+                "SELECT * FROM raw_mark_klines WHERE symbol = ? AND interval = ? ORDER BY open_time",
+                (symbol, interval),
+            )
+        )
 
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            start_ms: Start timestamp (ms), inclusive.
-            end_ms: End timestamp (ms), inclusive.
-
-        Returns:
-            List of mark kline rows ordered by open_time.
-        """
-        query = "SELECT * FROM raw_mark_klines WHERE symbol = ? AND interval = ?"
-        params: list[Any] = [symbol, interval]
-
-        if start_ms is not None:
-            query += " AND open_time >= ?"
-            params.append(start_ms)
-        if end_ms is not None:
-            query += " AND open_time <= ?"
-            params.append(end_ms)
-
-        query += " ORDER BY open_time"
-        return list(self.conn.execute(query, params))
-
-    def get_funding_rates(
-        self,
-        symbol: str,
-        start_time: int | None = None,
-        end_time: int | None = None,
-    ) -> list[sqlite3.Row]:
-        """Get funding rates from archive.
-
-        Args:
-            symbol: Trading symbol.
-            start_time: Start timestamp (ms), inclusive.
-            end_time: End timestamp (ms), inclusive.
-
-        Returns:
-            List of funding rate rows.
-        """
-        query = "SELECT * FROM raw_funding_rates WHERE symbol = ?"
-        params: list[Any] = [symbol]
-
-        if start_time is not None:
-            query += " AND funding_time >= ?"
-            params.append(start_time)
-        if end_time is not None:
-            query += " AND funding_time <= ?"
-            params.append(end_time)
-
-        query += " ORDER BY funding_time"
-        return list(self.conn.execute(query, params))
+    def get_funding_rates(self, symbol: str) -> list[sqlite3.Row]:
+        """Funding rates, oldest first."""
+        return list(
+            self.conn.execute(
+                "SELECT * FROM raw_funding_rates WHERE symbol = ? ORDER BY funding_time",
+                (symbol,),
+            )
+        )
 
     def get_funding_range(self, symbol: str) -> tuple[int, int, int] | None:
         """``(count, min funding_time, max funding_time)``, None when none archived."""
@@ -753,7 +642,7 @@ class RawDataArchive:
             "WHERE symbol = ?",
             (symbol,),
         ).fetchone()
-        if row is None or not row[0]:
+        if not row[0]:
             return None
         return int(row[0]), int(row[1]), int(row[2])
 
@@ -801,37 +690,21 @@ class RawDataArchive:
         return days
 
     def get_date_range(self, symbol: str, interval: str) -> tuple[int, int] | None:
-        """Get the date range of stored klines.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-
-        Returns:
-            (min_open_time, max_open_time) tuple or None if no data.
-        """
-        row = self.conn.execute(
-            """SELECT MIN(open_time), MAX(open_time) FROM raw_klines
-               WHERE symbol = ? AND interval = ?""",
-            (symbol, interval),
-        ).fetchone()
-
-        if row and row[0] is not None:
-            return (row[0], row[1])
-        return None
+        """Get the date range of stored klines."""
+        return self._date_range("raw_klines", symbol, interval)
 
     def get_mark_date_range(self, symbol: str, interval: str) -> tuple[int, int] | None:
-        """Get the date range of stored MARK-price klines.
+        """Get the date range of stored MARK-price klines."""
+        return self._date_range("raw_mark_klines", symbol, interval)
 
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
+    def _date_range(self, table: str, symbol: str, interval: str) -> tuple[int, int] | None:
+        """``(min_open_time, max_open_time)`` of *table*, None if no data.
 
-        Returns:
-            (min_open_time, max_open_time) tuple or None if no data.
+        *table* is always one of this module's table-name constants, never user
+        input, so interpolating it is safe (values stay parameterized).
         """
         row = self.conn.execute(
-            """SELECT MIN(open_time), MAX(open_time) FROM raw_mark_klines
+            f"""SELECT MIN(open_time), MAX(open_time) FROM {table}
                WHERE symbol = ? AND interval = ?""",
             (symbol, interval),
         ).fetchone()
@@ -841,20 +714,11 @@ class RawDataArchive:
         return None
 
     def get_kline_count(self, symbol: str, interval: str) -> int:
-        """Get count of stored klines.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-
-        Returns:
-            Number of klines stored.
-        """
         row = self.conn.execute(
             "SELECT COUNT(*) FROM raw_klines WHERE symbol = ? AND interval = ?",
             (symbol, interval),
         ).fetchone()
-        return row[0] if row else 0
+        return int(row[0])
 
     def get_month_kline_count(
         self,
@@ -863,38 +727,8 @@ class RawDataArchive:
         year: int,
         month: int,
     ) -> int:
-        """Get kline count for a specific month.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            year: Year.
-            month: Month (1-12).
-
-        Returns:
-            Number of klines in that month.
-        """
+        """Get kline count for a specific month."""
         return self._count_month_rows("raw_klines", symbol, interval, year, month)
-
-    def get_month_mark_kline_count(
-        self,
-        symbol: str,
-        interval: str,
-        year: int,
-        month: int,
-    ) -> int:
-        """Get mark-price kline count for a specific month.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            year: Year.
-            month: Month (1-12).
-
-        Returns:
-            Number of mark klines in that month.
-        """
-        return self._count_month_rows("raw_mark_klines", symbol, interval, year, month)
 
     def _count_month_rows(
         self, table: str, symbol: str, interval: str, year: int, month: int
@@ -911,7 +745,7 @@ class RawDataArchive:
                 AND open_time >= ? AND open_time < ?""",
             (symbol, interval, start_ms, end_ms),
         ).fetchone()
-        return row[0] if row else 0
+        return int(row[0])
 
     def has_month_coverage(
         self,
@@ -919,24 +753,13 @@ class RawDataArchive:
         interval: str,
         year: int,
         month: int,
-        threshold: float = 0.9,
     ) -> bool:
         """Check if a month has sufficient kline coverage.
 
-        A month is considered covered if it has >= threshold of expected klines.
+        A month is considered covered if it has >= 90% of expected klines.
         For 1m interval, a 30-day month has ~43200 expected klines.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            year: Year.
-            month: Month (1-12).
-            threshold: Coverage ratio threshold (0-1). Default 0.9.
-
-        Returns:
-            True if month is sufficiently covered.
         """
-        return self._has_month_coverage("raw_klines", symbol, interval, year, month, threshold)
+        return self._has_month_coverage("raw_klines", symbol, interval, year, month)
 
     def has_month_mark_coverage(
         self,
@@ -944,23 +767,13 @@ class RawDataArchive:
         interval: str,
         year: int,
         month: int,
-        threshold: float = 0.9,
     ) -> bool:
         """Check if a month has sufficient MARK-price kline coverage.
 
-        Same threshold semantics as :meth:`has_month_coverage`.
-
-        Args:
-            symbol: Trading symbol.
-            interval: Candle interval.
-            year: Year.
-            month: Month (1-12).
-            threshold: Coverage ratio threshold (0-1). Default 0.9.
-
-        Returns:
-            True if month is sufficiently covered.
+        Same threshold semantics as :meth:`has_month_coverage` (coverage ratio
+        0-1, 0.9).
         """
-        return self._has_month_coverage("raw_mark_klines", symbol, interval, year, month, threshold)
+        return self._has_month_coverage("raw_mark_klines", symbol, interval, year, month)
 
     def _has_month_coverage(
         self,
@@ -969,14 +782,13 @@ class RawDataArchive:
         interval: str,
         year: int,
         month: int,
-        threshold: float,
     ) -> bool:
         """Coverage test shared by the kline and mark-kline tables."""
         expected = _expected_klines_in_month(interval, year, month)
         if expected is None:
             return False
         actual = self._count_month_rows(table, symbol, interval, year, month)
-        return actual >= expected * threshold
+        return actual >= expected * _MONTH_COVERAGE
 
     def missing_days(
         self,
@@ -1014,7 +826,7 @@ class RawDataArchive:
             f"SELECT MIN(open_time), MAX(open_time) FROM {table} WHERE symbol = ? AND interval = ?",
             (symbol, interval),
         ).fetchone()
-        if row is None or row[0] is None:
+        if row[0] is None:
             return []
 
         first_day = datetime.fromtimestamp(row[0] / 1000, tz=UTC).date()
@@ -1045,11 +857,6 @@ class RawDataArchive:
         return missing
 
     def get_symbols(self) -> list[str]:
-        """Get list of symbols in archive.
-
-        Returns:
-            List of unique symbols.
-        """
         rows = self.conn.execute("SELECT DISTINCT symbol FROM raw_klines ORDER BY symbol")
         return [r[0] for r in rows]
 
@@ -1067,25 +874,19 @@ class RawDataArchive:
         )
         return [r[0] for r in rows]
 
-    def get_coverage_rows(
-        self, interval: str = "1m"
-    ) -> list[tuple[str, int, int | None, int | None, int]]:
+    def get_coverage_rows(self) -> list[tuple[str, int, int | None, int | None, int]]:
         """Batched per-symbol coverage stats, one scan per source table.
 
         Returns ``(symbol, kline_count, min_open_time, max_open_time,
         funding_rate_count)`` for every symbol present in ``raw_klines``,
         ordered by symbol. Symbols whose rows are for other intervals only
         get ``kline_count`` 0 and a ``None`` range.
-
-        Args:
-            interval: Candle interval the kline stats are counted for.
         """
         kline_stats = {
             row[0]: (row[1], row[2], row[3])
             for row in self.conn.execute(
                 """SELECT symbol, COUNT(*), MIN(open_time), MAX(open_time)
-                   FROM raw_klines WHERE interval = ? GROUP BY symbol""",
-                (interval,),
+                   FROM raw_klines WHERE interval = '1m' GROUP BY symbol"""
             )
         }
         funding_counts = {
@@ -1110,8 +911,6 @@ class RawDataArchive:
             kline_count, min_time, max_time = kline_stats.get(symbol, (0, None, None))
             result.append((symbol, kline_count, min_time, max_time, funding_counts.get(symbol, 0)))
         return result
-
-    # -- Audit log methods --
 
     def create_download_session(
         self,
@@ -1177,19 +976,3 @@ class RawDataArchive:
             ),
         )
         self.conn.commit()
-
-    def get_download_sessions(self, limit: int = 50) -> list[sqlite3.Row]:
-        """Get recent download sessions.
-
-        Args:
-            limit: Max number of sessions to return.
-
-        Returns:
-            List of session rows, newest first.
-        """
-        return list(
-            self.conn.execute(
-                "SELECT * FROM download_sessions ORDER BY started_at DESC LIMIT ?",
-                (limit,),
-            )
-        )

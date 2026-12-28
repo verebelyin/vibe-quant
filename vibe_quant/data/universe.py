@@ -23,7 +23,6 @@ from vibe_quant.data.downloader import BINANCE_FUTURES_API, _call_with_retry
 UNIVERSE_FILE = Path(__file__).with_name("universe_top20.txt")
 
 WINDOW_DAYS = 30
-_DAY_MS = 86_400_000
 
 # The user's cap on the research universe (ruling 2026-11-19: disk is limited).
 USER_CAP = 20
@@ -75,7 +74,6 @@ class RankedCoin:
     """One coin in the ranking: its listed contract, summed volume, days seen."""
 
     symbol: str
-    coin: str
     quote_volume: float
     days: int
     excluded: str | None = None
@@ -102,7 +100,6 @@ def exclusion_reason(contract: dict[str, Any]) -> str | None:
 
 
 def candidate_pool(exchange_info: dict[str, Any]) -> list[dict[str, Any]]:
-    """TRADING USDT-quoted perpetual-style contracts (eligible or excluded)."""
     return [
         s
         for s in exchange_info.get("symbols", [])
@@ -145,11 +142,6 @@ def rank_universe(
 ) -> tuple[list[RankedCoin], list[RankedCoin]]:
     """Rank coins by summed window quote volume.
 
-    Args:
-        pool: Contracts from :func:`candidate_pool`.
-        volumes: ``{symbol: (quote volume sum, days present)}``.
-        top: Number of coins to keep.
-
     Returns:
         ``(selected, excluded)``: the top coins, and the excluded contracts that
         out-traded the last selected coin (shown so the exclusion is visible).
@@ -158,19 +150,19 @@ def rank_universe(
     excluded: list[RankedCoin] = []
     for c in pool:
         sym = c["symbol"]
-        vol, days = volumes.get(sym, (0.0, 0))
+        vol, days = volumes[sym]
         reason = exclusion_reason(c)
         if reason is not None:
-            excluded.append(RankedCoin(sym, str(c.get("baseAsset")), vol, days, reason))
+            excluded.append(RankedCoin(sym, vol, days, reason))
             continue
         groups.setdefault(coin_of(str(c["baseAsset"])), []).append(c)
 
     coins: list[RankedCoin] = []
-    for coin, contracts in groups.items():
-        listed = max(contracts, key=lambda c: (volumes.get(c["symbol"], (0.0, 0))[0], c["symbol"]))
-        total = sum(volumes.get(c["symbol"], (0.0, 0))[0] for c in contracts)
-        days = max(volumes.get(c["symbol"], (0.0, 0))[1] for c in contracts)
-        coins.append(RankedCoin(listed["symbol"], coin, total, days))
+    for contracts in groups.values():
+        listed = max(contracts, key=lambda c: (volumes[c["symbol"]][0], c["symbol"]))
+        total = sum(volumes[c["symbol"]][0] for c in contracts)
+        days = max(volumes[c["symbol"]][1] for c in contracts)
+        coins.append(RankedCoin(listed["symbol"], total, days))
     coins.sort(key=lambda r: (-r.quote_volume, r.symbol))
     selected = coins[:top]
     floor = selected[-1].quote_volume if selected else 0.0
@@ -244,7 +236,6 @@ def write_universe(text: str, path: Path) -> str:
 
 
 def file_sha256(path: Path) -> str:
-    """SHA-256 hex digest of a universe file."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -273,7 +264,6 @@ def build_universe(top: int, as_of: date) -> tuple[list[RankedCoin], list[Ranked
 
 
 def format_ranking(selected: list[RankedCoin], excluded: list[RankedCoin]) -> list[str]:
-    """Report lines: ranked coins with volume (and short windows), then exclusions."""
     lines = []
     for rank, c in enumerate(selected, 1):
         days = "" if c.days == WINDOW_DAYS else f"  ({c.days}/{WINDOW_DAYS} days)"

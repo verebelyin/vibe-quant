@@ -9,7 +9,6 @@ import sys
 
 
 def main() -> int:
-    """CLI entry point for Ethereal data ingestion."""
     import argparse
     from datetime import UTC, datetime
 
@@ -28,7 +27,6 @@ def main() -> int:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Ingest command
     ingest_parser = subparsers.add_parser("ingest", help="Download and ingest data")
     ingest_parser.add_argument(
         "--symbols",
@@ -47,10 +45,8 @@ def main() -> int:
         "--no-funding", action="store_true", help="Skip funding rate ingestion"
     )
 
-    # Status command
     subparsers.add_parser("status", help="Show data status")
 
-    # Catalog command
     catalog_parser = subparsers.add_parser("catalog", help="Convert archive to ParquetDataCatalog")
     catalog_parser.add_argument(
         "--symbols",

@@ -3,24 +3,21 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from typing import TYPE_CHECKING, Protocol, TypedDict, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, TypedDict
+
+from vibe_quant.data.metrics import METRICS_HEADER
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable
 
     from vibe_quant.data.archive import RawDataArchive
 
 
-@runtime_checkable
 class KlineRow(Protocol):
-    """Protocol for kline row access (sqlite3.Row or dict-like)."""
-
     def __getitem__(self, key: str) -> int | float: ...
 
 
 class VerifyResult(TypedDict):
-    """Result of verify_symbol function."""
-
     gaps: list[tuple[int, int, int]]
     ohlc_errors: list[tuple[int, str]]
     zero_volume_runs: list[tuple[int, int, int]]
@@ -40,7 +37,6 @@ _MINUTE_MS = 60 * 1000
 def scan_klines(
     klines: Iterable[KlineRow],
     max_gap_minutes: int = 1,
-    min_flat_run: int = 1,
 ) -> VerifyResult:
     """Single pass over 1m klines (sorted by open_time): gaps, OHLC errors, filler runs.
 
@@ -74,14 +70,12 @@ def scan_klines(
         low = k["low"]
         close = k["close"]
 
+        gap = False
         if prev_time is not None:
             gap_ms = open_time - prev_time
             if gap_ms > max_gap_ms or gap_ms <= 0 or gap_ms % _MINUTE_MS != 0:
                 gaps.append((prev_time, open_time, gap_ms // _MINUTE_MS))
-                # a filler run never spans a gap: (first, last, bars) stays contiguous
-                if run_start is not None and run_len >= min_flat_run:
-                    runs.append((run_start, run_last, run_len))
-                run_start = None
+                gap = True
         prev_time = open_time
 
         if high < low:
@@ -95,61 +89,20 @@ def scan_klines(
         if low > close:
             errors.append((open_time, f"low ({low}) > close ({close})"))
 
-        flat_zero = open_price == high == low == close and _volume(k) == 0.0
+        flat_zero = open_price == high == low == close and k["volume"] == 0.0
+        # a filler run never spans a gap: (first, last, bars) stays contiguous
+        if (gap or not flat_zero) and run_start is not None:
+            runs.append((run_start, run_last, run_len))
+            run_start = None
         if flat_zero:
             if run_start is None:
                 run_start, run_len = open_time, 0
             run_last = open_time
             run_len += 1
-        else:
-            if run_start is not None and run_len >= min_flat_run:
-                runs.append((run_start, run_last, run_len))
-            run_start = None
-    if run_start is not None and run_len >= min_flat_run:
+    if run_start is not None:
         runs.append((run_start, run_last, run_len))
 
     return {"gaps": gaps, "ohlc_errors": errors, "zero_volume_runs": runs, "kline_count": count}
-
-
-def _volume(k: KlineRow) -> float | None:
-    try:
-        return float(k["volume"])
-    except (KeyError, IndexError):
-        return None
-
-
-def detect_gaps(
-    klines: Sequence[KlineRow],
-    max_gap_minutes: int = 1,
-) -> list[tuple[int, int, int]]:
-    """Breaks in the open_time sequence (see :func:`scan_klines`).
-
-    Returns:
-        List of (start_ts, end_ts, gap_minutes) tuples, gap_minutes being the
-        step between the two bars (2 = one missing 1m bar).
-    """
-    return scan_klines(klines, max_gap_minutes=max_gap_minutes)["gaps"]
-
-
-def detect_flat_zero_volume_runs(
-    klines: Sequence[KlineRow],
-    min_run: int = 1,
-) -> list[tuple[int, int, int]]:
-    """Runs of flat zero-volume filler bars: (first_ts, last_ts, bars) (see scan_klines)."""
-    return scan_klines(klines, min_flat_run=min_run)["zero_volume_runs"]
-
-
-def check_ohlc_consistency(
-    klines: Sequence[KlineRow],
-) -> list[tuple[int, str]]:
-    """Check OHLC data consistency.
-
-    Validates high >= low, high >= open/close, low <= open/close.
-
-    Returns:
-        List of (open_time, error_message) tuples for each inconsistency.
-    """
-    return scan_klines(klines)["ohlc_errors"]
 
 
 def validate_row_count(
@@ -174,19 +127,8 @@ def validate_row_count(
     return deviation <= tolerance
 
 
-def verify_symbol(
-    archive: RawDataArchive,
-    symbol: str,
-    interval: str = "1m",
-    max_gap_minutes: int = 1,
-) -> VerifyResult:
-    """Run full verification on symbol data.
-
-    Args:
-        archive: RawDataArchive instance.
-        symbol: Trading symbol (e.g., 'BTCUSDT').
-        interval: Candle interval (default '1m').
-        max_gap_minutes: Maximum allowed step in minutes (1 = exact continuity).
+def verify_symbol(archive: RawDataArchive, symbol: str) -> VerifyResult:
+    """Run full verification on symbol data; a one-minute step means exact continuity.
 
     Returns:
         Dict with:
@@ -195,14 +137,10 @@ def verify_symbol(
             - zero_volume_runs: list of (first_ts, last_ts, bars) flat filler runs
             - kline_count: int
     """
-    return scan_klines(archive.get_klines(symbol, interval), max_gap_minutes)
+    return scan_klines(archive.get_klines(symbol, "1m"))
 
 
-def interior_missing_days(
-    archive: RawDataArchive,
-    symbol: str,
-    interval: str = "1m",
-) -> MissingDays:
+def interior_missing_days(archive: RawDataArchive, symbol: str) -> MissingDays:
     """Interior UTC days with zero archived rows, for klines and mark klines.
 
     Binance Vision monthly zips silently omit whole days (and the 0.9
@@ -211,21 +149,15 @@ def interior_missing_days(
     just one gap tuple. These are the same days the ingest daily-fill pass
     requests, reported as ISO date strings.
 
-    Args:
-        archive: RawDataArchive instance.
-        symbol: Trading symbol (e.g., 'BTCUSDT').
-        interval: Candle interval (default '1m').
-
     Returns:
         Dict with ``klines`` / ``mark_klines``: missing UTC days, oldest first.
     """
     return {
         "klines": [
-            day.isoformat() for day in archive.missing_days(symbol, interval, table="raw_klines")
+            day.isoformat() for day in archive.missing_days(symbol, "1m", table="raw_klines")
         ],
         "mark_klines": [
-            day.isoformat()
-            for day in archive.missing_days(symbol, interval, table="raw_mark_klines")
+            day.isoformat() for day in archive.missing_days(symbol, "1m", table="raw_mark_klines")
         ],
     }
 
@@ -427,14 +359,7 @@ class DvolVerifyResult(TypedDict):
 
 METRICS_STEP_MS = 300_000
 METRICS_ROWS_PER_DAY = _DAY_MS // METRICS_STEP_MS
-_METRICS_VALUE_COLUMNS = (
-    "sum_open_interest",
-    "sum_open_interest_value",
-    "count_toptrader_long_short_ratio",
-    "sum_toptrader_long_short_ratio",
-    "count_long_short_ratio",
-    "sum_taker_long_short_vol_ratio",
-)
+_METRICS_VALUE_COLUMNS = METRICS_HEADER[2:]
 
 
 def _day_iso(day_index: int) -> str:
