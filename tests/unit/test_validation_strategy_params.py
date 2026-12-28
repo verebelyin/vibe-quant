@@ -178,6 +178,20 @@ def test_validation_run_level_config_fields_still_reach_config(tmp_path: Path) -
     assert "initial_balance" not in config
 
 
+def test_the_paper_only_stop_order_flag_is_refused_in_backtests() -> None:
+    """``protection_post_first`` is the paper node's: a stored run that sets it would replay
+    with another stop order than every other backtest. Screening and validation refuse it."""
+    from vibe_quant.screening.nt_runner import UnknownStrategyParamError, resolve_screening_params
+    from vibe_quant.validation.runner import _resolve_config_params
+
+    fields = ("rsi_period", "protection_post_first")
+    params = {"protection_post_first": True}
+    with pytest.raises(UnknownStrategyParamError, match="protection_post_first"):
+        resolve_screening_params(params, lambda: fields, skip_keys=())
+    with pytest.raises(ValidationRunnerError, match="protection_post_first"):
+        _resolve_config_params(params, fields)
+
+
 @pytest.mark.parametrize("key", ["purpose", "note", "of_filters"])
 def test_validation_free_form_param_fails_run(tmp_path: Path, key: str) -> None:
     """Free-form row keys are not a whitelist loophole (user ruling 2026-10-27)."""

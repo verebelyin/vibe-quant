@@ -296,6 +296,7 @@ async def test_failing_disk_never_skips_risk_evaluation(
     monkeypatch.setattr(guard, "evaluate_risk", lambda: calls.append("evaluate_risk"))
     monkeypatch.setattr(guard, "_is_guarded_strategy", lambda _sid: True)
     monkeypatch.setattr(guard, "_stop_exited_strategies", lambda: None)
+    monkeypatch.setattr(guard, "_cancel_stopped_strategy_legs", lambda _event: None)
     try:
         opened = _guarded_event()
         monkeypatch.setattr(guard_module, "PositionOpened", type(opened))

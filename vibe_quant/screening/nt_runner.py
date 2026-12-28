@@ -566,9 +566,11 @@ def refuse_non_market_entry(entry_order: str) -> None:
 # (~1s per compile).
 _COMPILE_CACHE: dict[str, tuple[str, str, str, frozenset[str], str]] = {}
 
-# Generated-config fields the runner sets itself (screening fill mode); a
-# sweep/override may never set them.
-_RUNNER_OWNED_FIELDS = frozenset({"command_release", "command_release_bar_type", "margin_leverage"})
+# Generated-config fields the runner sets itself (screening fill mode), or only the paper
+# node may set (protection_post_first); a sweep/override may never set them.
+_RUNNER_OWNED_FIELDS = frozenset(
+    {"command_release", "command_release_bar_type", "margin_leverage", "protection_post_first"}
+)
 
 
 class UnknownStrategyParamError(ValueError):

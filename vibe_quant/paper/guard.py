@@ -960,6 +960,7 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 else:
                     self._risk.consecutive_losses = 0
                 closed_guarded = True
+                self._cancel_stopped_strategy_legs(event)
             self._stop_exited_strategies()
         self.evaluate_risk()
         if closed_guarded:
@@ -1235,6 +1236,26 @@ class TradingGuard(Actor):  # type: ignore[misc]
                 continue
             self._pending_stop.discard(sid)
             strategy.stop()
+
+    def _cancel_stopped_strategy_legs(self, event: Any) -> None:
+        """5wa7l (P12/P13, R8b): a STOPPED guarded strategy gets no events of its own, so its
+        reduce-only SL/TP would rest on a flat coin after a flatten closed its position. The
+        guard does get the PositionClosed: cancel one per own leg by id (the wire gate's own-id
+        check still refuses a hand order), and only once this strategy has no open position left
+        on that instrument. Under a hold every cancel is refused like any other write, which
+        leaves the legs resting -- safe, and the next start's protection pass cancels them."""
+        strategy_id = event.strategy_id
+        strategy = next((s for s in self._strategies if s.id == strategy_id), None)
+        if strategy is None or strategy.is_running:
+            return
+        instrument_id = event.instrument_id
+        if self.cache.positions_open(instrument_id=instrument_id, strategy_id=strategy_id):
+            return
+        for order in self.cache.orders_open(
+            instrument_id=instrument_id, strategy_id=strategy_id
+        ) + self.cache.orders_inflight(instrument_id=instrument_id, strategy_id=strategy_id):
+            if order.is_reduce_only and not order.is_pending_cancel:
+                strategy.cancel_order(order)
 
     def _is_guarded_strategy(self, strategy_id: Any) -> bool:
         sid = str(strategy_id)

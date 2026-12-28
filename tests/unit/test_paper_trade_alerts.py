@@ -741,6 +741,7 @@ async def test_instrument_lookup_failure_never_skips_the_close_bookkeeping(
         _listener=_GuardBridge(node),
         _is_guarded_strategy=lambda _sid: True,
         _stop_exited_strategies=lambda: trace.calls.append(("stop_exited",)),
+        _cancel_stopped_strategy_legs=lambda _event: None,
         evaluate_risk=lambda: trace.calls.append(("evaluate_risk",)),
     )
 

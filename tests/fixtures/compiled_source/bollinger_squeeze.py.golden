@@ -13,11 +13,11 @@ import zoneinfo
 
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.model.data import Bar, BarType, TradeTick
-from nautilus_trader.model.enums import OrderSide, OrderType, PositionSide, PriceType, TimeInForce
+from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, PositionSide, PriceType, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Price, Quantity
-from nautilus_trader.model.events import OrderFilled, PositionChanged, PositionClosed, PositionOpened
+from nautilus_trader.model.events import OrderAccepted, OrderCanceled, OrderCancelRejected, OrderDenied, OrderExpired, OrderFilled, OrderRejected, PositionChanged, PositionClosed, PositionOpened
 from nautilus_trader.model.orders import LimitOrder, MarketOrder, StopMarketOrder
 from nautilus_trader.trading.strategy import Strategy, StrategyConfig
 
@@ -53,6 +53,7 @@ class BollingerSqueezeConfig(StrategyConfig):
     execution_delay_seed: int = 42  # Seed for probabilistic delay draws (reproducible replays)
     command_release: str = ""  # Command outbox release: "" off (live/paper/1m), "trade_tick", "bar"
     command_release_bar_type: str = ""  # Own detail bar type releasing the outbox when command_release="bar"
+    protection_post_first: bool = False  # Paper/live only (the paper node sets it): a protective resize POSTs the new leg first and cancels the old one once accepted; every backtest cancels first
     entry_order: str = "market"  # "post_only": validation-only maker entries (limit priced at the outbox release)
     maker_offset_ticks: int = 1  # post_only: ticks inside the releasing price (0 would be rejected as marketable)
     maker_entry_timeout_bars: int = 3  # post_only: primary bars a resting entry may rest before it is cancelled
@@ -106,6 +107,11 @@ class BollingerSqueezeStrategy(Strategy):
         # Skipped entries per sizing reason (logged sparsely, summarised on stop)
         self._sizing_skips: dict[str, int] = {}
         self._maker_bars = 0
+        # Paper/live protective swaps (5wa7l): in-flight replacement id -> leg kind, the newest
+        # wanted leg per kind waiting for it, and the kinds whose next send is the one retry
+        self._replacing: dict = {}
+        self._swap_next: dict = {}
+        self._swap_retry: set = set()
         # Seeded RNG for the probabilistic execution-delay path so
         # identical validation replays are byte-reproducible.
         self._delay_rng = random.Random(
@@ -330,6 +336,8 @@ class BollingerSqueezeStrategy(Strategy):
                 self._position_open = False
                 self._position_side = None
                 self._trailing_best_sl = None
+                if getattr(getattr(self, 'config', None), 'protection_post_first', False):
+                    self._forget_position_legs()
                 # Backtests: finalize this close's modeled costs BEFORE the same-instant bar
                 # sizes. The position is read from the cache, never the event (an event's
                 # entry side reads SHORT: board 18e488bfbacdd638-8222).
@@ -340,6 +348,8 @@ class BollingerSqueezeStrategy(Strategy):
         elif isinstance(event, OrderFilled):
             if event.instrument_id == self.instrument_id:
                 self._sync_position_state()
+        elif isinstance(event, (OrderAccepted, OrderRejected, OrderDenied, OrderCanceled, OrderExpired, OrderCancelRejected)) and getattr(getattr(self, 'config', None), 'protection_post_first', False):
+            self._on_leg_answer(event)
 
     def on_trade_tick(self, tick: TradeTick) -> None:
         """Command outbox: this instrument's own trade tick releases queued commands."""
@@ -347,11 +357,18 @@ class BollingerSqueezeStrategy(Strategy):
             self._flush_outbox(tick.ts_init, float(tick.price))
 
     def on_stop(self) -> None:
-        """Strategy shutdown: cancel orders and close positions.
+        """Strategy shutdown: close positions, then cancel orders.
 
         Outbox mode sends nothing: end-of-run commands stay unsent, like latency
         never releasing end-of-run closes; open positions are marked at the last
         price by the metrics layer.
+
+        5wa7l (P13): the close goes FIRST and the cancel-all second, so a venue hold between
+        the two writes leaves the resting SL/TP in place under an open position. In paper the
+        cancel-all then keeps reduce-only legs while the position is open, so the legs of a
+        still-open position survive this call too: they stay on the venue until the next start
+        cancels them (user Q1=A), and this shutdown names them. Backtests keep NT's cancel-all,
+        which still retires both legs (their end state is unchanged; ruling R-5wa7l-3).
         """
         ledger = getattr(self, '_cost_ledger', None)
         if ledger is not None:
@@ -362,8 +379,37 @@ class BollingerSqueezeStrategy(Strategy):
             self.log.warning(f"Sizing: {sum(skips.values())} entries skipped ({detail})")
         if getattr(self.config, 'command_release', ''):
             return
-        self.cancel_all_orders(self.instrument_id)
         self.close_all_positions(self.instrument_id)
+        self.cancel_all_orders(self.instrument_id)
+        if getattr(self.config, 'protection_post_first', False):
+            self._warn_left_protection()
+
+    def _warn_left_protection(self) -> None:
+        """5wa7l (user Q1=A): shutdown may leave reduce-only SL/TP on the venue (reduce-only: they
+        cannot open a position) and the next start cancels them. Name every leg that may still
+        rest -- a cancel still pending (a hold can refuse it) included and marked, open position
+        or flat: an operator trading that symbol by hand meanwhile must know. A failure here is
+        logged by class only: raised, it would stop NT before it disconnects."""
+        try:
+            legs = self._protective_orders(include_pending=True)
+            named = ", ".join(
+                f"{o.client_order_id} ({o.order_type.name} {o.quantity}"
+                f"{', cancel unresolved' if o.is_pending_cancel else ''})"
+                for o in legs
+            )
+        except Exception as exc:
+            self.log.error(
+                f"Shutdown: {self.instrument_id}: could not list the protection left on Binance "
+                f"({type(exc).__name__}); check its open orders by hand"
+            )
+            return
+        if not legs:
+            return
+        state = "position still open" if getattr(self, '_position_open', False) else "flat"
+        self.log.warning(
+            f"Shutdown: {self.instrument_id} {state}; reduce-only protection may still rest on "
+            f"Binance: {named} -- the next start cancels them"
+        )
 
     def on_reset(self) -> None:
         """Reset strategy state between backtest runs."""
@@ -376,6 +422,10 @@ class BollingerSqueezeStrategy(Strategy):
         self._release_px = None
         self._maker_bars = 0
         self._sizing_skips = {}
+        self._replacing = {}
+        self._swap_next = {}
+        self._swap_retry = set()
+        self._leftover = {}
 
     def _warm_from(self, seed: dict) -> None:
         """Install a REST seed ({str(bar_type): closed bars, oldest first}) BEFORE the node starts.
@@ -1012,24 +1062,278 @@ class BollingerSqueezeStrategy(Strategy):
             )
             self._send_command(self.submit_order, tp_order)
 
-    def _protective_orders(self) -> list:
-        """Live reduce-only SL (stop-market) / TP (limit) orders of this strategy."""
-        seen = set()
+    def _protective_orders(self, include_pending: bool = False) -> list:
+        """Live reduce-only SL (stop-market) / TP (limit) orders of this strategy's position; with
+        ``include_pending`` also those whose cancel is still pending and those left over from an
+        earlier position (they may still rest)."""
+        seen = set() if include_pending else set(self.__dict__.get('_leftover', {}))
         out = []
         for order in (
             self.cache.orders_open(instrument_id=self.instrument_id, strategy_id=self.id)
             + self.cache.orders_inflight(instrument_id=self.instrument_id, strategy_id=self.id)
         ):
-            if order.client_order_id in seen or order.is_pending_cancel:
+            if order.client_order_id in seen or (order.is_pending_cancel and not include_pending):
                 continue
             seen.add(order.client_order_id)
             if order.is_reduce_only and order.order_type in (OrderType.STOP_MARKET, OrderType.LIMIT):
                 out.append(order)
         return out
 
+    def _replace_protective(self, olds: list, replacement, trail: bool = False) -> None:
+        """Replace protective leg(s) ``olds`` by ``replacement``. Backtests (``protection_post_first``
+        off): cancel(s) then submit, today's order -- with a venue latency model the old leg could
+        otherwise still trigger after its replacement was accepted (ruling R-5wa7l-1). Paper/live:
+        the replacement becomes the newest wanted leg of its kind and goes out POST first, one per
+        kind at a time (``_advance_leg``), so a venue hold never strips the position of its leg.
+
+        ``trail`` marks an ATR trail tightening: a refusal of one is never retried by the
+        coalescing send (ruling R-5wa7l-2), it waits for the next tighter bar."""
+        if not getattr(self.config, 'protection_post_first', False):
+            for old in olds:
+                self._send_command(self.cancel_order, old)
+            self._send_command(self.submit_order, replacement)
+            return
+        self.__dict__.setdefault('_swap_next', {})[replacement.order_type] = (replacement, trail)
+        self._advance_leg(replacement.order_type, tidy=True)
+
+    def cancel_all_orders(self, instrument_id, order_side=OrderSide.NO_ORDER_SIDE,
+                          client_id=None, params=None) -> None:
+        """NT's cancel-all, except while this strategy has an open position on ``instrument_id``
+        (5wa7l, P8/P9/P11/P12/P13): then only its NON-reduce-only orders are cancelled, by id, and
+        the reduce-only SL/TP stay until the position is flat. NT's ``market_exit``, the guard's
+        stopped-strategy flatten and ``on_stop`` all reach this override (MEASURED: NT's cpdef
+        dispatches to it), so a venue hold between the requests can no longer strand an open
+        position without its stop. Flat: NT's own cancel-all, unchanged.
+
+        Backtests (``protection_post_first`` off) keep NT's cancel-all unconditionally: their
+        venue fills an end-of-run close only after ``on_stop`` returned, so the flat check would
+        leave the legs resting there and change today's order series."""
+        if (getattr(self.config, 'protection_post_first', False)
+                and self.cache.positions_open(instrument_id=instrument_id, strategy_id=self.id)):
+            mine = dict(instrument_id=instrument_id, strategy_id=self.id, side=order_side)
+            for order in self.cache.orders_open(**mine) + self.cache.orders_inflight(**mine):
+                if not order.is_reduce_only and not order.is_pending_cancel:
+                    self._send_command(self.cancel_order, order, client_id, params)
+            return
+        super().cancel_all_orders(instrument_id, order_side, client_id, params)
+
+    def _check_market_exit(self, event) -> None:
+        """NT's market-exit timer, plus (paper/live, 5wa7l B3) a residual-position retry. NT re-sends
+        a close only with NO open order left, which the reduce-only SL/TP kept above never give:
+        a rejected first close would end the exit at its attempt limit with the position open. So
+        once NT's check ran (it counts the attempt and finalizes at the limit), re-send the close
+        while only protective legs work; a working close or entry cancel is still waited for, and
+        so is a close NT's check itself just queued (INITIALIZED: in neither open nor inflight). A
+        venue hold refuses the retry at the wire gate like any write. Flat, the legs' own cleanup
+        empties the book and NT finalizes."""
+        super()._check_market_exit(event)
+        if not (getattr(self.config, 'protection_post_first', False) and self.is_exiting()):
+            return
+        for order in self.cache.orders(strategy_id=self.id):
+            if not order.is_closed and not (
+                order.is_reduce_only and order.order_type in (OrderType.STOP_MARKET, OrderType.LIMIT)
+            ):
+                return  # a close (or an entry cancel) still working
+        tif, reduce_only = self.config.market_exit_time_in_force, self.config.market_exit_reduce_only
+        for position in self.cache.positions_open(strategy_id=self.id):
+            self._send_command(self.close_position, position, None, ['MARKET_EXIT'], tif, reduce_only)
+
+    def _open_position(self):
+        """This instrument's open position, or None."""
+        for p in self.cache.positions_open(venue=self.instrument_id.venue):
+            if p.instrument_id == self.instrument_id and p.is_open:
+                return p
+        return None
+
+    def _legs_of(self, kind, side) -> list:
+        """Every unfinished reduce-only leg of ``kind`` on ``side`` of the CURRENT position (accepted,
+        in flight or being cancelled), oldest first; never one left over from an earlier position."""
+        legs = {
+            o.client_order_id: o
+            for o in self.cache.orders_open(instrument_id=self.instrument_id, strategy_id=self.id)
+            + self.cache.orders_inflight(instrument_id=self.instrument_id, strategy_id=self.id)
+            if o.is_reduce_only and o.order_type == kind and o.side == side
+            and o.client_order_id not in self.__dict__.get('_leftover', {})
+        }
+        return sorted(legs.values(), key=lambda o: o.ts_init)
+
+    def _forget_position_legs(self) -> None:
+        """Paper/live, the position closed (5wa7l): its wanted swaps die with it, and every leg of it
+        still unfinished becomes a leftover. Binance may answer one after the next position opened;
+        a leftover is never kept, resized or copied for that position, only cancelled."""
+        for name in ('_replacing', '_swap_next', '_swap_retry'):
+            self.__dict__.get(name, {}).clear()
+        # every order, not NT's open/in-flight lists: a leg built but not sent yet is in neither
+        self._leftover = {
+            o.client_order_id: False
+            for o in self.cache.orders(instrument_id=self.instrument_id, strategy_id=self.id)
+            if not o.is_closed and o.is_reduce_only
+            and o.order_type in (OrderType.STOP_MARKET, OrderType.LIMIT)
+        }
+
+    def _on_leg_answer(self, event) -> None:
+        """Paper/live (5wa7l): the venue answered an order. Settle an in-flight replacement; else a
+        newly accepted leg may make another one spare, and a leg gone (or a refused cancel) may let a
+        waiting swap go. A refused cancel is not repeated -- it would loop -- except once for a
+        leftover, whose first cancel the wire gate refuses if the next position opened meanwhile."""
+        coid = event.client_order_id
+        refused = isinstance(event, OrderCancelRejected)
+        if coid in self.__dict__.get('_replacing', {}) and not refused:
+            self._settle_replacement(
+                coid, accepted=isinstance(event, OrderAccepted), reason=type(event).__name__
+            )
+            return
+        leftover = self.__dict__.get('_leftover', {})
+        again = refused and leftover.get(coid) is False and self._open_position() is not None
+        if again:
+            leftover[coid] = True
+        if again or isinstance(event, OrderAccepted):
+            order = self.cache.order(coid)
+            if (order is not None and order.is_reduce_only and order.instrument_id == self.instrument_id
+                    and order.order_type in (OrderType.STOP_MARKET, OrderType.LIMIT)):
+                self._retire_spares(order)
+        for kind in list(self.__dict__.get('_swap_next', {})):
+            self._advance_leg(kind)
+
+    def _leg_to_keep(self, legs, quantity):
+        """The one of ``legs`` that stays when the spare ones are cancelled: resting on the venue,
+        covering the most of ``quantity``, the newest of equals. None while none rests."""
+        resting = [o for o in legs if o.status in (OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED)]
+        return max(resting, key=lambda o: (min(o.leaves_qty, quantity), o.ts_init), default=None)
+
+    def _retire_spares(self, order):
+        """Cancel the spare legs of ``order``'s kind and return the leg that stays (None: none rests).
+        The one place a protective leg is cancelled while a position is open (risk-5wa7l-2/-4): only
+        RESTING legs are cancelled, and only beside a resting leg of this position that covers at
+        least as much of it. An unanswered leg is left alone until its answer calls back here: a
+        cancel of it could land after its acceptance, when it is the one that counts."""
+        pos = self._open_position()
+        resting = (OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED)
+        if pos is None or (order.side == OrderSide.SELL) != (pos.side == PositionSide.LONG):
+            if order.status in resting:  # accepted after its position closed: it protects nothing
+                self._send_command(self.cancel_order, order)
+            return None
+        legs = self._legs_of(order.order_type, order.side)
+        keep = self._leg_to_keep(legs, pos.quantity)
+        if keep is None:
+            return None
+        left = [self.cache.order(coid) for coid in self.__dict__.get('_leftover', {})]
+        legs += [o for o in left if o is not None and o.order_type == order.order_type]
+        covered = min(keep.leaves_qty, pos.quantity)
+        for o in legs:
+            if o is not keep and o.status in resting and min(o.leaves_qty, pos.quantity) <= covered:
+                self._send_command(self.cancel_order, o)
+        return keep
+
+    def _advance_leg(self, kind, tidy: bool = False) -> None:
+        """Paper/live swap of protective leg ``kind`` (5wa7l): at most ONE replacement per kind is in
+        flight, counted from the moment it is built. A newer resize only overwrites the wanted leg in
+        ``_swap_next``; it is sent once the in-flight one settled and this position has no second leg
+        of the kind left (resting, in flight or being cancelled), sized to the position open at that
+        moment, so at most two legs of a kind exist (one covering, one in flight). A position change
+        (``tidy``) that finds two resting (a refused cancel) first retires the spare one."""
+        if any(k == kind for k, _trail in self.__dict__.setdefault('_replacing', {}).values()):
+            return  # one in flight: it settles first
+        entry = self.__dict__.setdefault('_swap_next', {}).get(kind)
+        if entry is None:
+            return
+        want, trail = entry
+        pos = self._open_position()
+        if pos is None or (want.side == OrderSide.SELL) != (pos.side == PositionSide.LONG):
+            self._swap_next.pop(kind, None)  # flat (or flipped): nothing left to protect
+            return
+        legs = self._legs_of(kind, want.side)
+        if any(o.is_pending_cancel for o in legs):
+            return  # its OrderCanceled (or refused cancel) calls back
+        if len(legs) > 1:
+            if tidy:
+                self._retire_spares(legs[-1])
+            return
+        del self._swap_next[kind]
+        retry = kind in self.__dict__.setdefault('_swap_retry', set())
+        self._swap_retry.discard(kind)
+        if kind == OrderType.STOP_MARKET and legs:
+            # INV-T: only a trail tighter than the resting stop, with no exit close out, moves the
+            # trigger. Anything else -- a resize, a trail that lost to the close (B2) or to a
+            # tighter accepted one -- keeps the RESTING stop's trigger, never an unsettled or
+            # refused trail's (B1); only its size may still change.
+            rest = legs[0]
+            if want.side == OrderSide.SELL:
+                tighter = want.trigger_price > rest.trigger_price
+            else:
+                tighter = want.trigger_price < rest.trigger_price
+            if not (trail and tighter and not self._exit_close_open()):
+                want, trail = rest, False
+        if legs and legs[0].leaves_qty == pos.quantity and (
+            legs[0].trigger_price == want.trigger_price if kind == OrderType.STOP_MARKET else legs[0].price == want.price
+        ):
+            return  # the resting leg already is the wanted one
+        replacement = want
+        if want.status != OrderStatus.INITIALIZED or want.quantity != pos.quantity:
+            replacement = self._clone_leg(want, pos.quantity)
+        self._replacing[replacement.client_order_id] = (kind, trail)
+        if not trail and retry:
+            self._swap_retry.add(kind)  # this send IS the retry: a second refusal stops here
+        self._send_command(self.submit_order, replacement)
+        if replacement.status == OrderStatus.ACCEPTED:  # a synchronous venue already answered
+            self._settle_replacement(replacement.client_order_id, accepted=True)
+
+    def _clone_leg(self, proto, quantity):
+        """A fresh reduce-only GTC leg like ``proto`` (side, price) for ``quantity``."""
+        if proto.order_type == OrderType.STOP_MARKET:
+            return self.order_factory.stop_market(
+                instrument_id=self.instrument_id,
+                order_side=proto.side,
+                quantity=quantity,
+                trigger_price=proto.trigger_price,
+                time_in_force=TimeInForce.GTC,
+                reduce_only=True,
+            )
+        return self.order_factory.limit(
+            instrument_id=self.instrument_id,
+            order_side=proto.side,
+            quantity=quantity,
+            price=proto.price,
+            time_in_force=TimeInForce.GTC,
+            reduce_only=True,
+        )
+
+    def _settle_replacement(self, coid, accepted: bool, reason: str = '') -> None:
+        """The venue answered the in-flight replacement ``coid``. Accepted: cancel the legs it makes
+        spare -- or itself, when the position closed or grew back meanwhile so that an older resting
+        leg covers more of it. Refused: keep the legs, say so, roll a refused trail back to the stop
+        that still rests. A refused RESIZE is retried once for the newest wanted size; a refused TRAIL
+        is not (ruling R-5wa7l-2) -- it waits for the next tighter bar. Either way a waiting swap of
+        the kind may go next."""
+        record = self.__dict__.setdefault('_replacing', {}).pop(coid, None)
+        if record is None:
+            return
+        kind, trail = record
+        order = self.cache.order(coid)
+        others = [o for o in self._legs_of(kind, order.side) if o.client_order_id != coid and not o.is_pending_cancel]
+        retries = self.__dict__.setdefault('_swap_retry', set())
+        if accepted:
+            retries.discard(kind)
+            if self._retire_spares(order) is order and trail:
+                self._trailing_best_sl = float(order.trigger_price)  # INV-T: the accepted trail rests
+        else:
+            kept = ", ".join(str(old.client_order_id) for old in others) or "none"
+            self.log.warning(f"Protection: replacement {coid} not accepted ({reason}); kept {kept}")
+            for old in others:
+                if old.order_type == OrderType.STOP_MARKET and getattr(self, '_trailing_best_sl', None) is not None:
+                    self._trailing_best_sl = float(old.trigger_price)
+            if trail:
+                retries.discard(kind)  # a refused trail waits for the next tighter bar, no retry
+            elif kind in retries:
+                retries.discard(kind)  # the retry was refused too: wait for the next position change
+            else:
+                retries.add(kind)
+                self.__dict__.setdefault('_swap_next', {}).setdefault(kind, (order, False))
+        self._advance_leg(kind)
+
     def _sync_protective_orders(self, pos) -> None:
-        """Size SL/TP to the full open position: re-arm if none, else cancel/replace
-        any order whose remaining quantity differs (prices are kept)."""
+        """Size SL/TP to the full open position: re-arm if none, else replace (POST first, cancel
+        once accepted) any order whose remaining quantity differs (prices are kept)."""
         orders = self._protective_orders()
         # Queued SL/TP sized for an earlier fill are stale once the position grows
         # (maker partials, GTC market splits). Drop them and re-arm the whole position.
@@ -1047,7 +1351,6 @@ class BollingerSqueezeStrategy(Strategy):
         for order in orders:
             if order.leaves_qty == pos.quantity:
                 continue
-            self._send_command(self.cancel_order, order)
             if order.order_type == OrderType.STOP_MARKET:
                 replacement = self.order_factory.stop_market(
                     instrument_id=self.instrument_id,
@@ -1066,7 +1369,7 @@ class BollingerSqueezeStrategy(Strategy):
                     time_in_force=TimeInForce.GTC,
                     reduce_only=True,
                 )
-            self._send_command(self.submit_order, replacement)
+            self._replace_protective([order], replacement)
 
     def _ensure_protection(self) -> bool:
         """Restart recovery: give an adopted open position its SL/TP.
@@ -1127,9 +1430,29 @@ class BollingerSqueezeStrategy(Strategy):
             return self._signal_level_px('sl', is_long)
         return None
 
+    def _exit_close_open(self) -> bool:
+        """This strategy has a reduce-only MARKET order that has not ended yet.
+
+        INITIALIZED counts: the live risk engine is queued, so the close this bar's exit
+        just submitted is already in the cache when the trail runs right after it. An
+        unanswered (SUBMITTED) or unfilled (ACCEPTED) close counts too. (5wa7l, B2.)
+        """
+        for order in self.cache.orders(instrument_id=self.instrument_id, strategy_id=self.id):
+            if (not order.is_closed and order.is_reduce_only
+                    and order.order_type == OrderType.MARKET):
+                return True
+        return False
+
     def _update_trailing_stop(self, bar: Bar) -> None:
         """Move the trailing stop only in the favorable direction (never loosens)."""
         if not self._position_open:
+            return
+        # 5wa7l (B2), paper/live only: while this strategy's own reduce-only market close is
+        # still out, the close owns the exit -- a trail move now would cancel the stop ahead
+        # of an unanswered close. The trail resumes on the first bar after the close ended
+        # without a fill. Backtests keep today's fills (B3, ruling R-5wa7l-1).
+        post_first = getattr(self.config, 'protection_post_first', False)
+        if post_first and self._exit_close_open():
             return
         is_long = self._position_side == OrderSide.BUY
         sl_type, prefix = self._sl_config(is_long)
@@ -1158,12 +1481,13 @@ class BollingerSqueezeStrategy(Strategy):
                 return  # SL hasn't improved
         if new_sl <= 0:
             return  # skip invalid negative/zero price
-        self._trailing_best_sl = new_sl
-        # Cancel existing SL orders and resubmit at new price
-        for order in self.cache.orders_open(venue=self.instrument_id.venue):
-            if (order.instrument_id == self.instrument_id
-                    and order.is_reduce_only and order.order_type == OrderType.STOP_MARKET):
-                self._send_command(self.cancel_order, order)
+        if not post_first:
+            self._trailing_best_sl = new_sl
+        # Paper/live: replace the stop POST first and cancel the old leg only once the venue
+        # accepted it (5wa7l): a hold between the two writes must strand a cancel, never the
+        # leg. The best level moves only when the venue accepts the new stop (INV-T); while one
+        # trail is out a tighter bar just takes the waiting slot (``_advance_leg``).
+        stops = [o for o in self._protective_orders() if o.order_type == OrderType.STOP_MARKET]
         positions = self.cache.positions_open(venue=self.instrument_id.venue)
         for pos in positions:
             if pos.instrument_id == self.instrument_id and pos.is_open:
@@ -1172,11 +1496,11 @@ class BollingerSqueezeStrategy(Strategy):
                     instrument_id=self.instrument_id,
                     order_side=sl_side,
                     quantity=pos.quantity,
-                    trigger_price=self.instrument.make_price(self._trailing_best_sl),
+                    trigger_price=self.instrument.make_price(new_sl),
                     time_in_force=TimeInForce.GTC,
                     reduce_only=True,
                 )
-                self._send_command(self.submit_order, sl_order)
+                self._replace_protective(stops, sl_order, trail=True)
                 break
 
     def _calculate_tp_price(self, entry_price: float, is_long: bool) -> float | None:

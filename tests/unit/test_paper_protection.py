@@ -28,6 +28,8 @@ from tests.unit.test_paper_wire_gate import (
     _ACCOUNT,
     OPEN_ALGO,
     OPEN_ORDERS,
+    H,
+    _accept_cancels,
     _agree,
     _healthy_venue,
     _Live,
@@ -47,6 +49,8 @@ from vibe_quant.paper.protection import (
     PENDING,
     PROTECTED,
     RETRY,
+    STOP_LOSS,
+    TAKE_PROFIT,
     UNPROTECTED,
     UNRESOLVED,
     RepairMemo,
@@ -457,84 +461,307 @@ async def test_atr_not_ready_with_nothing_else_missing_is_retry() -> None:
     assert (report.state, writes) == (RETRY, [])
 
 
-def _cancel_acked_venue(live: _Live) -> list[Any]:
-    """Binance confirming every regular-order cancel (the user stream's CANCELED)."""
+_SL_DELETE = ("DELETE", "/fapi/v1/algoOrder")
+
+
+def _kind_of(leg: str) -> str:
+    return "STOP_MARKET" if leg == STOP_LOSS else "LIMIT"
+
+
+def _taken_body(order: Any, path: str, cid: str, seq: int) -> dict[str, Any]:
+    """The body a healthy Binance answers a reduce-only POST with (``_healthy_venue``'s
+    shape: the client decodes it, so an unacked order stays SUBMITTED in NT)."""
+    body: dict[str, Any] = {
+        "symbol": "BTCUSDT",
+        "side": order.side.name,
+        "positionSide": "BOTH",
+        "timeInForce": "GTC",
+        "reduceOnly": True,
+    }
+    if path.endswith("/algoOrder"):
+        return body | {
+            "algoId": 200 + seq,
+            "clientAlgoId": cid,
+            "algoType": "CONDITIONAL",
+            "orderType": "STOP_MARKET",
+            "quantity": str(order.quantity),
+            "algoStatus": "NEW",
+            "triggerPrice": str(order.trigger_price),
+            "price": "0",
+            "icebergQuantity": None,
+            "selfTradePreventionMode": "NONE",
+            "workingType": "CONTRACT_PRICE",
+            "priceMatch": "NONE",
+            "closePosition": False,
+            "priceProtect": False,
+            "createTime": 0,
+            "updateTime": 0,
+            "triggerTime": 0,
+            "goodTillDate": 0,
+        }
+    return body | {
+        "orderId": 200 + seq,
+        "clientOrderId": cid,
+        "price": str(order.price) if order.has_price else "0",
+        "origQty": str(order.quantity),
+        "executedQty": "0",
+        "status": "NEW",
+        "type": order.order_type.name,
+    }
+
+
+def _unacked_venue(live: _Live) -> list[Any]:
+    """Binance takes every reduce-only POST (HTTP 200) but sends no user-stream
+    acceptance: the order stays SUBMITTED in NT until the test calls ``_ack``."""
     from nautilus_trader.model.identifiers import ClientOrderId
 
     fake = live.transport.request
-    cancelled: list[Any] = []
+    took: list[Any] = []
 
     async def request(method: Any, url: str, **kwargs: Any) -> Any:
         path = urlparse(url).path
-        if str(method).endswith("DELETE") and path == "/fapi/v1/order":
-            live.transport.calls.append(("DELETE", path))
-            cid = parse_qs(urlparse(url).query)["origClientOrderId"][0]
-            order = live.kernel.cache.order(ClientOrderId(cid))
-            cancelled.append(order)
-            body = {
-                "orderId": int(order.venue_order_id.value),
-                "clientOrderId": cid,
-                "symbol": "BTCUSDT",
-                "side": "SELL",
-                "positionSide": "BOTH",
-                "timeInForce": "GTC",
-                "reduceOnly": True,
-                "price": str(order.price),
-                "origQty": str(order.quantity),
-                "executedQty": "0",
-                "status": "CANCELED",
-                "type": "LIMIT",
-            }
+        query = parse_qs(urlparse(url).query)
+        cids = query.get("newClientOrderId") or query.get("clientAlgoId") or []
+        cid = cids[0] if cids else None
+        order = None if cid is None else live.kernel.cache.order(ClientOrderId(cid))
+        if str(method).endswith("POST") and order is not None and order.is_reduce_only:
+            live.transport.calls.append(("POST", path))
+            took.append(order)
+            body = _taken_body(order, path, cid, len(took))
             return SimpleNamespace(status=200, body=json.dumps(body).encode(), headers={})
         return await fake(method, url, **kwargs)
 
     live.transport.request = request  # type: ignore[method-assign,assignment]
-    return cancelled
+    return took
 
 
-@pytest.mark.parametrize("ack", [True, False], ids=["cancel_acked", "cancel_refused"])
-async def test_undersized_leg_is_replaced_only_after_its_cancel_is_acked(ack: bool) -> None:
-    """R55: a TP of 0.200 for a 0.400 position (a partial fill): the repair cancels it and
-    sends nothing more until Binance confirms the cancel; then the TP is replaced at its
-    own level (10600.0, not the strategy's 10500.0) for 0.400. A refused cancel (the TP
-    rests) is never replaced: the report names it for the user."""
-    async with _owned(_compiled(), OrderSide.BUY, "0.400", "10000.0") as live:
-        _leg(live, "stop", "0.400", "9500.0")
-        small = _leg(live, "tp", "0.200", "10600.0")
+def _ack(live: _Live, order: Any) -> None:
+    """Binance's user stream finally accepts ``order`` (the delayed ack)."""
+    live.kernel.exec_engine.process(
+        TestEventStubs.order_accepted(
+            order, account_id=_ACCOUNT, venue_order_id=VenueOrderId("777")
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("resting", "small", "small_qty", "level", "qty", "kept", "resize", "post", "delete"),
+    [
+        pytest.param(
+            "tp",
+            STOP_LOSS,
+            "0.400",
+            "9500.0",
+            "1.000",
+            ("LIMIT", "1.000", "10500.0", "ACCEPTED"),
+            ("STOP_MARKET", "1.000", "9500.0", "ACCEPTED"),
+            _SL_POST,
+            _SL_DELETE,
+            id="stop_undersized",
+        ),
+        pytest.param(
+            "stop",
+            TAKE_PROFIT,
+            "0.200",
+            "10600.0",
+            "0.400",
+            ("STOP_MARKET", "0.400", "9500.0", "ACCEPTED"),
+            ("LIMIT", "0.400", "10600.0", "ACCEPTED"),
+            _TP_POST,
+            _TP_CANCEL,
+            id="take_profit_undersized",
+        ),
+    ],
+)
+async def test_undersized_leg_is_cancelled_only_after_its_replacement_is_accepted(
+    resting: str,
+    small: str,
+    small_qty: str,
+    level: str,
+    qty: str,
+    kept: tuple[str, str, str, str],
+    resize: tuple[str, str, str, str],
+    post: tuple[str, str],
+    delete: tuple[str, str],
+) -> None:
+    """R13: a stop of 0.400 for a 1.000 position (an entry grew the position) or a TP of
+    0.200 for 0.400 (a partial fill): the repair posts the full-size leg at the old one's
+    own level (10600.0, not the strategy's 10500.0) FIRST and cancels the old one only once
+    the replacement works, so a venue hold between the two writes never leaves the position
+    without its leg."""
+    async with _owned(_compiled(), OrderSide.BUY, qty, "10000.0") as live:
+        _leg(live, resting, qty, "10500.0" if resting == "tp" else "9500.0")
+        old = _leg(live, "stop" if small == STOP_LOSS else "tp", small_qty, level)
         _healthy_venue(live)
-        if ack:
-            _cancel_acked_venue(live)
+        _accept_cancels(live)
         memo = RepairMemo()
-        first = await _repair(live, memo, "0.400")
-        after_cancel = list(live.transport.writes())
-        await live.drain()  # Binance's answer to the cancel (refused: NT restores the TP)
-        waiting = await _repair(live, memo, "0.400")
-        if ack:
-            live.kernel.exec_engine.process(
-                TestEventStubs.order_canceled(small, account_id=_ACCOUNT)
-            )
-            await live.drain()
-        replaced = await _repair(live, memo, "0.400")
+        first = await _repair(live, memo, qty)
+        after_first = list(live.transport.writes())
+        second = await _repair(live, memo, qty)  # the venue accepted the replacement
+        after_second = list(live.transport.writes())
+        third = await _repair(live, memo, qty)
         writes = live.transport.writes()
         held = _legs(live)
-        small_status = small.status
+        old_status = old.status
+        leftover_cancel = list(memo.cancelled)
 
-    assert (first.state, first.sent) == (PENDING, ("cancel take-profit",))
-    assert after_cancel == [_TP_CANCEL]
-    if ack:
-        assert waiting.state == PENDING, "no replacement before the cancel is confirmed"
-        assert (replaced.state, replaced.sent) == (PENDING, ("take-profit",))
-        assert writes == [_TP_CANCEL, _TP_POST]
-        assert ("LIMIT", "0.400", "10600.0", "ACCEPTED") in held
-        assert ("LIMIT", "0.200", "10600.0", "CANCELED") in held
-        return
-    assert small_status == OrderStatus.ACCEPTED
-    assert waiting.state == UNPROTECTED
-    assert waiting.detail == (
-        "BTCUSDT: bot long 0.400 has no take-profit on Binance (its take-profit covers less "
-        "and Binance refused the resize); set one by hand, then restart"
+    assert (first.state, first.sent) == (PENDING, (small,))
+    assert after_first == [post], "the replacement goes out first, no cancel"
+    assert (second.state, second.sent) == (PENDING, (f"cancel {small}",))
+    assert after_second == [post, delete], "the old leg is cancelled only once the new one works"
+    assert third.state == PROTECTED
+    assert writes == [post, delete]
+    assert old_status == OrderStatus.CANCELED
+    assert held == sorted([kept, resize, (_kind_of(small), small_qty, level, "CANCELED")])
+    assert leftover_cancel == [], "the acknowledged cancel is settled"
+
+
+async def test_undersized_leg_whose_replacement_the_venue_rejects_is_reported() -> None:
+    """R13b: Binance rejects the full-size replacement: the undersized stop stays ACCEPTED
+    (never cancelled) and the report names the refused resize for the user; later passes
+    send nothing more for it."""
+    async with _owned(_compiled(), OrderSide.BUY, "1.000", "10000.0") as live:
+        _leg(live, "tp", "1.000", "10500.0")
+        stop = _leg(live, "stop", "0.400", "9500.0")
+        memo = RepairMemo()
+        sent = await _repair(live, memo, "1.000")  # the fake transport rejects the POST
+        report = await _repair(live, memo, "1.000")
+        again = await _repair(live, memo, "1.000")
+        writes = live.transport.writes()
+        status = stop.status
+
+    assert (sent.state, sent.sent) == (PENDING, ("stop-loss",))
+    assert (report.state, report.sent) == (UNPROTECTED, ())
+    assert report.detail == (
+        "BTCUSDT: bot long 1.000 has no stop on Binance (its stop covers less and Binance "
+        "refused the resize); set one by hand, then restart"
     )
-    assert writes == [_TP_CANCEL]
+    assert (again.state, again.new_problem) == (UNPROTECTED, False)
+    assert status == OrderStatus.ACCEPTED, "the undersized leg is never cancelled"
+    assert writes == [_SL_POST], "no cancel, no second replacement"
+
+
+async def test_undersized_leg_whose_cancel_the_venue_refuses_is_not_replaced_again() -> None:
+    """R13 edge: the full-size replacement works but Binance refuses the cancel of the
+    undersized leg: the position stays covered by the new stop, the repair is final (no
+    second replacement, no endless retry), and the old leg just rests."""
+    async with _owned(_compiled(), OrderSide.BUY, "1.000", "10000.0") as live:
+        _leg(live, "tp", "1.000", "10500.0")
+        small = _leg(live, "stop", "0.400", "9500.0")
+        _healthy_venue(live)  # accepts the POST, refuses the DELETE with the fake's -2010
+        memo = RepairMemo()
+        first = await _repair(live, memo, "1.000")
+        second = await _repair(live, memo, "1.000")
+        third = await _repair(live, memo, "1.000")
+        writes = live.transport.writes()
+        held = _legs(live)
+        status = small.status
+
+    assert (first.state, first.sent) == (PENDING, ("stop-loss",))
+    assert (second.state, second.sent) == (PENDING, ("cancel stop-loss",))
+    assert (third.state, third.sent) == (PROTECTED, ())
+    assert writes == [_SL_POST, _SL_DELETE], "one replacement, one cancel attempt, then done"
+    assert ("STOP_MARKET", "1.000", "9500.0", "ACCEPTED") in held, "the new stop covers"
+    assert status == OrderStatus.ACCEPTED, "the refused cancel leaves the old leg resting"
+
+
+async def test_undersized_leg_is_resent_after_the_wire_hold_clears() -> None:
+    """R13c: the bot's own wire holds the resize POST back (``VQ venue ...``), not Binance:
+    nothing is memoized as refused, the undersized stop stays, and once the hold clears the
+    replacement is sent again (then the old leg is cancelled)."""
+    async with _owned(_compiled(), OrderSide.BUY, "1.000", "10000.0") as live:
+        _leg(live, "tp", "1.000", "10500.0")
+        stop = _leg(live, "stop", "0.400", "9500.0")
+        _healthy_venue(live)
+        memo = RepairMemo()
+        live.held = H
+        first = await _repair(live, memo, "1.000")
+        second = await _repair(live, memo, "1.000")
+        held = (list(live.transport.writes()), dict(memo.refused), set(memo.resize_refused))
+        status_during = stop.status
+        live.held = None  # the hold clears
+        third = await _repair(live, memo, "1.000")
+        writes = live.transport.writes()
+
+    assert (first.state, first.sent) == (PENDING, ("stop-loss",))
+    assert (second.state, second.sent) == (PENDING, ("stop-loss",))
+    assert held == ([], {}, set()), "nothing reaches the venue, nothing is memoized as refused"
+    assert status_during == OrderStatus.ACCEPTED
+    assert (third.state, third.sent) == (PENDING, ("stop-loss",))
+    assert writes == [_SL_POST]
+
+
+async def test_submitted_replacement_is_not_resent_or_cancelled_until_binance_acks_it() -> None:
+    """S1a: the full-size stop POST stays SUBMITTED for two more repair passes: no second
+    POST and no DELETE of the undersized leg, the report is PENDING. Only once Binance's
+    acceptance arrives is the old leg cancelled, exactly once."""
+    async with _owned(_compiled(), OrderSide.BUY, "1.000", "10000.0") as live:
+        _leg(live, "tp", "1.000", "10500.0")
+        old = _leg(live, "stop", "0.400", "9500.0")
+        took = _unacked_venue(live)
+        _accept_cancels(live)
+        memo = RepairMemo()
+        first = await _repair(live, memo, "1.000")
+        after_first = list(live.transport.writes())
+        [replacement] = took
+        unacked = (old.status, replacement.status)
+        second = await _repair(live, memo, "1.000")
+        third = await _repair(live, memo, "1.000")
+        during = list(live.transport.writes())
+        _ack(live, replacement)
+        await live.drain()
+        fourth = await _repair(live, memo, "1.000")
+        writes = live.transport.writes()
+        ended = (old.status, replacement.status)
+        quantity = live.kernel.cache.positions_open()[0].quantity
+        cover = replacement.leaves_qty
+
+    assert (first.state, first.sent) == (PENDING, ("stop-loss",))
+    assert after_first == [_SL_POST], "the replacement goes out once"
+    assert unacked == (OrderStatus.ACCEPTED, OrderStatus.SUBMITTED)
+    assert (second.state, second.sent) == (PENDING, ()), "an unacked resize is not touched"
+    assert (third.state, third.sent) == (PENDING, ())
+    assert during == [_SL_POST], "no second POST, no DELETE while the resize is SUBMITTED"
+    assert (fourth.state, fourth.sent) == (PENDING, ("cancel stop-loss",))
+    assert writes == [_SL_POST, _SL_DELETE], "one cancel, only after the acceptance"
+    assert ended == (OrderStatus.CANCELED, OrderStatus.ACCEPTED)
+    assert cover >= quantity
+
+
+async def test_held_delete_after_the_replacement_worked_leaves_the_old_leg_resting() -> None:
+    """S1b: the full-size stop is ACCEPTED and the venue hold latches before the old
+    leg's DELETE: the old stop keeps resting, the new stop covers the position, and no
+    pass retries the held cancel -- even after the hold clears."""
+    async with _owned(_compiled(), OrderSide.BUY, "1.000", "10000.0") as live:
+        _leg(live, "tp", "1.000", "10500.0")
+        old = _leg(live, "stop", "0.400", "9500.0")
+        _healthy_venue(live)
+        _accept_cancels(live)
+        memo = RepairMemo()
+        first = await _repair(live, memo, "1.000")
+        live.held = H  # latched after the replacement POST reached the venue
+        second = await _repair(live, memo, "1.000")
+        third = await _repair(live, memo, "1.000")
+        during = list(live.transport.writes())
+        live.held = None  # the hold clears
+        fourth = await _repair(live, memo, "1.000")
+        writes = live.transport.writes()
+        quantity = live.kernel.cache.positions_open()[0].quantity
+        resting = max(
+            o.leaves_qty
+            for o in live.kernel.cache.orders()
+            if o.order_type.name == "STOP_MARKET" and o.status == OrderStatus.ACCEPTED
+        )
+        old_status = old.status
+
+    assert (first.state, first.sent) == (PENDING, ("stop-loss",))
+    assert (second.state, second.sent) == (PENDING, ("cancel stop-loss",)), "the cancel is tried"
+    assert (third.state, third.sent) == (PROTECTED, ())
+    assert (fourth.state, fourth.sent) == (PROTECTED, ())
+    assert during == [_SL_POST], "the held DELETE never reaches the venue"
+    assert writes == [_SL_POST], "and it is not retried once the hold clears"
+    assert old_status == OrderStatus.ACCEPTED, "the old leg still rests"
+    assert resting >= quantity, "the full-size leg covers"
 
 
 async def test_rejected_repair_leg_is_reported_and_not_resent() -> None:

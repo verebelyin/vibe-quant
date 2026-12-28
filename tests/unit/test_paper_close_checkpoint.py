@@ -49,6 +49,7 @@ def _close_guard(
         _listener=_GuardBridge(node),
         _is_guarded_strategy=lambda _sid: guarded,
         _stop_exited_strategies=lambda: trace.calls.append(("stop_exited",)),
+        _cancel_stopped_strategy_legs=lambda _event: None,
         evaluate_risk=lambda: trace.calls.append(("evaluate_risk",)),
     )
 

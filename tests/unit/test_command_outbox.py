@@ -223,6 +223,74 @@ def test_queued_entry_without_later_datum_is_never_sent() -> None:
     engine.dispose()
 
 
+def _end_state(engine: BacktestEngine) -> tuple[list[Any], list[Any]]:
+    """Everything a fill or a status can show: orders (type/status/qty/px/ts) and positions."""
+    orders = sorted(
+        (
+            str(x.instrument_id),
+            x.order_type.name,
+            x.status.name,
+            str(x.quantity),
+            str(x.filled_qty),
+            str(x.avg_px) if x.filled_qty else "0",
+            x.ts_last,
+            bool(x.is_reduce_only),
+        )
+        for x in engine.cache.orders()
+    )
+    positions = sorted(
+        (str(p.instrument_id), str(p.quantity), bool(p.is_open), str(p.avg_px_open))
+        for p in engine.cache.positions()
+    )
+    return orders, positions
+
+
+def _end_of_run_state(mode: str) -> tuple[list[Any], list[Any]]:
+    """The same traded session in any mode: one entry, then its SL/TP."""
+    data: list[Any] = _strategy_bars(_BTC, [100.0, 100.0, 100.0])
+    if mode == "bar":
+        # bar mode releases on this instrument's own 1m detail bars
+        data += [
+            _bar(_BTC, "1-MINUTE", _M, 10, 105.0),
+            _bar(_BTC, "1-MINUTE", _M, 11, 106.0),
+            _bar(_BTC, "1-MINUTE", _M, 12, 107.0),
+        ]
+    else:
+        data += [
+            _tick(_BTC, _T_SIGNAL + _S, 105.0),  # releases the entry
+            _tick(_BTC, _T_SIGNAL + 2 * _S, 105.0),  # releases SL/TP
+        ]
+    engine, _ = _run(mode=mode, data=data)
+    state = _end_state(engine)
+    engine.dispose()
+    return state
+
+
+@pytest.mark.parametrize("mode", ["", "bar", "trade_tick"], ids=["mode_off", "bar", "trade_tick"])
+def test_on_stop_sends_the_close_before_the_cancel_with_the_same_end_state(mode: str) -> None:
+    """Ruling R-5wa7l-3: ``on_stop`` sends the close first and the cancel-all second (paper's
+    hold-safe order), which is order-neutral for backtests. Pinned against the previous
+    cancel-then-close (the same template with its two calls swapped back): every order's type,
+    status, quantity, fill price and ts and every position's quantity are equal in all three
+    modes."""
+    from vibe_quant.dsl import templates
+
+    close = "    self.close_all_positions(self.instrument_id)"
+    cancel = "    self.cancel_all_orders(self.instrument_id)"
+    lines = list(templates.ON_STOP_LINES)
+    i = lines.index(close)
+    assert lines[i + 1] == cancel, "on_stop no longer closes right before its cancel-all"
+    lines[i], lines[i + 1] = cancel, close
+
+    head = _end_of_run_state(mode)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(templates, "ON_STOP_LINES", tuple(lines))
+        base = _end_of_run_state(mode)
+
+    assert head == base
+    assert head[1] != [], "the fixture trades: a flat, orderless run proves nothing"
+
+
 # ---------------------------------------------------------------------------
 # 4. command_release="" sends immediately and subscribes to nothing extra
 # ---------------------------------------------------------------------------

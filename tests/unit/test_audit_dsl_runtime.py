@@ -375,7 +375,8 @@ def _trail_fake() -> tuple[types.SimpleNamespace, list[dict[str, Any]]]:
         instrument_id=iid,
         instrument=types.SimpleNamespace(make_price=lambda p: p),
         cache=types.SimpleNamespace(
-            orders_open=lambda venue: [],
+            orders=lambda **kw: [],
+            orders_open=lambda **kw: [],
             orders_inflight=lambda **kw: [],
             positions_open=lambda venue: [pos],
         ),

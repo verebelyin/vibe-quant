@@ -357,15 +357,31 @@ def _cancel_all_by_id(
     order of the command's strategy and instrument that the bot OWNS, by its id (NT's own
     per-order path). A hand order NT filed under the strategy is left alone. A failure
     outside NT's retry classes (a transport timeout) on one order restores that order
-    (cancel-rejected) and goes on with the rest."""
-    from nautilus_trader.model.enums import OrderStatus
+    (cancel-rejected) and goes on with the rest.
+
+    5wa7l B1: only orders that existed when the command was issued (``ts_init`` not after the
+    command's) are taken, so SL/TP a late entry fill created meanwhile are never cancelled.
+    Each reduce-only order is checked again right before its DELETE: while the strategy then
+    has an open position on the instrument it is kept (restored if pending-cancel)."""
+    from nautilus_trader.model.enums import OrderSide, OrderStatus
 
     async def cancel_all(command: CancelAllOrders) -> None:
         cache = exec_client._cache
         mine = {"instrument_id": command.instrument_id, "strategy_id": command.strategy_id}
+        if command.order_side != OrderSide.NO_ORDER_SIDE:
+            mine["side"] = command.order_side
         orders = list(cache.orders_open(**mine))
         orders += [o for o in cache.orders_inflight(**mine) if o.status == OrderStatus.SUBMITTED]
         for order in orders:
+            if order.ts_init > command.ts_init or order.is_closed:
+                continue
+            if order.is_reduce_only and cache.positions_open(
+                instrument_id=command.instrument_id, strategy_id=command.strategy_id
+            ):
+                logger.info("cancel-all keeps %s: protects an open position", order.client_order_id)
+                if order.is_pending_cancel:
+                    _restore(exec_client, order, "kept: protects an open position")
+                continue
             if not _own(is_own, order):
                 # never sent: NT's cancel-all already marked it pending-cancel, so restore it
                 logger.warning("cancel-all leaves order %s alone: not own", order.client_order_id)

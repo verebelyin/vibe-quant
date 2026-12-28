@@ -171,7 +171,7 @@ def test_mixed_reasons_count_per_reason_on_one_strategy() -> None:
 
 def test_on_stop_summary_in_both_modes() -> None:
     """One summary WARNING, sorted reasons, before the outbox early return."""
-    for release, expected_calls in (("bar", []), ("", ["cancel", "close"])):
+    for release, expected_calls in (("bar", []), ("", ["close", "cancel"])):
         fake, calls = _controllable(release)
         fake._sizing_skips = {"no_equity": 2, "min_notional": 5}
         fake.on_stop()

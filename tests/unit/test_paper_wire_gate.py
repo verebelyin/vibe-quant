@@ -509,9 +509,10 @@ async def test_reads_and_user_stream_keepalive_pass_while_held() -> None:
 
 
 async def test_stop_during_hold_compiled_strategy() -> None:
-    """R19': SIGTERM while latched runs the compiled DSL ``on_stop`` (cancel-all, then
-    close-all). The cancel is refused at the wire (SL/TP back to ACCEPTED), the close is
-    denied at the guard's gate; nothing reaches Binance and the position stays open."""
+    """R19': SIGTERM while latched runs the compiled DSL ``on_stop`` (close first, then
+    cancel-all). The close is denied at the guard's gate and the cancel-all keeps the
+    reduce-only legs while the position is open (5wa7l), so no cancel is even attempted:
+    nothing reaches Binance and the position stays open with its SL/TP accepted."""
     async with _live(guard=True, strategy=_compiled()) as live:
         instrument = live.kernel.cache.instrument(live.iid)
         entry = live.accepted(
@@ -533,7 +534,7 @@ async def test_stop_during_hold_compiled_strategy() -> None:
 
         assert live.transport.writes() == writes_before
         assert (sl.status, tp.status) == (OrderStatus.ACCEPTED, OrderStatus.ACCEPTED)
-        assert _reasons(sl, OrderCancelRejected) == [HELD]
+        assert _reasons(sl, OrderCancelRejected) == [], "the legs were never asked to cancel"
         closes = [
             o
             for o in live.kernel.cache.orders()
@@ -636,6 +637,28 @@ async def test_production_build_gates_the_real_binance_client(
         assert transport.writes() == [("POST", "/fapi/v1/leverage")]
     finally:
         await paper._shutdown()
+
+
+async def test_paper_node_alone_turns_post_first_protection_on(
+    seeded: dict[str, Any],  # noqa: F811
+) -> None:
+    """Ruling R-5wa7l-1: POST-first protective resizes are paper/live only. The REAL node's
+    strategy build sets ``protection_post_first``; the same compiled config left at its
+    default (what every backtest builds) keeps cancel-first."""
+    paper = PaperTradingNode(_config(seeded))
+    try:
+        paper._strategy = paper._load_strategy()
+        paper._compiled_module = paper._compile_strategy(paper._strategy)
+        paper._resolved = paper._resolve_run_config(paper._compiled_module, paper._strategy)
+        strategies = paper._instantiate_strategies(paper._compiled_module, paper._strategy)
+    finally:
+        await paper._shutdown()
+    flags = [s.config.protection_post_first for s in strategies]  # type: ignore[attr-defined]
+    default = type(strategies[0].config).parse(  # type: ignore[attr-defined]
+        json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE"})
+    )
+    assert flags and all(flags), flags
+    assert default.protection_post_first is False
 
 
 async def test_production_gate_cancels_only_ids_of_the_nodes_current_ledger(
@@ -1127,8 +1150,15 @@ def _compiled(*, name: str = "wire_hold_probe", extra: dict[str, object] | None 
     )
     module = StrategyCompiler().compile_to_module(dsl)
     prefix = "".join(part.capitalize() for part in name.split("_"))
+    # protection_post_first: the paper node's own setting (backtests keep it off)
     cfg = getattr(module, f"{prefix}Config").parse(
-        json.dumps({"instrument_id": "BTCUSDT-PERP.BINANCE", "order_id_tag": "000"})
+        json.dumps(
+            {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
+                "order_id_tag": "000",
+                "protection_post_first": True,
+            }
+        )
     )
     strategy: Strategy = getattr(module, f"{prefix}Strategy")(config=cfg)
     return strategy
@@ -1136,13 +1166,11 @@ def _compiled(*, name: str = "wire_hold_probe", extra: dict[str, object] | None 
 
 #: #8044 R-W2 / 0m4xm: the ordinary exit sends the reduce-only close FIRST (a venue hold
 #: between the requests must never strand the close); the SL/TP are left to its fill. The
-#: ``on_stop`` shutdown still cancels by id, then closes.
+#: ``on_stop`` shutdown closes FIRST too (5wa7l): one write before the fill, the legs left
+#: to the position's own cleanup, and the cancel-all it runs after sends nothing while the
+#: position is open.
 _EXIT_WRITES = [("POST", "/fapi/v1/order")]
-_STOP_WRITES = [
-    ("DELETE", "/fapi/v1/algoOrder"),
-    ("DELETE", "/fapi/v1/order"),
-    ("POST", "/fapi/v1/order"),
-]
+_STOP_WRITES = [("POST", "/fapi/v1/order")]
 
 
 @pytest.mark.parametrize("verified", [False, True], ids=["unchecked", "agreed"])
@@ -1151,11 +1179,10 @@ async def test_compiled_exit_and_stop_send_nothing_before_the_venue_check(
     operation: str, verified: bool
 ) -> None:
     """P1-R8 / B5 / 0m4xm: before the node's first agreeing venue check, the compiled
-    strategy's ordinary exit and its ``on_stop`` (SIGTERM) cancel-all + close reach the
-    wire gate and are refused there: 0 writes, SL/TP stay ACCEPTED on Binance, the
-    position stays open, no latch. After agreement the ordinary exit sends one reduce-only
-    close and no cancel (the legs follow the fill); ``on_stop`` still cancels one per own
-    leg (by id) then closes."""
+    strategy's ordinary exit and its ``on_stop`` (SIGTERM) close reach the wire gate and are
+    refused there: 0 writes, SL/TP stay ACCEPTED on Binance, the position stays open, no latch.
+    After agreement each sends one reduce-only close and no cancel: the legs follow the fill
+    (``on_stop``'s own cancel-all keeps them while the position is open, 5wa7l)."""
     from vibe_quant.paper.guard import WIRE_UNCHECKED_PREFIX
 
     async with _live(guard=True, strategy=_compiled(), verified=verified) as live:
@@ -1180,9 +1207,9 @@ async def test_compiled_exit_and_stop_send_nothing_before_the_venue_check(
     assert sent == []
     # No cancel reached Binance: SL/TP rest there. Locally NT restores them after the
     # refused on_stop cancel; the ordinary exit's own close is refused too, and the
-    # teardown's on_stop cancel-all leaves them PENDING_CANCEL (the same as under a latch).
-    local = OrderStatus.ACCEPTED if operation == "on_stop" else OrderStatus.PENDING_CANCEL
-    assert (sl.status, tp.status) == (local, local)
+    # teardown's on_stop cancel-all keeps reduce-only legs while the position is open
+    # (5wa7l), so both are ACCEPTED either way.
+    assert (sl.status, tp.status) == (OrderStatus.ACCEPTED, OrderStatus.ACCEPTED)
     assert [o.status for o in closes] == [OrderStatus.REJECTED]
     [reason] = _reasons(closes[0], OrderRejected)
     assert reason.startswith(WIRE_UNCHECKED_PREFIX)
@@ -1377,14 +1404,19 @@ async def _inflight_legs_of_another_size(live: _Live) -> None:
         live.kernel.cache.update_order(order)
 
 
-async def test_unresolved_refused_cancel_places_no_second_pair_and_alerts(
+async def test_unanswered_startup_resize_waits_silently_then_alerts_once_after_30s(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B8: at start the strategy resizes the in-flight legs (cancel + replace); before
-    agreement the wire refuses both. NT keeps the SUBMITTED legs PENDING_CANCEL (they
-    may rest on Binance), the replacements are REJECTED. The first agreeing check places
-    no second pair over them; one critical alert asks for a manual check."""
+    """B8 (5wa7l): at start the strategy resizes the in-flight legs -- the replacement POST
+    goes FIRST, so the wire refuses it (and its one retry) before any cancel of the 0.500 legs
+    is attempted. NT keeps those legs SUBMITTED (they may rest on Binance), the 1.000
+    replacements are REJECTED. The first agreeing check places no second pair over them and
+    waits for Binance's answer: silent before the 30 s deadline, then ONE critical alert asking
+    for a manual check, still with nothing sent."""
+    from vibe_quant.paper import node
+
+    monkeypatch.setattr(node, "REARM_POLL_S", 0.01)
     alerts: list[Any] = []
     async with _restarted(seeded, _inflight_legs_of_another_size) as (paper, live):
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
@@ -1398,20 +1430,27 @@ async def test_unresolved_refused_cancel_places_no_second_pair_and_alerts(
         await live.drain()
         writes = live.transport.writes()
         built = _new_legs(live, before)
+        waiting = paper._rearm_timer is not None
+        before_deadline = list(alerts)
+        paper._rearm_since -= node.REARM_WAIT_ALERT_S  # the real recheck timer passes 30 s
+        await live.drain()
+        await live.drain()
+        writes_after = live.transport.writes()
 
     assert states == [
-        ("LIMIT", "0.500", "PENDING_CANCEL"),
+        ("LIMIT", "0.500", "SUBMITTED"),
         ("LIMIT", "1.000", "REJECTED"),
-        ("STOP_MARKET", "0.500", "PENDING_CANCEL"),
+        ("LIMIT", "1.000", "REJECTED"),
+        ("STOP_MARKET", "0.500", "SUBMITTED"),
+        ("STOP_MARKET", "1.000", "REJECTED"),
         ("STOP_MARKET", "1.000", "REJECTED"),
     ]
-    assert (writes, built) == ([], [])
+    assert (writes, built, writes_after) == ([], [], [])
+    assert waiting, "the re-check waits for Binance's answer to the 0.500 legs"
+    assert before_deadline == []
     [alert] = alerts
     assert alert.critical
-    assert alert.message == (
-        "paper PAPER-007: SL/TP check after the Binance check was skipped: a cancel refused "
-        f"before it is unresolved for {live.strategy.id}; check its protection on Binance"
-    )
+    assert "still waits after 30 s for orders Binance has not answered" in alert.message
 
 
 async def test_protection_re_evaluation_failure_alerts_and_the_check_stands(
@@ -1523,8 +1562,10 @@ def _healthy_venue(live: _Live, *, fill: bool = True) -> list[Any]:
     return took
 
 
-def _close_fill(live: _Live, order: Any, venue_id: Any = None, qty: str | None = None) -> None:
-    """The market close ``order`` filled at 10200 (queued into NT's exec engine)."""
+def _close_fill(
+    live: _Live, order: Any, venue_id: Any = None, qty: str | None = None, px: str = "10200.0"
+) -> None:
+    """The exit ``order`` filled at ``px`` (queued into NT's exec engine)."""
     kernel = live.kernel
     [position] = kernel.cache.positions_open()
     kernel.exec_engine.process(
@@ -1535,7 +1576,7 @@ def _close_fill(live: _Live, order: Any, venue_id: Any = None, qty: str | None =
             venue_order_id=venue_id or order.venue_order_id,
             position_id=position.id,
             last_qty=Quantity.from_str(qty) if qty is not None else None,
-            last_px=Price.from_str("10200.0"),
+            last_px=Price.from_str(px),
         )
     )
 
@@ -1674,13 +1715,17 @@ async def test_first_agreement_across_the_startup_legs_leaves_no_silent_one_legg
     assert sorted(wire) == sorted(accepted_legs)  # no leg reached the venue twice
 
 
-async def test_first_agreement_alerts_nothing_for_a_position_closed_while_cancels_pend(
+async def test_flat_restart_with_unanswered_legs_waits_then_alerts_once_after_30s(
     seeded: dict[str, Any],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The exit's close filled while its cancels are still PENDING_CANCEL: the position is
-    flat, so the first-agreement re-check sends no "cancel refused before" alert and no
-    order."""
+    """The exit's close filled while the start-up resize is still unanswered: the position is
+    flat and the 0.500 legs stay SUBMITTED (5wa7l: the POST-first resize cancelled nothing).
+    The first-agreement re-check sends no order and no alert before the 30 s deadline; after
+    it, ONE critical alert names the orders Binance has not answered, still with nothing sent."""
+    from vibe_quant.paper import node
+
+    monkeypatch.setattr(node, "REARM_POLL_S", 0.01)
     alerts: list[Any] = []
     async with _restarted(seeded, _inflight_legs_of_another_size) as (paper, live):
         monkeypatch.setattr(paper._journal, "alert", alerts.append)
@@ -1692,14 +1737,25 @@ async def test_first_agreement_alerts_nothing_for_a_position_closed_while_cancel
         _close_fill(live, close)
         await live.drain()
         flat = live.kernel.cache.positions_open() == []
-        pending = [o for o in live.kernel.cache.orders() if o.is_pending_cancel]
+        unanswered = [o for o in live.kernel.cache.orders() if o.status == OrderStatus.SUBMITTED]
         assert _agree(paper) is True
-        await _settle(live, paper)
+        # The re-check keeps waiting on the unanswered legs (a timer), so settle the queues
+        # twice instead of waiting the poll out: two drains hold every command it queued.
+        await live.drain()
+        await live.drain()
         writes = live.transport.writes()
+        before_deadline = list(alerts)
+        paper._rearm_since -= node.REARM_WAIT_ALERT_S  # the real recheck timer passes 30 s
+        await live.drain()
+        await live.drain()
+        writes_after = live.transport.writes()
 
     assert flat
-    assert len(pending) == 2
-    assert (alerts, writes) == ([], [])
+    assert len(unanswered) == 2, [(o.order_type.name, o.status.name) for o in unanswered]
+    assert (before_deadline, writes, writes_after) == ([], [], [])
+    [alert] = alerts
+    assert alert.critical
+    assert "still waits after 30 s for orders Binance has not answered" in alert.message
 
 
 def _exiting() -> Strategy:
@@ -3226,3 +3282,228 @@ async def test_unreadable_open_order_row_gives_a_hand_action_in_the_hold_alert(
         "orders on Binance and cancel any you do not recognise; the hold clears at the next "
         "agreeing check." in text
     )
+
+
+# ------------- 5wa7l T3 round 2: a group cancel never takes a leg it did not select (B1)
+
+
+async def test_flat_group_cancel_does_not_pick_up_protection_created_by_a_late_entry_fill() -> None:
+    """B1 (reviewer probe, adapted): a Close All starts flat with one accepted entry. Before the
+    asynchronous group cancel runs, the entry fills and its SL/TP are accepted. The cancel takes
+    only the ids selected when the operation began (the filled entry), never the new stop: no
+    DELETE, the position open with its stop -- a hold latching after a stop DELETE could
+    otherwise strand 1.000 without one."""
+    import msgspec
+    from nautilus_trader.model.enums import TimeInForce
+
+    from tests.unit.test_paper_exit_hold import _stops, _targets
+
+    compiled = _compiled()
+    # The exit timer stays quiet here: its residual-position retry (B3) would rightly close the
+    # late position, and this test pins only what the group cancel selects.
+    strategy = type(compiled)(
+        config=msgspec.structs.replace(compiled.config, market_exit_interval_ms=600_000)
+    )
+    async with _live(guard=True, strategy=strategy) as live:
+        _healthy_venue(live)
+        _accept_cancels(live)
+        entry = live.accepted(
+            live.strategy.order_factory.limit(
+                live.iid,
+                OrderSide.BUY,
+                Quantity.from_str("1.000"),
+                Price.from_str("10000.0"),
+                time_in_force=TimeInForce.GTC,
+            )
+        )
+        assert not live.kernel.cache.positions_open()
+        queued = asyncio.Event()
+        proceed = asyncio.Event()
+        cancel_all = live.client._cancel_all_orders
+
+        async def delay_group_cancel(command: Any) -> None:
+            queued.set()
+            await proceed.wait()
+            await cancel_all(command)
+
+        live.client._cancel_all_orders = delay_group_cancel
+        try:
+            assert live.guard.close_all().errors == []
+            await live.drain()
+            assert queued.is_set()
+            assert entry.status == OrderStatus.PENDING_CANCEL
+            live.kernel.exec_engine.process(
+                TestEventStubs.order_filled(
+                    entry,
+                    instrument=live.kernel.cache.instrument(live.iid),
+                    account_id=_ACCOUNT,
+                    last_px=Price.from_str("10000.0"),
+                    venue_order_id=entry.venue_order_id,
+                )
+            )
+            await live.drain()
+            assert [str(p.quantity) for p in live.kernel.cache.positions_open()] == ["1.000"]
+            assert _stops(live) == [("1.000", "ACCEPTED")]
+            assert _targets(live) == [("1.000", "ACCEPTED")]
+            request = live.transport.request
+
+            async def latch_after_stop_delete(method: Any, url: str, **kwargs: Any) -> Any:
+                result = await request(method, url, **kwargs)
+                if str(method).endswith("DELETE") and urlparse(url).path == "/fapi/v1/algoOrder":
+                    live.held = H
+                return result
+
+            live.transport.request = latch_after_stop_delete  # type: ignore[method-assign,assignment]
+            start = len(live.transport.writes())
+        finally:
+            proceed.set()
+            await live.drain()
+        positions = [str(p.quantity) for p in live.kernel.cache.positions_open()]
+        stops, deletes = (
+            _stops(live),
+            [w for w in live.transport.writes()[start:] if w[0] == "DELETE"],
+        )
+
+    assert positions == ["1.000"], positions
+    assert stops == [("1.000", "ACCEPTED")], stops
+    assert deletes == [], deletes
+
+
+async def test_group_cancel_keeps_a_selected_leg_once_a_position_opened() -> None:
+    """B1, send-time half: the group cancel selected a resting reduce-only leg while flat, then
+    the strategy's position opened before the DELETE left. The leg is kept (no DELETE, NT
+    restores it from pending-cancel to ACCEPTED) because it now protects an open position; the
+    selected non-reduce-only entry is still cancelled by id."""
+    from nautilus_trader.model.enums import TimeInForce
+
+    async with _live(guard=True) as live:
+        _accept_cancels(live)
+        sl, _tp = live.sl_tp()
+        entry = live.accepted(
+            live.strategy.order_factory.limit(
+                live.iid,
+                OrderSide.BUY,
+                Quantity.from_str("0.500"),
+                Price.from_str("9500.0"),
+                time_in_force=TimeInForce.GTC,
+            )
+        )
+        proceed = asyncio.Event()
+        cancel_all = live.client._cancel_all_orders
+
+        async def delay_group_cancel(command: Any) -> None:
+            await proceed.wait()
+            await cancel_all(command)
+
+        live.client._cancel_all_orders = delay_group_cancel
+        seen = _cancel_ids(live)
+        live.strategy.cancel_all_orders(live.iid)
+        await live.drain()
+        assert sl.status == OrderStatus.PENDING_CANCEL
+        await _long(live)  # the position opens before the queued DELETEs leave
+        proceed.set()
+        await live.drain()
+        statuses = (sl.status, _tp.status, entry.status)
+
+    assert seen == [("/fapi/v1/order", str(entry.client_order_id))], seen
+    assert statuses == (OrderStatus.ACCEPTED, OrderStatus.ACCEPTED, OrderStatus.CANCELED), statuses
+
+
+async def test_flat_group_cancel_respects_the_side_filter() -> None:
+    """S1 sibling: flat, ``cancel_all_orders(order_side=BUY)`` reaches the wire gate's by-id
+    cancel-all, which honours the command's side: only the BUY entry's DELETE, the SELL entry
+    and both SELL legs keep resting."""
+    from nautilus_trader.model.enums import TimeInForce
+
+    async with _live(guard=True) as live:
+        _accept_cancels(live)
+        sl, tp = live.sl_tp()
+        buy, sell = (
+            live.accepted(
+                live.strategy.order_factory.limit(
+                    live.iid,
+                    side,
+                    Quantity.from_str("0.500"),
+                    Price.from_str(price),
+                    time_in_force=TimeInForce.GTC,
+                )
+            )
+            for side, price in ((OrderSide.BUY, "9500.0"), (OrderSide.SELL, "11500.0"))
+        )
+        seen = _cancel_ids(live)
+        live.strategy.cancel_all_orders(live.iid, order_side=OrderSide.BUY)
+        await live.drain()
+        statuses = [o.status for o in (buy, sell, sl, tp)]
+
+    assert seen == [("/fapi/v1/order", str(buy.client_order_id))], seen
+    assert statuses == [OrderStatus.CANCELED] + [OrderStatus.ACCEPTED] * 3, statuses
+
+
+async def test_late_entry_fill_during_close_all_ends_flat_then_cancels_the_legs() -> None:
+    """B1 end to end with the default exit timer (ruling on 9423): the late entry fill of a flat
+    Close All opens 1.000 and its SL/TP rest. The group cancel takes neither leg; the exit's
+    retry (B3) closes the position, and only on the flat book are both legs cancelled by id.
+    Every DELETE reaches Binance after the position is flat, the exit finalizes."""
+    from nautilus_trader.model.enums import TimeInForce
+
+    async with _live(guard=True, strategy=_compiled()) as live:
+        _healthy_venue(live)
+        _accept_cancels(live)
+        entry = live.accepted(
+            live.strategy.order_factory.limit(
+                live.iid,
+                OrderSide.BUY,
+                Quantity.from_str("1.000"),
+                Price.from_str("10000.0"),
+                time_in_force=TimeInForce.GTC,
+            )
+        )
+        proceed = asyncio.Event()
+        cancel_all = live.client._cancel_all_orders
+
+        async def delay_group_cancel(command: Any) -> None:
+            await proceed.wait()
+            await cancel_all(command)
+
+        live.client._cancel_all_orders = delay_group_cancel
+        arrivals: list[tuple[str, str, bool]] = []
+        fake = live.transport.request
+
+        async def record(method: Any, url: str, **kwargs: Any) -> Any:
+            flat = not live.kernel.cache.positions_open()
+            arrivals.append((str(method).rsplit(".", 1)[-1], urlparse(url).path, flat))
+            return await fake(method, url, **kwargs)
+
+        live.transport.request = record  # type: ignore[method-assign,assignment]
+        assert live.guard.close_all().errors == []
+        await live.drain()
+        live.kernel.exec_engine.process(
+            TestEventStubs.order_filled(
+                entry,
+                instrument=live.kernel.cache.instrument(live.iid),
+                account_id=_ACCOUNT,
+                last_px=Price.from_str("10000.0"),
+                venue_order_id=entry.venue_order_id,
+            )
+        )
+        proceed.set()
+        for _ in range(20):
+            await live.drain()
+            if not live.strategy.is_exiting():
+                break
+        positions = [str(p.quantity) for p in live.kernel.cache.positions_open()]
+        legs = [
+            (o.order_type.name, o.status.name)
+            for o in live.kernel.cache.orders()
+            if o.is_reduce_only and o.order_type.name in ("STOP_MARKET", "LIMIT")
+        ]
+        exiting = live.strategy.is_exiting()
+
+    deletes = [a for a in arrivals if a[0] == "DELETE"]
+    assert positions == [], (positions, arrivals)
+    assert sorted(legs) == [("LIMIT", "CANCELED"), ("STOP_MARKET", "CANCELED")], legs
+    # the entry's own cancel (while still flat), then the two legs once flat again
+    assert [p for _m, p, _f in deletes].count("/fapi/v1/algoOrder") == 1, arrivals
+    assert all(flat for _m, _p, flat in deletes), arrivals
+    assert ("POST", "/fapi/v1/order", False) in arrivals, "the exit retry closed the late position"
+    assert exiting is False

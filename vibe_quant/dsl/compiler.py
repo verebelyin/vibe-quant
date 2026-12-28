@@ -428,11 +428,11 @@ class StrategyCompiler:
             "",
             "from nautilus_trader.core.uuid import UUID4",
             "from nautilus_trader.model.data import Bar, BarType, TradeTick",
-            "from nautilus_trader.model.enums import OrderSide, OrderType, PositionSide, PriceType, TimeInForce",
+            "from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, PositionSide, PriceType, TimeInForce",
             "from nautilus_trader.model.identifiers import InstrumentId",
             "from nautilus_trader.model.instruments import Instrument",
             "from nautilus_trader.model.objects import Price, Quantity",
-            "from nautilus_trader.model.events import OrderFilled, PositionChanged, PositionClosed, PositionOpened",
+            "from nautilus_trader.model.events import OrderAccepted, OrderCanceled, OrderCancelRejected, OrderDenied, OrderExpired, OrderFilled, OrderRejected, PositionChanged, PositionClosed, PositionOpened",
             "from nautilus_trader.model.orders import LimitOrder, MarketOrder, StopMarketOrder",
             "from nautilus_trader.trading.strategy import Strategy, StrategyConfig",
             "",
@@ -577,6 +577,11 @@ class StrategyCompiler:
         lines.append(
             '    command_release_bar_type: str = ""  '
             '# Own detail bar type releasing the outbox when command_release="bar"'
+        )
+        lines.append(
+            "    protection_post_first: bool = False  "
+            "# Paper/live only (the paper node sets it): a protective resize POSTs the new leg first "
+            "and cancels the old one once accepted; every backtest cancels first"
         )
         lines.append(
             '    entry_order: str = "market"  '
@@ -774,6 +779,11 @@ class StrategyCompiler:
             "        # Skipped entries per sizing reason (logged sparsely, summarised on stop)",
             "        self._sizing_skips: dict[str, int] = {}",
             "        self._maker_bars = 0",
+            "        # Paper/live protective swaps (5wa7l): in-flight replacement id -> leg kind, the newest",
+            "        # wanted leg per kind waiting for it, and the kinds whose next send is the one retry",
+            "        self._replacing: dict = {}",
+            "        self._swap_next: dict = {}",
+            "        self._swap_retry: set = set()",
             "        # Seeded RNG for the probabilistic execution-delay path so",
             "        # identical validation replays are byte-reproducible.",
             "        self._delay_rng = random.Random(",

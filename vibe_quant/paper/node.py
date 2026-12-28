@@ -1563,6 +1563,8 @@ class PaperTradingNode:
                 "instrument_id": instrument_id,
                 "order_id_tag": f"{idx:03d}",
                 "external_order_claims": [instrument_id],
+                # 5wa7l: protective resizes POST the new leg first (backtests cancel first)
+                "protection_post_first": True,
             }
             try:
                 cfg = config_cls.parse(json.dumps(raw_cfg))

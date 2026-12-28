@@ -17,10 +17,11 @@ backtest number moves):
   is submitted. No local price decides a stop (paper subscribes bars only): Binance
   refuses one the market already crossed (-2021), named as such for the user;
 * a leg Binance refused is not sent again at the same level for that position (memo);
-* an undersized leg (a partial fill grew the position) is cancelled and replaced at its
-  own level only after Binance confirmed the cancel;
+* an undersized leg (a partial fill grew the position) gets its full-size replacement at
+  its own level FIRST; the old leg is cancelled only once that replacement works, so a
+  venue hold between the two writes never leaves the position without a leg;
 * ``protected`` only once every leg is accepted; a repair leg Binance refused, or a
-  resize whose cancel it refused once, is ``unprotected`` (with the legs still owed);
+  resize whose replacement Binance refused, is ``unprotected`` (with the legs still owed);
 * flat on Binance, NT and the bot's record (RO-R2): the bot's own leftover reduce-only
   legs of that strategy are cancelled by their ids.
 
@@ -97,10 +98,11 @@ class RepairMemo:
     position: tuple[str, int] | None = None
     #: client order id -> leg, for every leg this repair submitted.
     sent: dict[str, str] = field(default_factory=dict)
-    #: client order id -> (leg, its level), for every undersized leg it cancelled.
-    cancelled: dict[str, tuple[str, Any]] = field(default_factory=dict)
-    #: leg -> the level of its cancelled undersized order, to replace it at.
-    replace: dict[str, Any] = field(default_factory=dict)
+    #: replacement client order id -> the undersized legs it supersedes: they are
+    #: cancelled once it works.
+    supersedes: dict[str, list[str]] = field(default_factory=dict)
+    #: client order ids of undersized legs it is cancelling.
+    cancelled: set[str] = field(default_factory=set)
     #: legs whose resize Binance refused once already.
     resize_refused: set[str] = field(default_factory=set)
     #: leg -> (level, Binance's reason) of a repair leg Binance refused: never re-sent
@@ -234,13 +236,26 @@ def _unresolved(orders: list[Any], memo: RepairMemo) -> bool:
     return False
 
 
-def _settle_memo(cache: Any, memo: RepairMemo) -> bool:
-    """Fold Binance's answers into ``memo`` (a refused leg moves to ``refused``; one the
-    bot's own wire refused while held is forgotten, so it is sent again). Returns True
-    while a leg or cancel of this repair is unanswered."""
+def _settle_memo(strategy: Any, memo: RepairMemo, quantity: Any) -> tuple[bool, tuple[str, ...]]:
+    """Fold Binance's answers into ``memo`` (a refused leg moves to ``refused``; a resize
+    Binance refused is ``resize_refused``; a replacement that rests cancels the undersized
+    legs it supersedes, except one that covers more of the open ``quantity`` than it does;
+    one the bot's own wire refused while held is forgotten, so it is
+    sent again). A cancel of the superseded leg is final either way: refused, the old leg
+    rests and the full-size replacement already covers the position. Returns whether a leg
+    or cancel of this repair is unanswered, and the legs whose old order it cancelled."""
     from nautilus_trader.model.identifiers import ClientOrderId
 
+    cache = strategy.cache
     waiting = False
+    sent: list[str] = []
+    for cid in list(memo.cancelled):  # cancels issued on an earlier pass
+        order = cache.order(ClientOrderId(cid))
+        if order is not None and order.status == OrderStatus.PENDING_CANCEL:
+            waiting = True
+            continue
+        # answered; a refused one leaves the old leg (the new one covers)
+        memo.cancelled.discard(cid)
     for cid, leg in list(memo.sent.items()):
         order = cache.order(ClientOrderId(cid))
         if order is None:
@@ -250,19 +265,24 @@ def _settle_memo(cache: Any, memo: RepairMemo) -> bool:
         elif order.status in (OrderStatus.REJECTED, OrderStatus.DENIED):
             del memo.sent[cid]
             reason = _reject_reason(order)
-            if not reason.startswith(_WIRE_REFUSAL):
-                memo.refused[leg] = (_level_of(order), reason)
-    for cid, (leg, level) in list(memo.cancelled.items()):
-        order = cache.order(ClientOrderId(cid))
-        if order is not None and order.status == OrderStatus.PENDING_CANCEL:
-            waiting = True
-            continue
-        del memo.cancelled[cid]
-        if order is not None and order.status == OrderStatus.CANCELED:
-            memo.replace[leg] = level  # confirmed: replace it at its own level
-        elif order is not None and order.is_open:
-            memo.resize_refused.add(leg)  # the cancel was refused: the old leg rests
-    return waiting
+            if reason.startswith(_WIRE_REFUSAL):
+                memo.supersedes.pop(cid, None)  # sent again once the hold clears
+                continue
+            memo.refused[leg] = (_level_of(order), reason)
+            if memo.supersedes.pop(cid, None) is not None:
+                memo.resize_refused.add(leg)  # the undersized leg rests: never replaced
+        elif order.status in (OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED):
+            for old_cid in memo.supersedes.pop(cid, []):
+                old = cache.order(ClientOrderId(old_cid))
+                if old is None or old.is_closed or old.is_pending_cancel:
+                    continue
+                if order.leaves_qty < min(old.leaves_qty, quantity):
+                    continue
+                memo.cancelled.add(old_cid)
+                strategy.cancel_order(old)
+                sent.append(f"cancel {leg}")
+                waiting = True  # issued, not answered yet
+    return waiting, tuple(sent)
 
 
 def _position_key(position: Any) -> tuple[str, int] | None:
@@ -300,8 +320,9 @@ def repair(
     symbol = _symbol(iid)
     if _unresolved(orders, memo):
         return ProtectionReport(UNRESOLVED)
-    if _settle_memo(cache, memo):
-        return ProtectionReport(PENDING)
+    waiting, cancelled = _settle_memo(strategy, memo, quantity)
+    if waiting:
+        return ProtectionReport(PENDING, sent=cancelled)
     problems: list[str] = []
     lines: list[str] = []  # every missing leg, in leg order: problems and owed notes
     leg_problems: dict[str, str] = {}
@@ -314,23 +335,23 @@ def repair(
         legs = [
             o
             for o in orders
-            if o.is_reduce_only and o.order_type == _LEG_TYPES[leg] and o.status in _WORKING
+            if o.is_reduce_only
+            and o.side == exit_side
+            and o.order_type == _LEG_TYPES[leg]
+            and o.status in _WORKING
         ]
         if any(o.leaves_qty >= quantity for o in legs):
             memo.reported.pop(leg, None)
             continue
         problem = None
+        older: list[Any] = []
         if legs:
             if leg in memo.resize_refused:
                 why = f"its {_SHORT_NAMES[leg]} covers less and Binance refused the resize"
                 problem = _unprotected(symbol, position, leg, why)
             else:
-                for order in legs:  # undersized: cancel first, replace once confirmed
-                    memo.cancelled[str(order.client_order_id)] = (leg, _level_of(order))
-                    strategy.cancel_order(order)
-                sent.append(f"cancel {leg}")
-                continue
-        level = memo.replace.pop(leg, None)
+                older = legs  # undersized: post the full-size leg first, cancel later
+        level: Any = _level_of(older[0]) if older else None
         if problem is None and level is None:
             if _uses_atr(strategy, leg, is_long) and not strategy._indicators_ready():
                 owed.append(leg)
@@ -370,7 +391,10 @@ def repair(
                 time_in_force=TimeInForce.GTC,
                 reduce_only=True,
             )
-        memo.sent[str(order.client_order_id)] = leg
+        cid = str(order.client_order_id)
+        memo.sent[cid] = leg
+        if older:
+            memo.supersedes[cid] = [str(old.client_order_id) for old in older]
         strategy.submit_order(order)
         sent.append(leg)
     if problems:
