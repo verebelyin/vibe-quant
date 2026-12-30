@@ -24,6 +24,7 @@ from vibe_quant.paper.config import (
     PaperTradingConfig,
 )
 from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import load_strategy
 
 #: The four directional stop/target fields that may carry ``signal_level``.
 _SIGNAL_LEVEL_FIELDS = (
@@ -116,7 +117,7 @@ def test_paper_refuses_directional_signal_level(tmp_path: Path, field: str) -> N
     node = _node(db_file)
     try:
         with pytest.raises(ConfigurationError, match="does not support signal_level stops/targets"):
-            node._load_strategy()
+            load_strategy(node._config, node._state_manager)
     finally:
         node._state_manager.close()
 
@@ -137,7 +138,7 @@ def test_paper_runs_as_today_without_the_features(tmp_path: Path, over: dict[str
     db_file = _write_strategy_db(tmp_path / "test_paper.db", _dsl_config(**over))
     node = _node(db_file)
     try:
-        strategy = node._load_strategy()
+        strategy = load_strategy(node._config, node._state_manager)
         assert strategy.name == "test_strategy"
     finally:
         node._state_manager.close()

@@ -19,6 +19,7 @@ from tests.unit.test_audit_paper_node import DSL
 from tests.unit.test_paper_unreviewed_features import _node, _write_strategy_db
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import load_strategy
 
 #: Sentinel for "the DSL has no max_bars_in_trade key at all".
 _ABSENT = object()
@@ -45,7 +46,7 @@ def test_unset_max_bars_in_trade_still_loads(
     db_file = _write_strategy_db(tmp_path / "test_paper.db", _dsl_config(max_bars_in_trade))
     node = _node(db_file)
     try:
-        strategy = node._load_strategy()
+        strategy = load_strategy(node._config, node._state_manager)
         assert strategy.name == "test_strategy"
         assert strategy.max_bars_in_trade is expected
     finally:
@@ -59,7 +60,7 @@ def test_loader_refuses_max_bars_in_trade(tmp_path: Path, n_bars: int) -> None:
     node = _node(db_file)
     try:
         with pytest.raises(ConfigurationError, match="does not support max_bars_in_trade"):
-            node._load_strategy()
+            load_strategy(node._config, node._state_manager)
     finally:
         node._state_manager.close()
 

@@ -22,7 +22,9 @@ from tests.unit.test_paper_liquidation_detector import (  # noqa: F401
 )
 from vibe_quant.logging.events import EventType
 from vibe_quant.logging.writer import EventWriter
+from vibe_quant.paper import node as node_module
 from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import load_strategy
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,8 +44,10 @@ async def test_strategy_name_is_published_after_the_strategy_loads(
 ) -> None:
     names = ("alpha_probe", "beta_probe")
     node = _node(seeded)
-    real = node._load_strategy()
-    monkeypatch.setattr(node, "_load_strategy", lambda: real.model_copy(update={"name": names[0]}))
+    real = load_strategy(node._config, node._state_manager)
+    monkeypatch.setattr(
+        node_module, "load_strategy", lambda *_: real.model_copy(update={"name": names[0]})
+    )
 
     early_path = tmp_path / "early"
     early_writer = EventWriter(run_id=node._config.trader_id, base_path=early_path)
@@ -64,7 +68,7 @@ async def test_strategy_name_is_published_after_the_strategy_loads(
 
     second = PaperTradingNode(_config(seeded, trader_id="PAPER-008"))
     monkeypatch.setattr(
-        second, "_load_strategy", lambda: real.model_copy(update={"name": names[1]})
+        node_module, "load_strategy", lambda *_: real.model_copy(update={"name": names[1]})
     )
     try:
         await second._initialize()

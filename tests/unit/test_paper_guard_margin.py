@@ -33,6 +33,7 @@ from vibe_quant.paper.guard import (
     TradingGuardConfig,
 )
 from vibe_quant.paper.node import PaperTradingNode, _GuardBridge
+from vibe_quant.paper.run_config import class_names, load_strategy, resolve_run_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -405,8 +406,8 @@ def test_non_margin_gate_denial_still_does_not_alert(
 
 
 def _module_with_fields(node: PaperTradingNode, *fields: str) -> Any:
-    dsl = node._load_strategy()
-    _, config_name = node._class_names(dsl)
+    dsl = load_strategy(node._config, node._state_manager)
+    _, config_name = class_names(dsl)
     cfg_cls = type(config_name, (), {"__struct_fields__": fields})
     return dsl, SimpleNamespace(**{config_name: cfg_cls})
 
@@ -438,7 +439,7 @@ def test_paper_strips_backtest_margin_params(
     dsl, module = _module_with_fields(
         node, "rsi_14_period", "take_profit_risk_reward", "max_margin_pct", "margin_leverage"
     )
-    resolved = node._resolve_run_config(module, dsl)
+    resolved = resolve_run_config(node._config, node._state_manager, module, dsl)
     assert resolved.strategy_params == {"rsi_14_period": 21}
     assert "max_margin_pct" not in resolved.strategy_params
     assert "margin_leverage" not in resolved.strategy_params

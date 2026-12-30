@@ -3,7 +3,7 @@
 Before this change paper read a validation
 run's stored leverage with its own loose rule (any non-positive or non-numeric
 value silently fell back to 10, ``float(10**400)`` raised ``OverflowError``),
-then applied its own integer check in ``_resolve_run_config`` and forced the
+then applied its own integer check in ``resolve_run_config`` and forced the
 config-file override through ``int()`` (so ``2.5`` became ``2`` and ``True``
 became ``1``). Both now go through
 :class:`vibe_quant.liquidation_settings.LiquidationSettings`; the
@@ -43,10 +43,8 @@ from tests.unit.test_paper_exposure_refusal import _run as _validation_run
 from vibe_quant.liquidation_settings import LIQUIDATION_MODES
 from vibe_quant.paper.cli import load_config_from_json
 from vibe_quant.paper.config import ConfigurationError
-from vibe_quant.paper.node import (
-    PaperTradingNode,
-    validated_run_liquidation,
-)
+from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import validated_run_liquidation
 
 if TYPE_CHECKING:
     from pathlib import Path

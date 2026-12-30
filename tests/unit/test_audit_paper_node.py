@@ -37,8 +37,9 @@ from vibe_quant.paper.config import (
     SizingModuleConfig,
 )
 from vibe_quant.paper.guard import GuardState, HaltReason
-from vibe_quant.paper.node import NodeState, PaperTradingNode, ResolvedRunConfig
+from vibe_quant.paper.node import NodeState, PaperTradingNode
 from vibe_quant.paper.persistence import PaperCommandQueue
+from vibe_quant.paper.run_config import ResolvedRunConfig
 from vibe_quant.reconciliation import load_trades
 
 if TYPE_CHECKING:

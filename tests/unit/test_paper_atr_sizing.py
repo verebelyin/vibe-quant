@@ -18,7 +18,7 @@ from tests.unit.test_validation_strategy_params import _dsl
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.parser import validate_strategy_dict
-from vibe_quant.paper import node as node_mod
+from vibe_quant.paper import run_config
 from vibe_quant.paper.cli import load_config_from_json
 from vibe_quant.paper.config import (
     BinanceTestnetConfig,
@@ -27,6 +27,7 @@ from vibe_quant.paper.config import (
     SizingModuleConfig,
 )
 from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import load_strategy, resolve_run_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -78,10 +79,10 @@ def _resolve(
     params: dict[str, object],
     timeframe: str = "1m",
     sizing: SizingModuleConfig | None = None,
-) -> node_mod.ResolvedRunConfig:
+) -> run_config.ResolvedRunConfig:
     node, module, dsl = _node(tmp_path, params, timeframe, sizing)
     try:
-        return node._resolve_run_config(module, dsl)  # type: ignore[arg-type]
+        return resolve_run_config(node._config, node._state_manager, module, dsl)  # type: ignore[arg-type]
     finally:
         node._state_manager.close()
 
@@ -90,7 +91,7 @@ def _resolve(
 
 
 def test_atr_run_is_refused_while_atr_sizing_is_not_approved(tmp_path: Path) -> None:
-    assert node_mod.ATR_SIZING_APPROVED is False
+    assert run_config.ATR_SIZING_APPROVED is False
     with pytest.raises(ConfigurationError) as excinfo:
         _resolve(tmp_path, dict(_ATR), timeframe="4h")
     assert "sizing_mode='atr'; paper trading supports only 'risk' sizing" in str(excinfo.value)
@@ -117,7 +118,7 @@ def test_atr_period_has_no_warmup_cap_so_the_approval_switch_decides(
 def test_atr_period_has_no_warmup_cap_when_atr_sizing_is_approved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(node_mod, "ATR_SIZING_APPROVED", True)
+    monkeypatch.setattr(run_config, "ATR_SIZING_APPROVED", True)
     resolved = _resolve(tmp_path, {**_ATR, "sizing_atr_period": 43}, timeframe="4h")
     assert resolved.strategy_params["sizing_atr_period"] == 43
 
@@ -159,7 +160,7 @@ def test_non_numeric_atr_multiplier_keeps_the_decimal_parse_error(tmp_path: Path
 
 @pytest.fixture()
 def approved(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(node_mod, "ATR_SIZING_APPROVED", True)
+    monkeypatch.setattr(run_config, "ATR_SIZING_APPROVED", True)
 
 
 @pytest.mark.parametrize(
@@ -225,8 +226,10 @@ async def test_restore_of_an_atr_trader_re_resolves_the_validated_atr_params(
     saved = ctx.cfg_dir / f"paper_{r.json()['run_id']}.json"
     node = PaperTradingNode(load_config_from_json(saved))
     try:
-        strategy = node._load_strategy()
-        resolved = node._resolve_run_config(node._compile_strategy(strategy), strategy)
+        strategy = load_strategy(node._config, node._state_manager)
+        resolved = resolve_run_config(
+            node._config, node._state_manager, node._compile_strategy(strategy), strategy
+        )
     finally:
         node._state_manager.close()
     assert resolved.strategy_params["sizing_mode"] == "atr"

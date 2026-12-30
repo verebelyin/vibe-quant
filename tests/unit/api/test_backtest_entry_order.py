@@ -19,6 +19,7 @@ import pytest
 
 from vibe_quant.db.state_manager import StateManager  # noqa: TCH001
 from vibe_quant.fees import FeeSchedule
+from vibe_quant.paper.run_config import resolve_run_config
 from vibe_quant.validation.runner import ValidationRunner
 
 if TYPE_CHECKING:
@@ -164,7 +165,7 @@ async def test_post_only_validation_run_refused_by_paper(client, tmp_path: Path)
     dsl = validate_strategy_dict(_VALID_DSL)
     module = StrategyCompiler().compile_to_module(dsl)
     with pytest.raises(ConfigurationError, match="entry_order") as excinfo:
-        node._resolve_run_config(module, dsl)
+        resolve_run_config(node._config, node._state_manager, module, dsl)
     assert str(rid) in str(excinfo.value)
 
 

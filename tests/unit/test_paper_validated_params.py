@@ -21,6 +21,7 @@ from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.dsl.parser import validate_strategy_dict
 from vibe_quant.paper.config import BinanceTestnetConfig, ConfigurationError, PaperTradingConfig
 from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import resolve_run_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -57,7 +58,7 @@ def _resolve(
         )
     )
     try:
-        resolved = node._resolve_run_config(module, dsl)
+        resolved = resolve_run_config(node._config, node._state_manager, module, dsl)
     finally:
         node._state_manager.close()
     return module.StrategyParamsProbeConfig, dict(resolved.strategy_params)

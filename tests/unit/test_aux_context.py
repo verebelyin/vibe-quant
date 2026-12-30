@@ -130,7 +130,7 @@ def test_paper_rejects_context_indicator(ind_type: str) -> None:
     import vibe_quant.dsl.plugins.positioning  # noqa: F401
     import vibe_quant.dsl.plugins.taker  # noqa: F401
     from vibe_quant.paper.config import ConfigurationError
-    from vibe_quant.paper.node import reject_context_indicators
+    from vibe_quant.paper.run_config import reject_context_indicators
 
     dsl = _funding_dsl()
     dsl["indicators"] = {"x": {"type": ind_type, "period": 30}}

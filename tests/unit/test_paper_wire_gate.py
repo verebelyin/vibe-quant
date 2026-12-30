@@ -64,6 +64,7 @@ from vibe_quant.paper.guard import (
 from vibe_quant.paper.halt_state import RESTORED_HALT_PREFIX, RestoredHalt
 from vibe_quant.paper.node import PaperTradingNode
 from vibe_quant.paper.ownership import OwnershipLedger
+from vibe_quant.paper.run_config import load_strategy, resolve_run_config
 from vibe_quant.paper.wire_gate import WriteGate, install_write_gate
 
 if TYPE_CHECKING:
@@ -607,9 +608,11 @@ async def test_install_refuses_a_binance_client_without_its_transport() -> None:
 
 def _production_node(seeded: dict[str, Any]) -> tuple[PaperTradingNode, TradingNode]:
     paper = PaperTradingNode(_config(seeded))
-    paper._strategy = paper._load_strategy()
+    paper._strategy = load_strategy(paper._config, paper._state_manager)
     paper._compiled_module = paper._compile_strategy(paper._strategy)
-    paper._resolved = paper._resolve_run_config(paper._compiled_module, paper._strategy)
+    paper._resolved = resolve_run_config(
+        paper._config, paper._state_manager, paper._compiled_module, paper._strategy
+    )
     paper._compiled_strategies = paper._instantiate_strategies(
         paper._compiled_module, paper._strategy
     )
@@ -648,9 +651,11 @@ async def test_paper_node_alone_turns_post_first_protection_on(
     default (what every backtest builds) keeps cancel-first."""
     paper = PaperTradingNode(_config(seeded))
     try:
-        paper._strategy = paper._load_strategy()
+        paper._strategy = load_strategy(paper._config, paper._state_manager)
         paper._compiled_module = paper._compile_strategy(paper._strategy)
-        paper._resolved = paper._resolve_run_config(paper._compiled_module, paper._strategy)
+        paper._resolved = resolve_run_config(
+            paper._config, paper._state_manager, paper._compiled_module, paper._strategy
+        )
         strategies = paper._instantiate_strategies(paper._compiled_module, paper._strategy)
     finally:
         await paper._shutdown()
@@ -1297,7 +1302,7 @@ async def _restarted(
     check is applied through the node's own ``_venue_apply``. ``settle=False`` yields
     with the start-up SL/TP still queued (INITIALIZED, not yet at the wire). ``owned``:
     the adopted position is the bot's own saved record (else a hand position)."""
-    from vibe_quant.paper.node import ResolvedRunConfig
+    from vibe_quant.paper.run_config import ResolvedRunConfig
 
     paper = PaperTradingNode(_config(seeded))
     try:
@@ -2430,8 +2435,9 @@ async def owned_restart(
     saved checkpoint, NT reconciles ``before_start`` into the cache, the guard reports to
     the REAL node bridge and the REAL node predicates gate the REAL Binance client.
     ``strategy`` (default: a plain claiming one) must claim BTC's reconciled orders."""
-    from vibe_quant.paper.node import ResolvedRunConfig, _GuardBridge
+    from vibe_quant.paper.node import _GuardBridge
     from vibe_quant.paper.persistence import StatePersistence
+    from vibe_quant.paper.run_config import ResolvedRunConfig
 
     if prior is not None:
         _write_prior(seeded["db"], prior)

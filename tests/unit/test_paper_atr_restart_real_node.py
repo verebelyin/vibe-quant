@@ -46,7 +46,7 @@ from tests.unit.test_paper_margin_refusal_real_node import (
     _VerifiedExecClient,
 )
 from vibe_quant.data.catalog import get_bar_type
-from vibe_quant.paper import node as node_mod
+from vibe_quant.paper import run_config
 from vibe_quant.paper.guard import GuardState
 
 if TYPE_CHECKING:
@@ -241,7 +241,7 @@ async def test_restart_with_adopted_position_arms_protection_and_sizes_the_first
 ) -> None:
     import nautilus_trader.adapters.binance.factories as binance_factories
 
-    monkeypatch.setattr(node_mod, "ATR_SIZING_APPROVED", True)
+    monkeypatch.setattr(run_config, "ATR_SIZING_APPROVED", True)
     monkeypatch.setattr("vibe_quant.paper.warmup.fetch_closed_klines", _wide_klines)
     _Venue.submitted, _Venue.held = [], "0"
     monkeypatch.setattr(binance_factories, "BinanceLiveExecClientFactory", _AdoptingExecFactory)

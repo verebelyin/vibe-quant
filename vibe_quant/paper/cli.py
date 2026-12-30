@@ -51,8 +51,9 @@ from vibe_quant.paper.config import (
     account_id,
     credential_env_names,
 )
-from vibe_quant.paper.node import run_paper_trading, validated_leverage_override
+from vibe_quant.paper.node import run_paper_trading
 from vibe_quant.paper.persistence import StatePersistence
+from vibe_quant.paper.run_config import validated_leverage_override
 from vibe_quant.sizing_settings import SizingConfigError, SizingSettings
 
 if TYPE_CHECKING:

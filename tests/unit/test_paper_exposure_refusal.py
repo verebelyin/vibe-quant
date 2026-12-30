@@ -2,7 +2,7 @@
 
 One shared rule, :func:`vibe_quant.paper.config.check_paper_exposure`, refuses a
 paper start whose effective ``max_position_pct`` exceeds paper's effective
-leverage. The node calls it in ``_resolve_run_config`` right after the
+leverage. The node calls it in ``resolve_run_config`` right after the
 ``max_leverage`` check (before any strategy, checkpoint restore or TradingNode),
 and the API calls it before credentials and before any run row.
 
@@ -140,7 +140,7 @@ async def test_node_leverage_override_below_cap_refused(
 ) -> None:
     """P4 (node path): ``cfg.leverage`` reaches the rule as the leverage override.
 
-    ``_resolve_run_config`` must pass ``cfg.leverage`` into ``check_paper_exposure``,
+    ``resolve_run_config`` must pass ``cfg.leverage`` into ``check_paper_exposure``,
     not ``None``: with the run's leverage (5) the cap (3.0) would pass, so only the
     override refusing proves the node wires the override through.
     """
@@ -254,7 +254,7 @@ async def test_node_refusal_on_restore_path(seed: dict[str, Any], fake_tradingno
 async def test_refusal_before_any_node(
     seed: dict[str, Any], fake_tradingnode: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P13: the raise site is inside ``_resolve_run_config``; start() writes + alerts."""
+    """P13: the raise site is inside ``resolve_run_config``; start() writes + alerts."""
     rid = _run(seed, {"max_position_pct": 3, "leverage": 2})
     node = PaperTradingNode(_config(seed, rid))
     fake = FakeJournal()

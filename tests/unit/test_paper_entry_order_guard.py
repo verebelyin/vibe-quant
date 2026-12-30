@@ -9,7 +9,7 @@ so today it would be logged as "not applied").
 Two independent paths are covered:
 
 * a run that carries ``entry_order`` other than ``"market"`` (or a value that
-  is not the string ``"market"`` at all) is refused by ``_resolve_run_config``;
+  is not the string ``"market"`` at all) is refused by ``resolve_run_config``;
 * a strategy launched by ``strategy_id`` alone (no ``validation_run_id``) skips
   that branch and trades the compiled defaults, so the guard also inspects the
   *effective* config before any strategy is instantiated.
@@ -29,7 +29,8 @@ from tests.unit.test_audit_paper_node import (
 from tests.unit.test_audit_paper_node import seeded as _audit_seeded  # noqa: F401
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.paper.config import ConfigurationError
-from vibe_quant.paper.node import PaperTradingNode, ResolvedRunConfig
+from vibe_quant.paper.node import PaperTradingNode
+from vibe_quant.paper.run_config import ResolvedRunConfig, class_names, load_strategy
 
 # The audit suite's `seeded` (strategy + completed validation run) and
 # `fake_tradingnode` (no real NT node) fixtures are imported under aliases and
@@ -136,7 +137,7 @@ async def test_paper_accepts_market_entry_order(
 
 def _fake_compiled_module(dsl: Any, entry_order: object) -> ModuleType:
     """A stand-in compiled module whose config carries ``entry_order``."""
-    strategy_name, config_name = PaperTradingNode._class_names(dsl)
+    strategy_name, config_name = class_names(dsl)
 
     class _Config:
         def __init__(self) -> None:
@@ -165,7 +166,7 @@ def test_effective_non_market_config_refused_without_validation_run(
     node = PaperTradingNode(
         _config(seeded, validation_run_id=None, symbols=["BTCUSDT"]),
     )
-    dsl = node._load_strategy()
+    dsl = load_strategy(node._config, node._state_manager)
     node._resolved = ResolvedRunConfig(
         symbols=["BTCUSDT"],
         strategy_params={},

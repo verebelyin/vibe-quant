@@ -42,6 +42,7 @@ from vibe_quant.alerts.telegram import TelegramUnavailableError
 from vibe_quant.api.schemas.paper_trading import PaperRestoreRequest, PaperStartRequest
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.paper import lineage
+from vibe_quant.paper import node as node_module
 from vibe_quant.paper.account_lock import (
     AccountBusyError,
     acquire_account_lock,
@@ -614,7 +615,7 @@ async def test_startup_preserves_prior_clean_read_with_latest_error(
         )
     )
 
-    def _past_check() -> Any:
+    def _past_check(*_: object) -> Any:
         raise RuntimeError("PAST-CHECK")
 
     try:
@@ -623,7 +624,7 @@ async def test_startup_preserves_prior_clean_read_with_latest_error(
                 await node._initialize()
             assert str(exc_info.value) == expected
         else:
-            monkeypatch.setattr(node, "_load_strategy", _past_check)
+            monkeypatch.setattr(node_module, "load_strategy", _past_check)
             with pytest.raises(RuntimeError, match="PAST-CHECK"):
                 await node._initialize()
     finally:

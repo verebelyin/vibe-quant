@@ -25,6 +25,7 @@ from vibe_quant.paper.node import (
     NodeStatus,
     PaperTradingNode,
 )
+from vibe_quant.paper.run_config import load_strategy
 
 _STRATEGY_DSL: dict[str, Any] = {
     "name": "test_strategy",
@@ -205,7 +206,7 @@ class TestPaperTradingNode:
     def test_load_strategy(self, db_path: Path):
         node = _node(db_path)
         try:
-            strategy = node._load_strategy()
+            strategy = load_strategy(node._config, node._state_manager)
 
             assert strategy.name == "test_strategy"
             assert strategy.timeframe == "1h"
@@ -216,7 +217,7 @@ class TestPaperTradingNode:
         node = _node(db_path, strategy_id=999)
         try:
             with pytest.raises(ConfigurationError, match="not found"):
-                node._load_strategy()
+                load_strategy(node._config, node._state_manager)
         finally:
             node._state_manager.close()
 
