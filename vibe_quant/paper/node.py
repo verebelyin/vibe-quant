@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import html
 import json
 import logging
 import math
@@ -54,6 +53,26 @@ from vibe_quant.paper.admission import (
     StartFacts,
     StartIntent,
     check,
+)
+from vibe_quant.paper.alert_text import (
+    HOLD_ALERT_MAX_CHARS,
+    NO_STOP,
+    exit_reason_of,
+    foreign_order_text,
+    halt_alert_text,
+    hold_action,
+    hold_alert_text,
+    hold_report,
+    hold_stops_text,
+    leftover_text,
+    session_label,
+    side_amount,
+    symbol_of,
+    trade_close_message,
+    trade_open_message,
+    unknown_record_text,
+    unreadable_action,
+    utc_text,
 )
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
@@ -85,8 +104,6 @@ from vibe_quant.paper.force_orders import build_binance_fetch
 from vibe_quant.paper.guard import (
     CLOSE_ALL_NOT_CHECKED,
     ENTRY_CHECK_FAILED_PREFIX,
-    FLATTEN_DEFERRED,
-    HOLD_FLATTEN_NOT_SENT,
     HOLD_NOT_SENT_PREFIX,
     MARGIN_DENIAL_PREFIX,
     UNOWNED_PREFIX,
@@ -192,13 +209,6 @@ VENUE_CHECK_INTERVAL_S = 35.0
 VENUE_BACKOFF_MAX_S = 60.0
 #: Q4: the verified config may be at most this old when a new entry is admitted.
 VENUE_CHECK_VERIFIED_MAX_AGE_S = 90.0
-#: opspt R34: chars of the mismatch detail and of the position list in the HOLD alert.
-HOLD_DETAIL_MAX_CHARS = 1_000
-#: B6: the whole HOLD text after HTML escaping; Telegram's 4,096 minus room for the
-#: "🚨 CIRCUIT BREAKER · HH:MM:SS UTC" header line.
-HOLD_ALERT_MAX_CHARS = 4_000
-#: Order types the HOLD alert counts as a stop resting on Binance.
-_STOP_ORDER_TYPES = frozenset({"STOP_MARKET", "STOP_LIMIT", "TRAILING_STOP_MARKET"})
 #: Consecutive failed (or inconclusive) reads that page the operator once.
 VENUE_CHECK_FAILS_ALERT = 3
 #: Seconds one venue read may take before it counts as a failed read.
@@ -244,229 +254,6 @@ EVENT_STARTUP_WAIT_S = 10.0
 #: ci7q9: seconds a trade-alert task waits before reading the cache, so the strategy's
 #: SL/TP orders (submitted only after the entry fill) are visible. Never on the NT callback.
 TRADE_ALERT_DELAY_S = 2.0
-
-#: 3ljxh: direction -> (open emoji, arrow emoji) for the human-friendly trade texts.
-_DIRECTION_EMOJI = {"LONG": ("🟢", "📈"), "SHORT": ("🔴", "📉")}
-
-#: 3ljxh: exit reason -> the text shown in the close alert (fallback: ``❔ <reason>``).
-_EXIT_REASON_TEXT = {
-    "stop_loss": "🛑 stop loss hit",
-    "take_profit": "🎯 take profit hit",
-    "signal": "📊 strategy signal",
-    "halt_or_close_all": "⏹️ closed by halt",
-}
-
-
-def _signed(value: float, decimals: int = 2) -> str:
-    """A number with an explicit sign; negatives use U+2212 MINUS SIGN (Telegram-friendly)."""
-    sign = "+" if value >= 0 else "−"
-    return f"{sign}{abs(value):.{decimals}f}"
-
-
-def _amount_text(amount: Decimal | None) -> str:
-    """``long 1.000`` / ``short 2.000`` / ``flat``; ``not read`` for None."""
-    if amount is None:
-        return "not read"
-    if amount == 0:
-        return "flat"
-    return f"{'long' if amount > 0 else 'short'} {abs(amount)}"
-
-
-#: The three protection states of an exposed position in the HOLD alert (B3).
-STOP_RESTING = "stop resting"
-STOP_UNCONFIRMED = "stop unconfirmed"
-NO_STOP = "NO STOP"
-
-
-def _stop_protection(orders: list[Any], amount: Decimal, stale: bool) -> str:
-    """The stop state of an exposed position (``amount``: signed), by the bot's records.
-
-    ``NO STOP`` only when the bot knows of no open reduce-only stop on the exit side
-    (none was sent, or every one is closed). ``stop resting`` only for such a stop that
-    Binance ACCEPTED (venue order id known) covering the whole position, while the
-    records agree with Binance. Any other open exit-side stop (submitted, pending
-    cancel/update, triggered, too small, or records known to be stale) is
-    ``stop unconfirmed``.
-    """
-    from nautilus_trader.model.enums import OrderSide, OrderStatus
-
-    exit_side = OrderSide.SELL if amount > 0 else OrderSide.BUY
-    legs = [
-        o
-        for o in orders
-        if o.is_reduce_only and o.order_type.name in _STOP_ORDER_TYPES and o.side == exit_side
-    ]
-    if not legs:
-        return NO_STOP
-    if not stale and any(
-        o.status == OrderStatus.ACCEPTED
-        and o.venue_order_id is not None
-        and Decimal(str(o.quantity)) >= abs(amount)
-        for o in legs
-    ):
-        return STOP_RESTING
-    return STOP_UNCONFIRMED
-
-
-def _unknown_part(position: Any) -> str:
-    """A venue position the session does not trade: ``SOLUSDT Binance long 3.5 (not
-    traded by this session)`` or ``BTCUSDT Binance long 0.010 (hedge-mode LONG row)``."""
-    why = (
-        "not traded by this session"
-        if position.side == "BOTH"
-        else f"hedge-mode {position.side} row"
-    )
-    return f"{position.symbol} Binance {_amount_text(position.amount)} ({why})"
-
-
-def _side_amount(amount: Decimal) -> str:
-    """``1.000 long`` / ``0.5 short`` (a signed net, never 0)."""
-    return f"{abs(amount)} {'long' if amount > 0 else 'short'}"
-
-
-def _foreign_order_text(cid: str, side: str, quantity: object, symbol: str) -> str:
-    """The hold text of an order on a bot coin the bot did not place (opspt P2)."""
-    return (
-        f"foreign order {cid} {side} {quantity} on {symbol}: the bot did not place it (a "
-        "hand trade, or Binance's own such as a liquidation) and will not close, cancel or "
-        "adopt it; cancel or close it by hand on Binance, then restart"
-    )
-
-
-def _unknown_record_text(drifts: Mapping[str, tuple[Decimal, Decimal]]) -> str:
-    """The plain words of a drift with no saved ownership record (user Q8=A)."""
-    parts = ", ".join(
-        f"{symbol} {_side_amount(venue) if venue else 'flat'} on Binance, bot record "
-        f"{_side_amount(bot) if bot else 'none'}"
-        for symbol, (venue, bot) in drifts.items()
-    )
-    which = "it" if len(drifts) == 1 else "each"
-    return (
-        f" (the bot has no saved record of which positions it opened: {parts}; "
-        f"close {which} by hand on Binance, then restart)"
-    )
-
-
-def _order_kind(order_type: str) -> str:
-    """Plain words for an order type (``STOP_MARKET`` -> ``stop-loss``)."""
-    kind = order_type.upper()
-    if "TRAILING" in kind:
-        return "trailing-stop"
-    if "TAKE_PROFIT" in kind or "IF_TOUCHED" in kind:
-        return "take-profit"
-    if "STOP" in kind:
-        return "stop-loss"
-    if "LIMIT" in kind:
-        return "limit"
-    return ""
-
-
-def _leftover_text(symbol: str, venue: Decimal, bot: Decimal, orders: Mapping[str, str]) -> str:
-    """R2: plain words for a drift on a coin where the bot's own orders still rest: what
-    rests and the hand action that clears the hold (``orders``: client id -> type)."""
-    names = ", ".join(
-        f"{_order_kind(kind) + ' ' if _order_kind(kind) else ''}order {cid}"
-        for cid, kind in orders.items()
-    )
-    one = len(orders) == 1
-    close = "" if venue == 0 else "close the position and "
-    return (
-        f" ({symbol}: Binance {_side_amount(venue) if venue else 'flat'}, bot record "
-        f"{_side_amount(bot) if bot else 'none'}; the bot's {names} still "
-        f"{'rests' if one else 'rest'} on Binance: {close}cancel {'it' if one else 'them'} "
-        "by hand on Binance, then restart)"
-    )
-
-
-def _hold_report(
-    guard: Any,
-    symbol_of: Callable[[Any], str],
-    venue: Mapping[str, Decimal] | None,
-    bot: Mapping[str, Decimal] | None,
-    unknown: Sequence[Any] = (),
-) -> tuple[str, dict[str, list[str]] | None]:
-    """The HOLD alert's position list and the exposed positions per stop state other
-    than resting (``{NO_STOP: ["BTCUSDT long 1.000"], STOP_UNCONFIRMED: [...]}``);
-    never raises.
-
-    One part per symbol with a position on Binance (``venue``, the triggering reading)
-    or in the bot's records (``bot`` when the check compared amounts, else NT's open
-    positions): both amounts and, for the exposed side (Binance's, or the bot's when
-    Binance was not read), its stop state. Then every ``unknown`` venue position
-    (another symbol, or a hedge-mode row): ``stop unconfirmed``, the bot has no records
-    of it. On a failure: ``("open positions unknown (<Class>)", None)``.
-    """
-    try:
-        cache = guard.cache
-        records: dict[str, Decimal] = {}
-        for position in cache.positions_open():
-            qty = Decimal(str(position.quantity))
-            records[symbol_of(position.instrument_id)] = qty if position.is_long else -qty
-        if bot is not None:
-            records.update(bot)
-        orders: dict[str, list[Any]] = {}
-        for order in cache.orders():
-            if not order.is_closed:
-                orders.setdefault(symbol_of(order.instrument_id), []).append(order)
-        read = venue or {}
-        parts: list[str] = []
-        exposed_by: dict[str, list[str]] = {NO_STOP: [], STOP_UNCONFIRMED: []}
-        for symbol in sorted(set(records) | set(read)):
-            held = read.get(symbol) if venue is not None else None
-            booked = records.get(symbol, Decimal(0))
-            exposed = booked if held is None else held
-            if exposed == 0 and booked == 0:
-                continue
-            part = f"{symbol} Binance {_amount_text(held)}, bot {_amount_text(booked)}"
-            if exposed != 0:
-                stale = held is not None and held != booked
-                stop = _stop_protection(orders.get(symbol, []), exposed, stale)
-                part += f", {stop}"
-                if stop != STOP_RESTING:
-                    exposed_by[stop].append(f"{symbol} {_amount_text(exposed)}")
-            parts.append(part)
-        for position in unknown:
-            parts.append(f"{_unknown_part(position)}, {STOP_UNCONFIRMED}")
-            exposed_by[STOP_UNCONFIRMED].append(
-                f"{position.symbol} {_amount_text(position.amount)}"
-            )
-    except Exception as exc:
-        logger.error("hold alert position list failed (%s)", type(exc).__name__)
-        return f"open positions unknown ({type(exc).__name__})", None
-    return "; ".join(parts) or "no open positions", exposed_by
-
-
-def _hold_action(exposed_by: dict[str, list[str]] | None, names_limit: int | None = None) -> str:
-    """The HOLD alert's plain action: protect by hand only what the bot knows has NO
-    STOP; check (never blindly add) an unconfirmed stop; with no list, check all. Both
-    action kinds always stay; ``names_limit`` cuts each name list to a sample plus
-    "+N more" (None = every name, for the status)."""
-    if exposed_by is None:
-        return (
-            "Positions unknown: check every position and its stop on Binance before adding "
-            "or changing one, then restart."
-        )
-    lines: list[str] = []
-    for state, template in (
-        (NO_STOP, "NO STOP on Binance for {names}: protect {which} by hand on Binance"),
-        (
-            STOP_UNCONFIRMED,
-            "Stop unconfirmed for {names}: check {which} stop on Binance before adding or "
-            "changing one",
-        ),
-    ):
-        exposed = exposed_by.get(state) or []
-        if exposed:
-            names = ", ".join(exposed)
-            if names_limit is not None:
-                names = bounded_alert_detail(names, names_limit)
-            if state == NO_STOP:
-                which = "it" if len(exposed) == 1 else "each"
-            else:
-                which = "its" if len(exposed) == 1 else "each"
-            lines.append(template.format(names=names, which=which) + ", then restart.")
-    return " ".join(lines) or "Check Binance, then restart."
-
 
 #: ``PositionOpened.side`` (a ``PositionSide``) -> the sign the solvency formula wants.
 _POSITION_SIDE_SIGNS = {"LONG": 1, "SHORT": -1}
@@ -610,11 +397,6 @@ class NodeStatus:
 
 class OrderRejectedError(Exception):
     """Venue rejected an order (routed through ErrorHandler for halt + alert)."""
-
-
-def _utc(moment: datetime) -> str:
-    """``YYYY-MM-DD HH:MM:SS UTC`` for operator alerts."""
-    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _ns_to_dt(ns: int) -> datetime:
@@ -949,152 +731,6 @@ class PaperTradingNode:
                 monitor="venue:lost" if is_connectivity else None,
             ),
         )
-
-    def _trade_open_message(self, event: Any) -> str:
-        """The exact entry text: size, leverage, entry and the strategy's SL/TP."""
-        cache = self._guard.cache if self._guard is not None else None
-        symbol = self._symbol(event.instrument_id)
-        direction = "LONG" if event.side.name == "LONG" else "SHORT"
-        head, arrow = _DIRECTION_EMOJI[direction]
-        quantity = float(event.quantity)
-        entry = float(event.avg_px_open)
-        leverage = self._resolved.leverage if self._resolved else 1
-        stop, take = self._protective_levels(cache, event.instrument_id)
-        return "\n".join(
-            [
-                f"{head} OPENED {direction} {arrow} {symbol}",
-                f"💰 Size: {quantity} {self._base_asset(cache, event.instrument_id, symbol)}"
-                f" (≈ ${quantity * entry:,.2f})",
-                f"⚡ Leverage: {leverage}x",
-                f"🎯 Entry: {self._alert_price(cache, event.instrument_id, entry)}",
-                f"🛑 Stop: {self._level_text(cache, event.instrument_id, stop, entry)}",
-                f"✅ Target: {self._level_text(cache, event.instrument_id, take, entry)}",
-                self._session_label(),
-            ]
-        )
-
-    def _trade_close_message(
-        self, event: Any, net: float, commissions: float, exit_reason: str
-    ) -> str:
-        """The exact exit text: outcome, net P&L, exit price/reason and held time.
-
-        A NT ``PositionClosed.side`` is always FLAT, so the closed direction comes from
-        ``event.entry`` (the entry order side): BUY -> LONG, SELL -> SHORT.
-        """
-        cache = self._guard.cache if self._guard is not None else None
-        symbol = self._symbol(event.instrument_id)
-        direction = "LONG" if event.entry.name == "BUY" else "SHORT"
-        arrow = _DIRECTION_EMOJI[direction][1]
-        pos = cache.position(event.position_id) if cache is not None else None
-        entry = float(pos.avg_px_open) if pos is not None else None
-        entry_text = (
-            self._alert_price(cache, event.instrument_id, entry) if entry is not None else "unknown"
-        )
-        exit_price = self._alert_price(cache, event.instrument_id, float(event.avg_px_close))
-        # PositionClosed.quantity is 0 (the position is flat); peak_qty is the size held.
-        pnl_line = self._pnl_text(net, entry, float(event.peak_qty))
-        reason_text = _EXIT_REASON_TEXT.get(exit_reason, f"❔ {exit_reason}")
-        return "\n".join(
-            [
-                f"{'✅' if net >= 0 else '❌'} CLOSED {direction} {arrow} {symbol} ·"
-                f" {'WIN' if net >= 0 else 'LOSS'}",
-                pnl_line,
-                f"🚪 Exit: {exit_price} · {reason_text}",
-                f"🎯 Entry: {entry_text}",
-                f"⏱️ Held: {self._held_text(event.duration_ns)}",
-                f"💸 Fees: {commissions:.2f} USDT",
-                self._session_label(),
-            ]
-        )
-
-    @staticmethod
-    def _pnl_text(net: float, entry: float | None, quantity: float) -> str:
-        """The P&L line: signed net USDT, plus the signed % of entry notional when known."""
-        arm = "📈" if net >= 0 else "📉"
-        amount = _signed(net)
-        # vgjcg: a 0 notional (peak_qty 0, or a zero entry) has no percentage to show.
-        # Dividing raised inside the alert task and dropped the whole CLOSE message.
-        if entry is None or quantity * entry == 0:
-            return f"{arm} P&L: {amount} USDT"
-        percent = net / (quantity * entry) * 100
-        return f"{arm} P&L: {amount} USDT ({_signed(percent)}%)"
-
-    @staticmethod
-    def _held_text(duration_ns: int) -> str:
-        """Format a position's lifetime: ``<h>h <mm>m`` >= 1 h, ``<m>m <ss>s`` >= 1 min, else ``<s>s``."""
-        total_s = duration_ns // 1_000_000_000
-        hours, remainder = divmod(total_s, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        if hours >= 1:
-            return f"{hours}h {minutes:02d}m"
-        if minutes >= 1:
-            return f"{minutes}m {seconds:02d}s"
-        return f"{seconds}s"
-
-    @staticmethod
-    def _symbol(instrument_id: Any) -> str:
-        """The instrument symbol without its venue suffix (``BTCUSDT-PERP.BINANCE`` -> ``BTCUSDT``)."""
-        return str(instrument_id).split(".")[0].removesuffix("-PERP")
-
-    @staticmethod
-    def _base_asset(cache: Any, instrument_id: Any, symbol: str) -> str:
-        """The instrument's base currency, else the symbol minus a USDT/USDC quote suffix."""
-        if cache is not None:
-            instrument = cache.instrument(instrument_id)
-            base = getattr(instrument, "base_currency", None)
-            if base is not None:
-                return str(base)
-        for quote in ("USDT", "USDC"):
-            if symbol.endswith(quote):
-                return symbol[: -len(quote)]
-        return symbol
-
-    def _level_text(self, cache: Any, instrument_id: Any, level: float | None, entry: float) -> str:
-        """``<price> (±x.xx%)`` for a protective level, or ``none placed``."""
-        if level is None:
-            return "none placed"
-        price = self._alert_price(cache, instrument_id, level)
-        return f"{price} ({_signed((level / entry - 1) * 100)}%)"
-
-    def _session_label(self) -> str:
-        """The trailing line: the trader id and whether the venue is testnet or live."""
-        env = "🧪 testnet" if self._config.binance.testnet else "💵 LIVE"
-        return f"🤖 {self._config.trader_id} · {env}"
-
-    @staticmethod
-    def _protective_levels(cache: Any, instrument_id: Any) -> tuple[float | None, float | None]:
-        """(stop, take) prices for the instrument's open reduce-only orders.
-
-        Stop = STOP_MARKET/STOP_LIMIT trigger price, take-profit = LIMIT price. Missing
-        on either side is ``None``.
-        """
-        stop: float | None = None
-        take: float | None = None
-        if cache is not None:
-            orders = list(cache.orders_open(instrument_id=instrument_id)) + list(
-                cache.orders_inflight(instrument_id=instrument_id)
-            )
-            for order in orders:
-                if not getattr(order, "is_reduce_only", False):
-                    continue
-                name = order.order_type.name
-                if stop is None and name in ("STOP_MARKET", "STOP_LIMIT"):
-                    stop = float(order.trigger_price)
-                elif take is None and name == "LIMIT":
-                    take = float(order.price)
-        return (stop, take)
-
-    @staticmethod
-    def _alert_price(cache: Any, instrument_id: Any, value: float) -> str:
-        """Format ``value`` at the instrument's price precision with thousands separators."""
-        precision = None
-        if cache is not None:
-            instrument = cache.instrument(instrument_id)
-            if instrument is not None:
-                precision = getattr(instrument, "price_precision", None)
-        if isinstance(precision, int):
-            return f"{value:,.{precision}f}"
-        return str(value)
 
     # ------------------------------------------------------ strategy setup
 
@@ -2114,10 +1750,10 @@ class PaperTradingNode:
                 for s in drifts
             )
             if unowned and self._ownership.note == OWNERSHIP_UNKNOWN:
-                text += _unknown_record_text({s: (venue[s], session[s]) for s in unowned})
+                text += unknown_record_text({s: (venue[s], session[s]) for s in unowned})
             for s in unowned:
                 if own_resting.get(s):
-                    text += _leftover_text(s, venue[s], session[s], own_resting[s])
+                    text += leftover_text(s, venue[s], session[s], own_resting[s])
             self._latch(text, kind="position_drift", venue=reading.amounts, bot=session)
             return text, None
         if unverified:
@@ -2159,7 +1795,7 @@ class PaperTradingNode:
         if resolved is None or guard is None:
             return []
         symbols = set(resolved.symbols)
-        pairs = [(self._symbol(o.instrument_id), o) for o in guard.cache.orders()]
+        pairs = [(symbol_of(o.instrument_id), o) for o in guard.cache.orders()]
         return [(symbol, o) for symbol, o in pairs if symbol in symbols]
 
     def _sync_own_orders(self) -> bool:
@@ -2183,12 +1819,12 @@ class PaperTradingNode:
         for symbol, o in self._session_orders():
             cid = str(o.client_order_id)
             if o.is_open and not self._ownership.is_own(cid):
-                found.setdefault(cid, _foreign_order_text(cid, o.side_string(), o.quantity, symbol))
+                found.setdefault(cid, foreign_order_text(cid, o.side_string(), o.quantity, symbol))
         for row in orders.orders if orders is not None else []:
             if not self._ownership.is_own(row.client_id):
                 found.setdefault(
                     row.client_id,
-                    _foreign_order_text(row.client_id, row.side, row.quantity, row.symbol),
+                    foreign_order_text(row.client_id, row.side, row.quantity, row.symbol),
                 )
         return "; ".join(found.values()) or None
 
@@ -2225,7 +1861,7 @@ class PaperTradingNode:
                 continue
             self._ownership.clear(symbol)
             session[symbol] = Decimal(0)
-            line = f"bot record {symbol} {_side_amount(owned)}, Binance flat: record cleared"
+            line = f"bot record {symbol} {side_amount(owned)}, Binance flat: record cleared"
             lines.append(line)
             try:
                 self._journal.record(
@@ -2295,7 +1931,7 @@ class PaperTradingNode:
                 event, OrderAccepted | OrderFilled | OrderTriggered | OrderUpdated
             ):
                 return
-            symbol = self._symbol(event.instrument_id)
+            symbol = symbol_of(event.instrument_id)
             if symbol not in self._resolved.symbols:
                 return
             order = cast("TradingGuard", self._guard).cache.order(event.client_order_id)
@@ -2303,7 +1939,7 @@ class PaperTradingNode:
                 side, quantity = order.side_string(), order.quantity
             else:
                 side, quantity = event.order_side.name, event.last_qty
-            self._latch(_foreign_order_text(cid, side, quantity, symbol), kind="foreign_order")
+            self._latch(foreign_order_text(cid, side, quantity, symbol), kind="foreign_order")
         except Exception as exc:
             text = f"ownership check failed ({type(exc).__name__})"
             logger.error("%s; treated as a hold", text)
@@ -2449,7 +2085,9 @@ class PaperTradingNode:
                 entries = f"entries stay blocked ({state})"
             # Self-contained (ro-vc-1 F1): it supersedes an owed outage alert of its
             # monitor pair, so it repeats what that alert said.
-            paused = "" if paused_at is None else f"; entries were paused from {_utc(paused_at)}"
+            paused = (
+                "" if paused_at is None else f"; entries were paused from {utc_text(paused_at)}"
+            )
             self._journal.alert(
                 Alert(
                     "error",
@@ -2569,7 +2207,7 @@ class PaperTradingNode:
     def _repair(self, strategy: Any) -> ProtectionReport:
         """One :func:`protection.repair` pass of ``strategy`` against the bot's own record."""
         memo = self._repair_memos.setdefault(str(strategy.id), RepairMemo())
-        symbol = self._symbol(strategy.instrument_id)
+        symbol = symbol_of(strategy.instrument_id)
         return repair(
             strategy,
             owned=self._ownership.owned(symbol),
@@ -2701,7 +2339,7 @@ class PaperTradingNode:
             entries = f"new entries stay blocked ({state})"
             paused_at = self._venue_blocked_at
             if self._venue_block is not None and paused_at is not None:
-                entries += f" since {_utc(paused_at)}"
+                entries += f" since {utc_text(paused_at)}"
         text = (
             f"paper {self._config.trader_id}: venue leverage/margin unverified after "
             f"{self._venue_fails} reads (last {bounded_alert_detail(reason)}); {entries}"
@@ -2752,9 +2390,12 @@ class PaperTradingNode:
     def _send_recoverable_hold_alert(self) -> None:
         exposed_by = self._hold_exposure()
         self._venue_hold_no_stop = frozenset((exposed_by or {}).get(NO_STOP) or ())
+        unreadable = unreadable_action(
+            self._venue_unreadable, getattr(self._resolved, "symbols", ()) or ()
+        )
         self._send_hold_alert(
             f"HOLD paper {self._config.trader_id}: {self._venue_hold_why}. "
-            f"{self._hold_stops_text(exposed_by)}{self._unreadable_action()}{HOLD_RECOVERABLE_TAIL}"
+            f"{hold_stops_text(exposed_by)}{unreadable}{HOLD_RECOVERABLE_TAIL}"
         )
 
     def _refresh_hold_alert(self) -> None:
@@ -2779,32 +2420,7 @@ class PaperTradingNode:
         except Exception as exc:
             logger.error("hold alert stop list failed (%s)", type(exc).__name__)
             return None
-        return _hold_report(self._guard, self._symbol, None, own)[1]
-
-    def _hold_stops_text(self, exposed_by: dict[str, list[str]] | None) -> str:
-        """RO-R1: the bot's own positions without a resting stop, in the latch's words
-        (NO STOP / stop unconfirmed, by the bot's records)."""
-        if exposed_by is None:
-            return "Bot positions unknown: check every position's stop on Binance. "
-        parts = [f"{state}: {', '.join(names)}" for state, names in exposed_by.items() if names]
-        return (
-            "Bot positions without a resting stop (per the bot's records): "
-            f"{'; '.join(parts) or 'none'}. "
-        )
-
-    def _unreadable_action(self) -> str:
-        """#8044 R-W3: the hand action for open-order rows the bot cannot read."""
-        if not self._venue_unreadable:
-            return ""
-        symbols = set(self._venue_unreadable)
-        if "" in symbols:  # a row naming no symbol: any session coin
-            symbols = set(getattr(self._resolved, "symbols", ()) or ()) | (symbols - {""})
-        names = ", ".join(sorted(symbols)) or "every bot coin"
-        return (
-            f"Binance shows an open order on {names} the bot cannot read: check {names} open "
-            "orders on Binance and cancel any you do not recognise; the hold clears at the "
-            "next agreeing check. "
-        )
+        return hold_report(self._guard, None, own)[1]
 
     def _send_hold_alert(self, text: str) -> None:
         try:
@@ -2841,6 +2457,9 @@ class PaperTradingNode:
             self._block_entries_for_channel(message)
             self._retell_pause()
             try:
+                text, self._hold_action = hold_alert_text(
+                    self._config.trader_id, self._guard, message, venue, bot, unknown
+                )
                 self._journal.record(
                     EventType.RISK_CHECK,
                     {
@@ -2851,7 +2470,7 @@ class PaperTradingNode:
                     },
                     alert=Alert(
                         "circuit_breaker",
-                        self._hold_alert_text(message, venue, bot, unknown),
+                        text,
                         True,
                         key=VENUE_LATCH_KEY,
                     ),
@@ -2865,45 +2484,6 @@ class PaperTradingNode:
             self._save_checkpoint_now()
         except Exception as exc:
             logger.error("venue check latch failed (%s)", type(exc).__name__)
-
-    def _hold_alert_text(
-        self,
-        message: str,
-        venue: Mapping[str, Decimal] | None = None,
-        bot: Mapping[str, Decimal] | None = None,
-        unknown: Sequence[VenuePosition] = (),
-    ) -> str:
-        """The one HOLD alert of a latch (R34): what disagrees, what is not sent and what
-        may still execute, per position Binance vs the bot with its stop state (stop
-        resting / stop unconfirmed / NO STOP, B3), and the plain action. Sets
-        ``_hold_action`` for the status."""
-        positions, exposed_by = _hold_report(self._guard, self._symbol, venue, bot, unknown)
-        source = (
-            "Binance as read by the check that froze it"
-            if venue is not None
-            else "Binance positions not read by this check"
-        )
-        self._hold_action = _hold_action(exposed_by)  # every name: the status keeps all
-
-        def compose(limit: int) -> str:
-            return (
-                f"HOLD paper {self._config.trader_id}: frozen until restart: bot records and "
-                f"Binance disagree: {bounded_alert_detail(message, limit)}. "
-                "Not sent: nothing more goes to Binance (no exits, closes, cancels or stop "
-                "changes) until restart. Already sent before the hold: those orders and "
-                "cancels may still execute on Binance. Stop/target orders already on Binance "
-                f"stay. Positions ({source}; stops per the bot's records): "
-                f"{bounded_alert_detail(positions, limit)}. {_hold_action(exposed_by, limit)}"
-            )
-
-        # B6: the WHOLE text, as Telegram receives it (HTML-escaped), fits one message;
-        # every part shrinks together, both action kinds stay.
-        limit = HOLD_DETAIL_MAX_CHARS
-        text = compose(limit)
-        while len(html.escape(text, quote=False)) > HOLD_ALERT_MAX_CHARS and limit > 120:
-            limit = limit * 4 // 5
-            text = compose(limit)
-        return text
 
     # ----------------------------------------------- liquidation watch (T6)
 
@@ -3546,9 +3126,7 @@ class PaperTradingNode:
                         "passed": False,
                         **metrics,
                     },
-                    alert=Alert(
-                        "circuit_breaker", self._halt_alert_text(reason, message, metrics), True
-                    ),
+                    alert=Alert("circuit_breaker", halt_alert_text(reason, message, metrics), True),
                 )
             else:
                 payload: dict[str, object] = {
@@ -3608,15 +3186,6 @@ class PaperTradingNode:
                     self._block_entries_for_channel(held + _split_cancelled_note(message)[1])
                 except Exception as exc:
                     logger.error("command channel re-block failed (%s)", type(exc).__name__)
-
-    @staticmethod
-    def _halt_alert_text(reason: HaltReason, message: str, metrics: dict[str, object]) -> str:
-        text = f"HALT ({reason.value}): {message}"
-        if metrics.get("flatten") == HOLD_FLATTEN_NOT_SENT:
-            text += "; positions NOT closed (venue hold: the bot sends nothing until restart)"
-        elif metrics.get("flatten") == FLATTEN_DEFERRED:
-            text += f"; positions not closed yet: {FLATTEN_DEFERRED}"
-        return text
 
     def _on_order_rejected(self, event: Any) -> None:
         self._journal.record(
@@ -3701,7 +3270,12 @@ class PaperTradingNode:
         self._emit_liquidation_estimate(event)
         # ci7q9: one entry message, built after the strategy's SL/TP land in the cache.
         self._journal.trade_alert(
-            lambda: self._trade_open_message(event),
+            lambda: trade_open_message(
+                event,
+                self._guard.cache if self._guard is not None else None,
+                self._resolved.leverage if self._resolved else 1,
+                session_label(self._config.trader_id, self._config.binance.testnet),
+            ),
             delay=TRADE_ALERT_DELAY_S,
             enabled=self._config.trade_alerts,
         )
@@ -3798,7 +3372,7 @@ class PaperTradingNode:
                 # NT realized_pnl is net of commissions; gross adds them back.
                 commissions = sum(float(c) for c in pos.commissions() if c.currency == pnl.currency)
             closing = cache.order(event.closing_order_id) if event.closing_order_id else None
-            exit_reason = self._exit_reason(closing)
+            exit_reason = exit_reason_of(closing)
         self._journal.record(
             EventType.POSITION_CLOSE,
             {
@@ -3813,7 +3387,14 @@ class PaperTradingNode:
         )
         # ci7q9: one exit message from the event's own P&L numbers (built in the task).
         self._journal.trade_alert(
-            lambda: self._trade_close_message(event, net, commissions, exit_reason),
+            lambda: trade_close_message(
+                event,
+                net,
+                commissions,
+                exit_reason,
+                self._guard.cache if self._guard is not None else None,
+                session_label(self._config.trader_id, self._config.binance.testnet),
+            ),
             delay=0.0,
             enabled=self._config.trade_alerts,
         )
@@ -3828,20 +3409,6 @@ class PaperTradingNode:
             self._trades_day = today
             self._status.trades_today = 0
         self._status.trades_today += 1
-
-    @staticmethod
-    def _exit_reason(order: Any) -> str:
-        if order is None:
-            return "unknown"
-        tags = order.tags or []
-        if "MARKET_EXIT" in tags:
-            return "halt_or_close_all"
-        type_name = order.order_type.name
-        if order.is_reduce_only and type_name in ("STOP_MARKET", "STOP_LIMIT"):
-            return "stop_loss"
-        if order.is_reduce_only and type_name == "LIMIT":
-            return "take_profit"
-        return "signal"
 
     def _on_guard_warning(self, message: str) -> None:
         # R2 (oledr/k8oei): the warning survives a failing write, and the write's own
@@ -4708,16 +4275,16 @@ class PaperTradingNode:
             return  # the start failed before anything could trade
         try:
             entries = [
-                f"{self._symbol(o.instrument_id)} {o.side.name} {o.leaves_qty} ({o.client_order_id})"
+                f"{symbol_of(o.instrument_id)} {o.side.name} {o.leaves_qty} ({o.client_order_id})"
                 for o in self._trading_node.cache.orders()  # type: ignore[union-attr]
                 if not o.is_closed and not o.is_reduce_only
             ]
-            exposed_by = _hold_report(self._guard, self._symbol, None, None)[1]
+            exposed_by = hold_report(self._guard, None, None)[1]
             if exposed_by is not None and not any(exposed_by.values()) and not entries:
                 return
             parts = []
             if exposed_by is None or any(exposed_by.values()):
-                parts.append(_hold_action(exposed_by))
+                parts.append(hold_action(exposed_by))
             if entries:
                 parts.append(
                     f"Entry orders that may still fill, with no stop: {', '.join(entries)}: "

@@ -40,6 +40,7 @@ from vibe_quant.alerts import telegram as telegram_module
 from vibe_quant.alerts.telegram import AlertType, TelegramBot, TelegramConfig
 from vibe_quant.logging.events import EventType
 from vibe_quant.paper import node as node_module
+from vibe_quant.paper.alert_text import pnl_text, trade_close_message
 from vibe_quant.paper.config import BinanceTestnetConfig
 from vibe_quant.paper.guard import TradingGuard
 from vibe_quant.paper.node import PaperTradingNode, _GuardBridge
@@ -440,7 +441,9 @@ def test_exit_break_even_is_a_win(seeded: dict[str, Any], monkeypatch: pytest.Mo
     trip = _Trip("BUY", exit_px="67498.70")
     node, _fake = _node(monkeypatch, seeded, cache=trip.cache(closing=_Order("MARKET")))
 
-    lines = node._trade_close_message(trip.closed, 0.0, 0.0, "signal").split("\n")
+    lines = trade_close_message(trip.closed, 0.0, 0.0, "signal", node._guard.cache, "label").split(
+        "\n"
+    )
 
     assert lines[0] == "✅ CLOSED LONG 📈 BTCUSDT · WIN"
     assert lines[1] == "📈 P&L: +0.00 USDT (+0.00%)"
@@ -532,7 +535,7 @@ def test_pnl_text_with_zero_notional_omits_the_percent(
     ``entry`` is unknown when the cache lost the position; both used to raise inside the
     alert task, which dropped the CLOSE message. The nonzero edge still shows the %.
     """
-    assert PaperTradingNode._pnl_text(net, entry, quantity) == expected
+    assert pnl_text(net, entry, quantity) == expected
 
 
 @pytest.mark.parametrize(

@@ -62,6 +62,7 @@ from tests.unit.test_paper_startup_and_estimate import _Engine
 from tests.unit.test_paper_startup_halt import _Guard, _remove_handlers
 from tests.unit.test_paper_startup_queued_halt import _enqueue, _fresh_kill_snapshot, _row
 from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
+from vibe_quant.paper.alert_text import hold_alert_text
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
     RESUME_OWED_MESSAGE,
@@ -3955,7 +3956,7 @@ async def test_hold_alert_once_per_episode(
         assert _guard(node).status()["hold_blocked"] == {"close_all": 2, "halt": 1}
 
         huge = "venue position " + ", ".join(f"ALT{i:03}USDT 1 != session 0" for i in range(400))
-        text = node._hold_alert_text(huge)
+        text = hold_alert_text(node._config.trader_id, node._guard, huge)[0]
         assert len(text) <= _TELEGRAM_MAX
         assert "more; full text in status)" in text
         positions = (
@@ -4161,7 +4162,7 @@ async def test_hold_event_failure_is_logged_by_class_only(
         with caplog.at_level(logging.ERROR):
             result = node.close_all_positions()
             monkeypatch.setattr(_RunningGuard, "cache", property(broken))
-            text = node._hold_alert_text(_H)
+            text = hold_alert_text(node._config.trader_id, node._guard, _H)[0]
 
         assert result.errors == [f"not sent (venue hold): {_H}"]
         assert text == _hold_text(

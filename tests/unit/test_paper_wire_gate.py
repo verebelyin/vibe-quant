@@ -53,6 +53,7 @@ from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_audit_paper_node import seeded as seeded  # noqa: F401  # fixture
 from tests.unit.test_paper_halt_restore import _count_flatten
 from vibe_quant.data.catalog import create_instrument
+from vibe_quant.paper.alert_text import halt_alert_text, hold_alert_text
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.guard import (
     GuardListener,
@@ -1033,7 +1034,7 @@ async def test_flatten_requested_before_the_venue_check_waits_for_it(
     halts = [p for p in listener.payloads if "flatten" in p]
     assert [p["flatten"] for p in halts] == [FLATTEN_DEFERRED] * halt_count
     for payload in halts:
-        text = PaperTradingNode._halt_alert_text(HaltReason.MANUAL, "m", payload)
+        text = halt_alert_text(HaltReason.MANUAL, "m", payload)
         assert text == f"HALT (manual): m{_DEFERRED_ALERT}"
     expected = GuardState.HALTED if halt_count else GuardState.RUNNING
     assert halted == expected, "the state changes now; only the close waits"
@@ -2080,16 +2081,6 @@ def _verify(position: str) -> str:
     )
 
 
-def _alert_node(live: _Live) -> SimpleNamespace:
-    """What ``PaperTradingNode._hold_alert_text`` reads: the guard, the symbol map, the id."""
-    return SimpleNamespace(
-        _guard=live.guard,
-        _symbol=PaperTradingNode._symbol,
-        _config=SimpleNamespace(trader_id="PAPER-007"),
-        _hold_action=None,
-    )
-
-
 def _leg(live: _Live, state: str, quantity: str) -> Any:
     """A BTC exit leg for a long 1.000 in the NT state ``state`` (real order FSM)."""
     factory = live.strategy.order_factory
@@ -2206,9 +2197,8 @@ async def test_hold_alert_names_each_stop_state(
         await live.drain()
         live.held = H
         leg = _leg(live, state, leg_qty)
-        node = _alert_node(live)
         reading = None if venue is None else {"BTCUSDT": Decimal(venue)}
-        text = PaperTradingNode._hold_alert_text(node, H, reading)  # type: ignore[arg-type]
+        text, status_action = hold_alert_text("PAPER-007", live.guard, H, reading)
 
     assert leg.status == status
     assert live.transport.writes() == []
@@ -2224,7 +2214,7 @@ async def test_hold_alert_names_each_stop_state(
         _NO_STOP: _protect(exposed),
     }[stop]
     assert text.endswith(action)
-    assert node._hold_action == action
+    assert status_action == action
 
 
 async def test_entry_fill_racing_the_check_is_reported_unprotected(
