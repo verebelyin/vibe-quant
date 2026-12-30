@@ -210,7 +210,7 @@ async def test_non_leading_halt_waits_for_control_tick(
         assert node._guard.guard_state == GuardState.RUNNING, "the drain claimed 0"
         assert [_row(seeded["db"], cid).status for cid in ids] == ["pending", "pending"]
 
-        await node.process_commands()
+        await node._commands.process()
 
         assert [_row(seeded["db"], cid).status for cid in ids] == ["done", "done"]
         assert node._guard.guard_state == GuardState.HALTED
@@ -241,12 +241,12 @@ async def test_pause_then_halt_halt_drained_resume_returns_running(
         assert _row(seeded["db"], halt_id).status == "done"
         assert _row(seeded["db"], pause_id).status == "pending"
 
-        await node.process_commands()
+        await node._commands.process()
         assert _row(seeded["db"], pause_id).status == "done"
         assert node._guard.guard_state == GuardState.HALTED, "guard.pause is a no-op"
 
         (resume_id,) = _enqueue(seeded["db"], ("resume", None))
-        await node.process_commands()
+        await node._commands.process()
 
         assert _row(seeded["db"], resume_id).status == "done"
         assert node._guard.guard_state == GuardState.RUNNING
@@ -345,7 +345,7 @@ async def test_drain_failure_keeps_rows_for_control_loop(
     try:
         with caplog.at_level(logging.ERROR):
             await node._initialize()
-        assert node._commands is not None, "the start continued past the failed drain"
+        assert node._commands.queue is not None, "the start continued past the failed drain"
         assert _row(seeded["db"], ids[0]).status == "pending"
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.PAUSED, "entries blocked, not trading"
@@ -358,7 +358,7 @@ async def test_drain_failure_keeps_rows_for_control_loop(
         assert "ZZMARK1" not in caplog.text
         assert "ZZMARK2" not in caplog.text
 
-        await node.process_commands()
+        await node._commands.process()
 
         assert _row(seeded["db"], ids[0]).status == "done"
         assert node._guard.guard_state == GuardState.HALTED
@@ -465,7 +465,7 @@ async def test_startup_halt_overtakes_close_all_blocks_entries(
     """[close_all {wait_secs: 10}, kill] - the kill is drained before NT starts,
     so the strategies' ``on_start``/every-bar entries are all gate-denied and every
     strategy is recorded for stop. The close_all afterwards runs on the halted session
-    and its ``_wait_flat`` is the controlled future."""
+    and its ``wait_flat`` is the controlled future."""
     h = _startup_harness(monkeypatch)
     node, _trace = _engine_node(monkeypatch, seeded, h)
     ids = _enqueue(seeded["db"], ("close_all", {"wait_secs": 10}), ("kill", None))
@@ -477,7 +477,7 @@ async def test_startup_halt_overtakes_close_all_blocks_entries(
         entered.set()
         return await gate
 
-    monkeypatch.setattr(node, "_wait_flat", wait_flat)
+    monkeypatch.setattr(node._commands, "wait_flat", wait_flat)
 
     node._setup_signal_handlers()
     try:
@@ -494,7 +494,7 @@ async def test_startup_halt_overtakes_close_all_blocks_entries(
         assert len(h.filled_entries()) == 0, "the halt really blocked the entries"
         assert all(not strategy.is_running for strategy in h.strategies)
 
-        tick = asyncio.create_task(node.process_commands())
+        tick = asyncio.create_task(node._commands.process())
         await asyncio.wait_for(entered.wait(), 5)
         assert _row(seeded["db"], close_id).status == "running"
         assert h.guard.guard_state == GuardState.HALTED

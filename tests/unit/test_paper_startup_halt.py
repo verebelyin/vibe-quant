@@ -232,13 +232,13 @@ def _arm(
 
         monkeypatch.setattr(node_module, "require_working_telegram", telegram)
     elif where == "W4":
-        orig_cmd = node._cmd_worker.run
+        orig_cmd = node._commands.worker.run
 
         async def sweep(*args: Any, **kwargs: Any) -> Any:
             await fire()
             return await orig_cmd(*args, **kwargs)
 
-        monkeypatch.setattr(node._cmd_worker, "run", sweep)
+        monkeypatch.setattr(node._commands.worker, "run", sweep)
     else:
         assert where == "W5"
         orig_db = node._checkpoints.worker.run

@@ -527,7 +527,7 @@ def test_table_node_halt(
         assert _warnings(caplog) == []
         return
     assert _node_status(node) == (NodeState.HALTED, row.new, _MSG)
-    assert node._state_payload() == {
+    assert node._commands._state_payload() == {
         "state": "halted",
         "halt_reason": row.new.value,
         "message": _MSG,

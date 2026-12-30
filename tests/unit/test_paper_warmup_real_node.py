@@ -238,7 +238,7 @@ async def test_topup_lands_and_the_strategy_resumes_on_the_next_contiguous_bar(
         assert _entries() == []  # the gap bar itself never signals
         engine.process(_live_bar(strategy, 4))
         await _until(lambda: len(_entries()) == 1, "the entry on the next contiguous bar")
-        assert node._warmup_entries_off is None
+        assert node._entry_pause.warmup_off is None
         assert alerts == []
     finally:
         await _stop(node, run_loop)
@@ -263,8 +263,8 @@ async def test_failed_topup_keeps_the_session_with_entries_off_and_touches_no_or
         engine = trading_node.kernel.data_engine
         protection_before = list(_protection())
         engine.process(_live_bar(strategy, 3))
-        await _until(lambda: node._warmup_entries_off is not None, "the failed top-up")
-        assert node._warmup_entries_off == _FAILED_TEXT
+        await _until(lambda: node._entry_pause.warmup_off is not None, "the failed top-up")
+        assert node._entry_pause.warmup_off == _FAILED_TEXT
         assert rest.gap_calls == gap_calls
         assert [a.message for a in alerts] == [_FAILED_TEXT]
         assert alerts[0].critical is True

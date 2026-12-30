@@ -25,7 +25,7 @@ What this file pins (one test per outcome the node itself owns):
 * R10/R11/R12 a halt, a resume and a plain pause each land their real
   checkpoint row, even when the transition's write failed; a failing checkpoint store
   never masks the write's error and logs class only.
-* R14 ``process_commands`` logs the class only, stores a fixed fail text and
+* R14 ``CommandRunner.process`` logs the class only, stores a fixed fail text and
   moves on to the next command.
 
 The journal owns the write-then-alert mechanism itself (``test_paper_journal.py``:
@@ -855,7 +855,7 @@ async def test_shutdown_command_queue_close_failure_is_class_only_and_shutdown_c
     stopping the trading engine, flushing the writer or dropping either handle."""
     node = _node(seeded)
     commands = _FakeCommandQueue(close_error=RuntimeError(f"{_LEAK} close"))
-    node._commands = commands  # type: ignore[assignment]
+    node._commands.queue = commands  # type: ignore[assignment]
     writer = _FakeWriter()
     node._journal.writer = writer  # type: ignore[assignment]
     persistence = _FakePersistence()
@@ -881,12 +881,12 @@ async def test_shutdown_command_queue_close_failure_is_class_only_and_shutdown_c
     assert writer.flushed == 1, "the writer is still flushed"
     assert writer.closed == 1, "the writer is still closed"
     assert persistence.saved == 1 and persistence.closed == 1
-    assert node._commands is None
+    assert node._commands.queue is None
     assert node._trading_node is None
     assert node._journal.writer is None
 
 
-# ----------------------------- process_commands class-only log
+# ----------------------------- command class-only log
 
 
 async def test_process_commands_failure_log_is_class_only_and_the_loop_continues(
@@ -898,7 +898,7 @@ async def test_process_commands_failure_log_is_class_only_and_the_loop_continues
     node = _node(seeded)
     commands = _FakeCommandQueue()
     commands.pending = [_command(1, "halt"), _command(2, "resume")]
-    node._commands = commands  # type: ignore[assignment]
+    node._commands.queue = commands  # type: ignore[assignment]
     executed: list[int] = []
 
     async def execute(cmd: PaperCommand) -> tuple[bool, dict[str, Any], str | None]:
@@ -910,10 +910,10 @@ async def test_process_commands_failure_log_is_class_only_and_the_loop_continues
                 raise RuntimeError(f"{_LEAK} cmd")  # noqa: B904  # keep __context__
         return True, {"ok": True}, None
 
-    monkeypatch.setattr(node, "_execute_command", execute)
+    monkeypatch.setattr(node._commands, "execute", execute)
 
     with caplog.at_level(logging.ERROR):
-        await node.process_commands()
+        await node._commands.process()
 
     assert executed == [1, 2], "the loop continues with the next command"
     assert commands.fails == [(1, "RuntimeError: command failed; see the paper node log")], (

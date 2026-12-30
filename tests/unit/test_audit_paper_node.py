@@ -369,7 +369,7 @@ def _node_with_fake_guard(seeded: dict[str, Any]) -> tuple[PaperTradingNode, _Fa
     guard = _FakeGuard()
     node._guard = guard  # type: ignore[assignment]
     node._trading_node = _RuntimeNode()  # type: ignore[assignment]
-    node._commands = PaperCommandQueue(seeded["db"])
+    node._commands.queue = PaperCommandQueue(seeded["db"])
     node._kill_monitor.poll_once(node._state_manager)  # a fresh clean snapshot (no thread)
     return node, guard
 
@@ -380,7 +380,7 @@ async def test_command_queue_halt_pause_resume(seeded: dict[str, Any]) -> None:
     try:
         ids = [q.enqueue("PAPER-007", c) for c in ("pause", "resume", "halt")]
         other = q.enqueue("PAPER-999", "halt")  # different session: untouched
-        await node.process_commands()
+        await node._commands.process()
         assert [c[0] for c in guard.calls] == ["pause", "resume", "halt"]
         assert guard.calls[2] == ("halt", HaltReason.MANUAL)
         for cid in ids:
@@ -401,7 +401,7 @@ async def test_close_all_errors_surface_in_command_result(seeded: dict[str, Any]
     q = PaperCommandQueue(seeded["db"])
     try:
         cid = q.enqueue("PAPER-007", "close_all", {"wait_secs": 0.3})
-        await node.process_commands()
+        await node._commands.process()
         cmd = q.get(cid)
         assert cmd is not None and cmd.status == "failed"
         assert cmd.error is not None
@@ -420,7 +420,7 @@ async def test_close_all_success_when_flat(seeded: dict[str, Any]) -> None:
     q = PaperCommandQueue(seeded["db"])
     try:
         cid = q.enqueue("PAPER-007", "close_all", {"wait_secs": 0.3})
-        await node.process_commands()
+        await node._commands.process()
         cmd = q.get(cid)
         assert cmd is not None and cmd.status == "done", cmd
         assert cmd.result is not None and cmd.result["still_open"] == []

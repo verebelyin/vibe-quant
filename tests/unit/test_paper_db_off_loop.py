@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.paper_venue_harness import use_journal
+from tests.unit.paper_venue_harness import set_claim_stall, use_journal
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_alert_write import (
     _FakeStateManager,
@@ -134,7 +134,7 @@ async def test_full_callback_sequence_halts_within_15s(
     watcher never goes quiet for more than 1.5 s. All at ``SCALE`` of those seconds."""
     # This test is about the kill halt: its 5 s claim stall must not count as failed claims
     # and reach the guard fake, which has no ``pause``. (regression: vibe-quant-3fg9d)
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 10.0)
+    set_claim_stall(monkeypatch, 10.0)
     stalls = _StallCounters()
     guard = _TimedGuard()
     node = PaperTradingNode(_config(seeded, control_poll_interval=0.1))
@@ -145,13 +145,13 @@ async def test_full_callback_sequence_halts_within_15s(
     queue = _SlowQueue(seeded["db"])
     queue.stalls = stalls
     node._checkpoints.persistence = persistence
-    node._commands = queue
+    node._commands.queue = queue
     cid = PaperCommandQueue(seeded["db"]).enqueue(node._config.trader_id, "pause")
 
     async def executed(_cmd: Any) -> tuple[bool, dict[str, Any], None]:
         return True, {}, None
 
-    monkeypatch.setattr(node, "_execute_command", executed)
+    monkeypatch.setattr(node._commands, "execute", executed)
 
     writer = _StallingEventWriter()
     node._journal.writer = writer  # type: ignore[assignment]

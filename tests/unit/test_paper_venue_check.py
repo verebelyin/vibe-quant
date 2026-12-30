@@ -4,9 +4,9 @@ Contract rows C1-C8, C7b, C7c of design 68m53 (task T2a, no venue I/O yet). The 
 blocker (``_venue_block``) is one more reason to keep new entries blocked:
 
 * the status the API shows composes ``"<other message> | <venue blocker>"`` (F2);
-* ``_entry_block_message`` names the venue blocker LAST (warm-up, checkpoint,
+* ``EntryPause.message`` names the venue blocker LAST (warm-up, checkpoint,
   resume-owed, channel first), so every resume/rollover re-pause keeps it;
-* ``_retell_pause`` keeps the guard's pause text on the strongest live reason and
+* ``EntryPause.retell`` keeps the guard's pause text on the strongest live reason and
   says when a released blocker leaves an independent pause behind (R9);
 * the channel's own pause is never lifted while the venue blocks, while a claimed
   command batch is still running, or while claimed rows are left unrun (R2).
@@ -44,6 +44,7 @@ from tests.unit.paper_venue_harness import (
     past_midnight as _past_midnight,
 )
 from tests.unit.paper_venue_harness import (
+    set_claim_stall,
     synthetic_warmup,  # noqa: F401  # fixture
     use_journal,
     venue_pass,
@@ -70,12 +71,12 @@ from vibe_quant.paper.command_channel import (
     STARTUP_CHECKPOINT_STEP,
     block_message,
 )
+from vibe_quant.paper.entry_pause import VENUE_CHECK_VERIFIED_STILL_PAUSED, EntryPause
 from vibe_quant.paper.guard import RESTORED_HALT_PREFIX, GuardState, HaltReason
 from vibe_quant.paper.journal import SessionJournal
 from vibe_quant.paper.node import (
     STARTUP_CONNECT_TIMEOUT_S,
     VENUE_CHECK_PENDING,
-    VENUE_CHECK_VERIFIED_STILL_PAUSED,
     NodeStatus,
     PaperTradingNode,
 )
@@ -156,23 +157,23 @@ def _bot_holds(node: PaperTradingNode, nets: dict[str, Decimal]) -> None:
 def _shown(node: PaperTradingNode) -> object:
     """What the API shows (the checkpoint's ``node_status.error_message``)."""
     shown = node.status.to_dict()["error_message"]
-    assert node._state_payload()["message"] == shown
+    assert node._commands._state_payload()["message"] == shown
     return shown
 
 
 def _set_venue_block(node: PaperTradingNode, text: str) -> None:
     """What the venue check does on PENDING / a latch (§B.2, §B.7.2-3)."""
     node._venue_block = text
-    node._block_entries_for_channel(text)
-    node._retell_pause()
+    node._entry_pause.block(text)
+    node._entry_pause.retell()
 
 
 def _venue_pass(node: PaperTradingNode) -> None:
     """What a published venue pass does (§B.5.3): clear, try the lift, retell."""
     released = node._venue_block
     node._venue_block = None
-    node._lift_channel_pause()
-    node._retell_pause(released=released)
+    node._entry_pause.lift()
+    node._entry_pause.retell(released=released)
 
 
 class _Qty:
@@ -213,8 +214,8 @@ def _late(result: BaseException | None) -> asyncio.Future[Any]:
 
 def _checkpoint_block(node: PaperTradingNode) -> None:
     """The bounded start-up save gave no answer: entries paused until it saves."""
-    node._cmd_channel.checkpoint_blocking = True
-    assert node._block_entries_for_channel(CHECKPOINT_BLOCK_MESSAGE)
+    node._entry_pause.channel.checkpoint_blocking = True
+    assert node._entry_pause.block(CHECKPOINT_BLOCK_MESSAGE)
 
 
 # ------------------------------------------------------------- composition (F2)
@@ -248,24 +249,27 @@ def test_entry_block_message_names_venue_last() -> None:
     """Precedence: warm-up, checkpoint, resume-owed, channel, then the venue blocker."""
     node = PaperTradingNode.__new__(PaperTradingNode)
     node._status = NodeStatus()
-    node._warmup_entries_off = None
-    node._startup_resume_owed = False
-    node._cmd_channel = node_module.CommandChannelHealth()
-    assert node._entry_block_message() is None
+    node._entry_pause = EntryPause(
+        node._status,
+        guard=lambda: None,
+        resume=lambda: (False, "not used"),
+        commands_waiting=lambda: False,
+    )
+    assert node._entry_pause.message() is None
 
     node._venue_block = _M
-    assert node._entry_block_message() == _M
+    assert node._entry_pause.message() == _M
     assert node.status.venue_block == _M, "the status mirrors the node's venue blocker"
-    node._cmd_channel.blocking = True
-    node._cmd_channel.failures = 5
-    node._cmd_channel.last_error = "OperationalError"
-    assert node._entry_block_message() == _BLOCK_5
-    node._startup_resume_owed = True
-    assert node._entry_block_message() == RESUME_OWED_MESSAGE
-    node._cmd_channel.checkpoint_blocking = True
-    assert node._entry_block_message() == CHECKPOINT_BLOCK_MESSAGE
-    node._warmup_entries_off = "warm-up off"
-    assert node._entry_block_message() == "warm-up off"
+    node._entry_pause.channel.blocking = True
+    node._entry_pause.channel.failures = 5
+    node._entry_pause.channel.last_error = "OperationalError"
+    assert node._entry_pause.message() == _BLOCK_5
+    node._entry_pause.resume_owed = True
+    assert node._entry_pause.message() == RESUME_OWED_MESSAGE
+    node._entry_pause.channel.checkpoint_blocking = True
+    assert node._entry_pause.message() == CHECKPOINT_BLOCK_MESSAGE
+    node._entry_pause.warmup_off = "warm-up off"
+    assert node._entry_pause.message() == "warm-up off"
     node._venue_block = None
     assert node.status.venue_block is None
 
@@ -288,7 +292,7 @@ async def test_warmup_block_survives_venue_pass(
         assert _shown(node) == VENUE_CHECK_PENDING
 
         node._on_topup_failed("BTCUSDT", "1h")
-        warm = node._warmup_entries_off
+        warm = node._entry_pause.warmup_off
         assert warm is not None
         assert guard.message == warm
         assert _shown(node) == f"{warm} | {VENUE_CHECK_PENDING}"
@@ -313,7 +317,7 @@ async def test_latch_survives_checkpoint_recovery(
         _checkpoint_block(node)
         _set_venue_block(node, _M)
         node._startup_job_late(_late(OSError("disk I/O error")), STARTUP_CHECKPOINT_STEP)
-        assert node._startup_resume_owed is True
+        assert node._entry_pause.resume_owed is True
 
         node._checkpoints.clear_startup_failure()  # a later checkpoint saved
         assert guard.message == RESUME_OWED_MESSAGE
@@ -337,15 +341,15 @@ async def test_pass_under_operator_pause_retells(
         guard = _guard(node)
         _set_venue_block(node, VENUE_CHECK_PENDING)
         _enqueue(seeded["db"], ("pause", None))
-        await node.process_commands()
-        assert node._cmd_channel.owns_pause is False
+        await node._commands.process()
+        assert node._entry_pause.channel.owns_pause is False
         assert guard.message == VENUE_CHECK_PENDING
 
         _venue_pass(node)
         assert guard.guard_state == GuardState.PAUSED
         assert guard.message == VENUE_CHECK_VERIFIED_STILL_PAUSED
         assert _shown(node) == VENUE_CHECK_VERIFIED_STILL_PAUSED
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
 
 async def test_latch_composes_with_halt(
@@ -422,8 +426,8 @@ async def test_late_checkpoint_failure_keeps_latch(
 
         node._startup_job_late(_late(OSError("disk I/O error")), STARTUP_CHECKPOINT_STEP)
 
-        assert node._cmd_channel.owns_pause is False
-        assert node._startup_resume_owed is True
+        assert node._entry_pause.channel.owns_pause is False
+        assert node._entry_pause.resume_owed is True
         assert guard.guard_state == GuardState.PAUSED
         shown = _shown(node)
         assert isinstance(shown, str)
@@ -442,7 +446,7 @@ async def test_channel_block_then_venue_pass(
         _set_venue_block(node, VENUE_CHECK_PENDING)
         _Claims(monkeypatch, node, "F" * 5)
         assert await _polls(node, 5) == 5
-        assert node._cmd_channel.blocking is True
+        assert node._entry_pause.channel.blocking is True
         assert guard.message == _BLOCK_5
         assert _shown(node) == f"{_BLOCK_5} | {VENUE_CHECK_PENDING}"
 
@@ -453,7 +457,7 @@ async def test_channel_block_then_venue_pass(
 
         await _polls(node, 1)  # the next claim works
         assert guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
 
 async def test_channel_release_under_operator_pause_retells(
@@ -468,7 +472,7 @@ async def test_channel_release_under_operator_pause_retells(
         _Claims(monkeypatch, node, "F" * 5)
         await _polls(node, 5)
         assert guard.message == _BLOCK_5
-        node._cmd_channel.owns_pause = False  # what an operator ``pause`` command does
+        node._entry_pause.channel.owns_pause = False  # what an operator ``pause`` command does
 
         await _polls(node, 1)
 
@@ -498,14 +502,14 @@ async def test_refused_lift_keeps_the_channel_text(
         await _polls(node, 1)
 
         assert guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert guard.message == _BLOCK_5
         assert _shown(node) == _BLOCK_5
 
         monkeypatch.setattr(node, "resume", real_resume)
         await _polls(node, 1)
         assert guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
 
 async def test_refused_lift_after_late_save_keeps_its_text(
@@ -526,14 +530,14 @@ async def test_refused_lift_after_late_save_keeps_its_text(
         node._startup_job_late(_late(None), STARTUP_CHECKPOINT_STEP)
 
         assert guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert guard.message == CHECKPOINT_BLOCK_MESSAGE
         assert "operator" not in str(_shown(node))
 
         monkeypatch.setattr(node, "resume", real_resume)
         await _polls(node, 1)
         assert guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
 
 @pytest.mark.parametrize("variant", ["kill", "no_kill", "unrun"])
@@ -552,8 +556,8 @@ async def test_no_lift_during_claimed_batch(
         _set_venue_block(node, VENUE_CHECK_PENDING)
         _Claims(monkeypatch, node, "F" * 5)
         await _polls(node, 5)
-        assert node._cmd_channel.blocking is True
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.blocking is True
+        assert node._entry_pause.channel.owns_pause is True
 
         rows = [("close_all", None)] + ([("kill", None)] if variant != "no_kill" else [])
         ids = _enqueue(seeded["db"], *rows)
@@ -579,24 +583,24 @@ async def test_no_lift_during_claimed_batch(
         real_resume = node.resume
         monkeypatch.setattr(node, "resume", lambda: (resumes.append(1), real_resume())[1])
 
-        task = asyncio.create_task(node.process_commands())
+        task = asyncio.create_task(node._commands.process())
         try:
             await _until(entered.is_set)
             if variant == "unrun":
                 with pytest.raises(sqlite3.OperationalError):
                     await task
-                assert node._unrun_claimed, "the kill is claimed but not run"
+                assert node._commands.unrun, "the kill is claimed but not run"
             else:
                 await asyncio.sleep(0.05)
                 assert not task.done(), "the outcome write is held"
-            assert node._cmd_channel.blocking is False, "the streak was reset by the claim"
+            assert node._entry_pause.channel.blocking is False, "the streak was reset by the claim"
 
             _venue_pass(node)
-            node._lift_channel_pause()
+            node._entry_pause.lift()
 
             assert resumes == []
             assert guard.guard_state == GuardState.PAUSED
-            assert node._cmd_channel.owns_pause is True
+            assert node._entry_pause.channel.owns_pause is True
             denial = _entry_denial(node)
             assert denial is not None
             assert "trading paused" in denial
@@ -611,7 +615,7 @@ async def test_no_lift_during_claimed_batch(
             await _polls(node, 1)  # the next tick runs the unrun tail first
         if variant == "no_kill":
             assert guard.guard_state == GuardState.RUNNING, "lifted once the batch finished"
-            assert node._cmd_channel.owns_pause is False
+            assert node._entry_pause.channel.owns_pause is False
         else:
             assert guard.guard_state == GuardState.HALTED
             assert guard.halt_reason == HaltReason.KILL_SWITCH
@@ -631,7 +635,7 @@ async def test_no_lift_during_leftover_batch(
         _set_venue_block(node, VENUE_CHECK_PENDING)
         _Claims(monkeypatch, node, "F" * 5)
         await _polls(node, 5)
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
 
         ids = _enqueue(seeded["db"], ("close_all", None), ("close_all", None), ("kill", None))
         held = threading.Event()
@@ -656,20 +660,20 @@ async def test_no_lift_during_leftover_batch(
         monkeypatch.setattr(node, "resume", lambda: (resumes.append(1), real_resume())[1])
 
         with pytest.raises(sqlite3.OperationalError):
-            await node.process_commands()
-        assert len(node._unrun_claimed) == 2, "close_all and kill claimed, not run"
+            await node._commands.process()
+        assert len(node._commands.unrun) == 2, "close_all and kill claimed, not run"
 
-        task = asyncio.create_task(node.process_commands())
+        task = asyncio.create_task(node._commands.process())
         try:
             await _until(held.is_set)
-            assert node._unrun_claimed == [], "the leftover is being run"
+            assert node._commands.unrun == [], "the leftover is being run"
 
             _venue_pass(node)
-            node._lift_channel_pause()
+            node._entry_pause.lift()
 
             assert resumes == []
             assert guard.guard_state == GuardState.PAUSED
-            assert node._cmd_channel.owns_pause is True
+            assert node._entry_pause.channel.owns_pause is True
             assert _entry_denial(node) is not None
             assert _row(seeded["db"], ids[2]).status == "running", "kill not run yet"
         finally:
@@ -700,7 +704,7 @@ async def test_late_save_retells_pending(
         assert guard.guard_state == GuardState.PAUSED
         assert guard.message == VENUE_CHECK_PENDING
         assert _shown(node) == VENUE_CHECK_PENDING
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
 
 
 async def test_checkpoint_release_under_operator_pause_retells(
@@ -713,7 +717,7 @@ async def test_checkpoint_release_under_operator_pause_retells(
     async with _node(monkeypatch, seeded) as (node, _trace):
         guard = _guard(node)
         _checkpoint_block(node)
-        node._cmd_channel.owns_pause = False  # an operator pause took the pause over
+        node._entry_pause.channel.owns_pause = False  # an operator pause took the pause over
 
         node._startup_job_late(_late(None), STARTUP_CHECKPOINT_STEP)
 
@@ -734,11 +738,11 @@ async def test_release_of_another_text_keeps_the_pause_text(
         node.pause()
         assert guard.message == "paused by operator"
 
-        node._retell_pause(released=CHECKPOINT_BLOCK_MESSAGE)
+        node._entry_pause.retell(released=CHECKPOINT_BLOCK_MESSAGE)
         assert guard.message == "paused by operator"
-        node._retell_pause(released=VENUE_CHECK_PENDING)
+        node._entry_pause.retell(released=VENUE_CHECK_PENDING)
         assert guard.message == "paused by operator"
-        node._retell_pause()
+        node._entry_pause.retell()
         assert guard.message == "paused by operator"
 
 
@@ -756,14 +760,14 @@ async def test_venue_release_matches_any_venue_text(
         sharper = "venue leverage not published (BTCUSDT); new entries blocked"
         assert guard.set_pause_message(sharper)
 
-        node._retell_pause(released=VENUE_CHECK_PENDING)
+        node._entry_pause.retell(released=VENUE_CHECK_PENDING)
 
         assert guard.guard_state == GuardState.PAUSED
         assert guard.message == VENUE_CHECK_VERIFIED_STILL_PAUSED
         assert _shown(node) == VENUE_CHECK_VERIFIED_STILL_PAUSED
 
         assert guard.set_pause_message("vent paused by operator")
-        node._retell_pause(released=VENUE_CHECK_PENDING)
+        node._entry_pause.retell(released=VENUE_CHECK_PENDING)
         assert guard.message == "vent paused by operator"
 
 
@@ -777,8 +781,8 @@ async def test_retell_never_touches_a_halt(
         guard = _guard(node)
         node.halt(HaltReason.MANUAL, "operator halt")
         node._venue_block = _M
-        node._retell_pause()
-        node._retell_pause(released="operator halt")
+        node._entry_pause.retell()
+        node._entry_pause.retell(released="operator halt")
 
         assert guard.guard_state == GuardState.HALTED
         assert guard.halt_reason == HaltReason.MANUAL
@@ -793,7 +797,7 @@ async def test_retell_failure_is_logged_by_class_only(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """``_retell_pause`` never raises; its log names the class, never the text."""
+    """``EntryPause.retell`` never raises; its log names the class, never the text."""
     async with _node(monkeypatch, seeded) as (node, _trace):
         guard = _guard(node)
         _set_venue_block(node, VENUE_CHECK_PENDING)
@@ -802,9 +806,9 @@ async def test_retell_failure_is_logged_by_class_only(
             raise RuntimeError("ZZMARK1") from ValueError("ZZMARK2")
 
         monkeypatch.setattr(guard, "set_pause_message", boom)
-        node._cmd_channel.checkpoint_blocking = True
+        node._entry_pause.channel.checkpoint_blocking = True
         with caplog.at_level(logging.ERROR):
-            node._retell_pause()
+            node._entry_pause.retell()
 
         assert "pause retell failed (RuntimeError)" in caplog.text
         assert "ZZMARK" not in caplog.text
@@ -824,28 +828,28 @@ async def test_lift_refused_while_venue_blocks(
     async with _node(monkeypatch, seeded) as (node, _trace):
         guard = _guard(node)
         _set_venue_block(node, VENUE_CHECK_PENDING)
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         if holder != "venue":
             node._venue_block = None
         if holder == "batch":
-            node._cmd_batch_running = True
+            node._commands.batch_running = True
         if holder == "unrun":
-            node._unrun_claimed = [object()]  # type: ignore[list-item]
+            node._commands.unrun = [object()]  # type: ignore[list-item]
         resumes: list[int] = []
         real_resume = node.resume
         monkeypatch.setattr(node, "resume", lambda: (resumes.append(1), real_resume())[1])
 
-        node._lift_channel_pause()
+        node._entry_pause.lift()
 
         if holder == "none":
             assert resumes == [1]
             assert guard.guard_state == GuardState.RUNNING
-            assert node._cmd_channel.owns_pause is False
+            assert node._entry_pause.channel.owns_pause is False
         else:
             assert resumes == []
             assert guard.guard_state == GuardState.PAUSED
-            assert node._cmd_channel.owns_pause is True
-        node._unrun_claimed = []
+            assert node._entry_pause.channel.owns_pause is True
+        node._commands.unrun = []
 
 
 async def test_batch_flag_clears_after_the_batch(
@@ -862,13 +866,13 @@ async def test_batch_flag_clears_after_the_batch(
         seen: list[GuardState] = []
 
         async def execute(cmd: Any) -> tuple[bool, dict[str, Any], None]:
-            node._lift_channel_pause()
+            node._entry_pause.lift()
             seen.append(guard.guard_state)
             return True, {}, None
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
         _enqueue(seeded["db"], ("pause", None))
-        await node.process_commands()
+        await node._commands.process()
         assert seen == [GuardState.PAUSED], "no lift inside the batch"
         assert guard.guard_state == GuardState.RUNNING, "lifted once the batch ran"
 
@@ -878,12 +882,12 @@ async def test_batch_flag_clears_after_the_batch(
         async def raising(cmd: Any) -> Any:
             raise asyncio.CancelledError
 
-        monkeypatch.setattr(node, "_execute_command", raising)
+        monkeypatch.setattr(node._commands, "execute", raising)
         _enqueue(seeded["db"], ("pause", None))
         with pytest.raises(asyncio.CancelledError):
-            await node.process_commands()
+            await node._commands.process()
         assert guard.guard_state == GuardState.PAUSED
-        node._lift_channel_pause()
+        node._entry_pause.lift()
         assert guard.guard_state == GuardState.RUNNING, "the window closed on the raise"
 
 
@@ -910,7 +914,7 @@ async def test_timeout_text_with_venue_pending(
         assert node.status.error_message == timeout
         assert _shown(node) == f"{timeout} | {VENUE_CHECK_PENDING}"
 
-        await node.process_commands()  # an empty poll must not retell the text away
+        await node._commands.process()  # an empty poll must not retell the text away
         node._check_connectivity()
         assert _shown(node) == f"{timeout} | {VENUE_CHECK_PENDING}"
 
@@ -1375,7 +1379,7 @@ async def test_start_is_blocked_until_checked(
         guard = _guard(node)
         assert guard.guard_state == GuardState.PAUSED
         assert guard.message == VENUE_CHECK_PENDING
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert _shown(node) == VENUE_CHECK_PENDING
         assert node._venue_block == VENUE_CHECK_PENDING
         denial = _entry_denial(node)
@@ -1419,7 +1423,7 @@ async def test_pass_after_late_checkpoint_failure_needs_resume(
     after a checkpoint saved runs."""
     from tests.unit.test_paper_startup_drain_bound import _Chat, _node, _slow_checkpoint
 
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    set_claim_stall(monkeypatch, 0.05)
     hold = threading.Event()
     _slow_checkpoint(monkeypatch, hold, fail=True)
     chat = _Chat()
@@ -1427,7 +1431,7 @@ async def test_pass_after_late_checkpoint_failure_needs_resume(
     try:
         await asyncio.wait_for(node._initialize(), 10)
         hold.set()
-        await _until(lambda: node._startup_resume_owed)
+        await _until(lambda: node._entry_pause.resume_owed)
         await node._journal.wait_alerts(None)
         assert len([b for b in chat.bodies if "failed" in b and "OSError" in b]) == 1
         guard = _guard(node)
@@ -1437,7 +1441,7 @@ async def test_pass_after_late_checkpoint_failure_needs_resume(
         assert guard._venue_verified() is True, "P1-R6: a first agreeing check releases"
         assert node._venue_block is None
         assert guard.guard_state == GuardState.PAUSED, "not owned: no lift"
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
         node._checkpoints.save_now()  # a routine save lands: only the resume is owed now
         await _until(lambda: not node._checkpoints.startup_failed)
@@ -1774,14 +1778,14 @@ async def test_match_lift_waits_for_fresh_kill_read(
         await _settle(node, script)
         assert node._venue_block is None
         assert guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
 
-        await node.process_commands()  # a good claim, the read still stale
+        await node._commands.process()  # a good claim, the read still stale
         assert guard.guard_state == GuardState.PAUSED
         _fresh_kill_snapshot(monkeypatch, node)
-        await node.process_commands()
+        await node._commands.process()
         assert guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
 
 
 async def test_mismatch_latches_without_flatten(
@@ -1847,7 +1851,7 @@ async def test_unverified_alerts_once_then_recovers(
         spy = _Spy(monkeypatch, node)
         if pause:
             _enqueue(seeded["db"], ("pause", None))
-            await node.process_commands()
+            await node._commands.process()
         script = _Script(
             monkeypatch, node, _TIMED_OUT, _TIMED_OUT, _HOLD, _TIMED_OUT, _HOLD, _MATCH
         )
@@ -2313,7 +2317,7 @@ async def test_stop_cancels_before_nt_teardown(
             script.release.set()
 
     if trigger == "init_fails":
-        real_process = node.process_commands
+        real_process = node._commands.process
 
         async def drain_cancelled(*, startup_halts_only: bool = False) -> None:
             if not startup_halts_only:
@@ -2323,7 +2327,7 @@ async def test_stop_cancels_before_nt_teardown(
             mark()
             raise asyncio.CancelledError
 
-        monkeypatch.setattr(node, "process_commands", drain_cancelled)
+        monkeypatch.setattr(node._commands, "process", drain_cancelled)
 
     task = asyncio.create_task(node.start())
     try:
@@ -2591,7 +2595,7 @@ async def test_mid_session_failures_page_at_three(
         clock = _Clock(monkeypatch, node)
         if pause:
             _enqueue(seeded["db"], ("pause", None))
-            await node.process_commands()
+            await node._commands.process()
         script = _Script(monkeypatch, node, _MATCH, _TIMED_OUT, _TIMED_OUT, _TIMED_OUT, clock=clock)
         await _settle(node, script)
 
@@ -2784,7 +2788,7 @@ async def test_second_outage_alerts_again(
         spy = _Spy(monkeypatch, node)
         clock = _Clock(monkeypatch, node)
         _enqueue(seeded["db"], ("pause", None))
-        await node.process_commands()
+        await node._commands.process()
         script = _Script(
             monkeypatch,
             node,
@@ -3838,7 +3842,7 @@ async def test_inferred_reduction_needs_the_flag_while_the_venue_blocks(
             node._mark_stopping()
         elif state == "operator_pause":
             _enqueue(seeded["db"], ("pause", None))
-            await node.process_commands()
+            await node._commands.process()
 
         denial = _inferred_reduction_denial(node)
         held = {"latched": _M, "drift": "venue position BTCUSDT 0 != session 0.01"}.get(state)
@@ -4095,15 +4099,15 @@ async def test_close_all_command_during_hold(
             waits.append(timeout)
             raise asyncio.CancelledError  # a SIGTERM landing in the flat wait
 
-        monkeypatch.setattr(node, "_wait_flat", wait_flat)
+        monkeypatch.setattr(node._commands, "wait_flat", wait_flat)
         flattens: list[bool] = []
         monkeypatch.setattr(_guard(node), "_flatten", lambda **kw: flattens.append(True))
         [cid] = _enqueue(seeded["db"], ("close_all", {"wait_secs": 10}))
-        await node.process_commands()
+        await node._commands.process()
 
         row = _row(seeded["db"], cid)
         assert (row.status, row.error) == ("failed", f"not sent (venue hold): {_H}")
-        assert node._flatten_issued is False
+        assert node._commands.flatten_issued is False
         assert (waits, flattens) == ([], [])
         assert [a for a in spy.alerts if "Close-all problems" in a.message] == []
 
@@ -4193,15 +4197,15 @@ async def test_shutdown_keeps_an_inflight_held_close_all_outcome(
         entered = asyncio.Event()
         release_write = threading.Event()
         loop = asyncio.get_running_loop()
-        real_fail = node._commands.fail
+        real_fail = node._commands.queue.fail
 
         def fail(*args: Any, **kwargs: Any) -> Any:
             loop.call_soon_threadsafe(entered.set)
             assert release_write.wait(5)
             return real_fail(*args, **kwargs)
 
-        monkeypatch.setattr(node._commands, "fail", fail)
-        node._control_task = asyncio.create_task(node.process_commands())
+        monkeypatch.setattr(node._commands.queue, "fail", fail)
+        node._control_task = asyncio.create_task(node._commands.process())
         try:
             await asyncio.wait_for(entered.wait(), 5)
             await node._stop_control_loop()
@@ -4211,7 +4215,7 @@ async def test_shutdown_keeps_an_inflight_held_close_all_outcome(
         await _until(lambda: _row(seeded["db"], cid).status == "failed")
         row = _row(seeded["db"], cid)
         assert (row.status, row.error) == ("failed", f"not sent (venue hold): {_H}")
-        assert node._flatten_issued is False
+        assert node._commands.flatten_issued is False
 
 
 async def test_raising_hold_predicate_holds_and_alerts(

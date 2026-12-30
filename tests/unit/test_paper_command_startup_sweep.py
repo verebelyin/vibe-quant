@@ -127,7 +127,7 @@ async def test_initialize_without_stale_rows_logs_no_warning(
     with caplog.at_level(logging.WARNING):
         await node._initialize()
     try:
-        assert node._commands is not None
+        assert node._commands.queue is not None
     finally:
         await node._shutdown()
     assert [
@@ -154,7 +154,7 @@ async def test_initialize_continues_when_the_sweep_raises(
         await node._initialize()
     try:
         assert node._journal.writer is not None, "startup continued past the failed sweep"
-        assert node._commands is not None
+        assert node._commands.queue is not None
         assert _row(db, cids[0]) == ("running", None), "the failed sweep left the row alone"
     finally:
         await node._shutdown()

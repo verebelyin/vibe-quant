@@ -30,7 +30,7 @@ import pytest
 
 import tests.unit.test_audit_paper_guard as harness
 import vibe_quant.paper.node as node_module
-from tests.unit.paper_venue_harness import pass_at_arm
+from tests.unit.paper_venue_harness import pass_at_arm, set_claim_stall
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
 from tests.unit.test_paper_halt_restore import (
     _bars,
@@ -164,7 +164,7 @@ async def _polls(node: PaperTradingNode, count: int) -> int:
     raised = 0
     for _ in range(count):
         try:
-            await node.process_commands()
+            await node._commands.process()
         except sqlite3.OperationalError:
             raised += 1
     return raised
@@ -351,8 +351,8 @@ async def test_four_failures_then_success_never_blocks(
         assert claims.guard_before == [GuardState.RUNNING] * 10
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.failures == 0
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.failures == 0
+        assert node._entry_pause.channel.owns_pause is False
         assert _channel_calls(trace, "command_channel_failed") == []
         assert _channel_calls(trace) == []
 
@@ -401,7 +401,7 @@ async def test_a_foreign_block_is_never_weakened_nor_lifted(
         await _polls(node, 5)
 
         assert (node._guard.guard_state, node._guard.halt_reason, node._guard.message) == before
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         events = _channel_calls(trace, "command_channel_failed")
         assert [(e[2]["entries"], e[2]["state"]) for e in events] == [
             ("already_blocked", expected_state)
@@ -443,7 +443,7 @@ async def test_restored_error_halt_is_never_weakened_by_a_failing_startup_drain(
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.HALTED
         assert node._guard.halt_reason == HaltReason.ERROR
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         events = _channel_calls(trace, "command_channel_failed")
         assert [(e[2]["entries"], e[2]["state"], e[2]["failures"]) for e in events] == [
             ("already_blocked", "halted/error", 1)
@@ -489,13 +489,13 @@ async def test_health_without_guard(
     """With no guard the streak is still counted and alerted; nothing is paused and
     nothing but the claim error is raised."""
     node, trace = _trace_node(monkeypatch, seeded)
-    node._commands = PaperCommandQueue(seeded["db"])
+    node._commands.queue = PaperCommandQueue(seeded["db"])
     _Claims(monkeypatch, node, "F" * 5)
     try:
         assert node._guard is None
         assert await _polls(node, 5) == 5
-        assert node._cmd_channel.blocking is True
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.blocking is True
+        assert node._entry_pause.channel.owns_pause is False
         events = _channel_calls(trace, "command_channel_failed")
         assert [(e[2]["failures"], e[2]["entries"]) for e in events] == [(5, "not_blocked")]
         assert [c[2] for c in _channel_calls(trace)] == [
@@ -572,7 +572,7 @@ async def test_pause_listener_failure_still_owns_and_counts(
             assert await _polls(node, 5) == 5
 
         assert node._guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert len(_channel_calls(trace, "command_channel_failed")) == 1
         assert "command channel pause failed (PermissionError)" in caplog.text
         assert "ZZWRITE2" not in caplog.text
@@ -597,7 +597,7 @@ async def test_failed_pause_is_not_owned(
             assert await _polls(node, 5) == 5
 
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert "command channel pause failed (RuntimeError)" in caplog.text
         assert "ZZPAUSE" not in caplog.text
         assert [e[2]["entries"] for e in _channel_calls(trace, "command_channel_failed")] == [
@@ -630,9 +630,9 @@ async def test_startup_drain_failure_starts_blocked_real_nt(
     try:
         with caplog.at_level(logging.ERROR):
             await node._initialize()
-        assert node._commands is not None, "the start continued past the failed drain"
+        assert node._commands.queue is not None, "the start continued past the failed drain"
         assert h.guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert [r.getMessage() for r in caplog.records if "drain failed" in r.getMessage()] == [
             "start-up command drain failed (OperationalError)"
         ]
@@ -700,14 +700,14 @@ async def test_block_lifts_after_recovered_batch(
             seen.append(
                 (
                     cmd.command,
-                    node._cmd_channel.failures,
-                    node._cmd_channel.blocking,
+                    node._entry_pause.channel.failures,
+                    node._entry_pause.channel.blocking,
                     node._guard.guard_state,
                 )
             )
             return True, {}, None
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
         await _until(lambda: len(_restored_calls(trace)) == 1)
         await _until(lambda: claims.calls >= 12)
 
@@ -717,7 +717,7 @@ async def test_block_lifts_after_recovered_batch(
         ], "id order, streak reset first, still blocked while the batch runs"
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert [_row(seeded["db"], cid).status for cid in ids] == ["done", "done"]
         assert [c[2] for c in _channel_calls(trace)] == [_FAILED_5, _RESTORED_5]
         assert [c[3] for c in _channel_calls(trace)] == [True, True], (
@@ -762,7 +762,7 @@ async def test_queued_kill_runs_on_recovery_and_stays_halted(
         assert node._guard.guard_state == GuardState.HALTED
         assert node._guard.halt_reason == HaltReason.KILL_SWITCH
         assert resumes == [], "a halt is never lifted by the channel"
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert [c[2] for c in _restored_calls(trace)] == [
             f"paper {_TRADER}: command channel restored after 7 failed claims; "
             "entries stay blocked (halted/kill_switch)"
@@ -784,14 +784,14 @@ async def test_resume_after_recovered_kill_returns_running(
         assert node._guard.guard_state == GuardState.PAUSED
         await _polls(node, 1)
         assert node._guard.guard_state == GuardState.HALTED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         (resume_id,) = _enqueue(seeded["db"], ("resume", None))
 
         await _polls(node, 1)
 
         assert _row(seeded["db"], resume_id).status == "done"
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert len(_restored_calls(trace)) == 1, "no second restored alert"
 
 
@@ -818,7 +818,7 @@ async def test_recovery_lift_refused_when_kill_snapshot_stale(
         await _polls(node, 2)
 
         assert node._guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert [c[2] for c in _restored_calls(trace)] == [
             f"paper {_TRADER}: command channel restored after 5 failed claims; "
             "entries stay blocked (paused)"
@@ -828,7 +828,7 @@ async def test_recovery_lift_refused_when_kill_snapshot_stale(
         await _polls(node, 1)
 
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert len(_restored_calls(trace)) == 1
         assert len(_channel_calls(trace)) == 2, "one failed + one restored alert in total"
 
@@ -850,7 +850,7 @@ async def test_recovery_batch_pause_keeps_operator_pause(
 
         assert _row(seeded["db"], pause_id).status == "done"
         assert node._guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert [c[2] for c in _restored_calls(trace)] == [
             f"paper {_TRADER}: command channel restored after 5 failed claims; "
             "entries stay blocked (paused)"
@@ -874,7 +874,7 @@ async def test_recovery_batch_resume(
 
         assert _row(seeded["db"], resume_id).status == "done"
         assert node._guard.guard_state == GuardState.RUNNING
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
         assert [c[2] for c in _restored_calls(trace)] == [_RESTORED_5]
 
 
@@ -897,9 +897,9 @@ async def test_recovery_close_all_runs_blocked(
             entered.set()
             return await gate
 
-        monkeypatch.setattr(node, "_wait_flat", wait_flat)
+        monkeypatch.setattr(node._commands, "wait_flat", wait_flat)
 
-        tick = asyncio.create_task(node.process_commands())
+        tick = asyncio.create_task(node._commands.process())
         await asyncio.wait_for(entered.wait(), 5)
         assert _row(seeded["db"], close_id).status == "running"
         assert node._guard.guard_state == GuardState.PAUSED, "blocked while it flattens"
@@ -929,7 +929,7 @@ async def test_recovery_owed_alert_after_outcome_write_failure(
         async def execute(_cmd: PaperCommand) -> tuple[bool, dict[str, Any], None]:
             return True, {}, None
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
         real_complete = PaperCommandQueue.complete
 
         def broken_complete(self: PaperCommandQueue, command_id: int, result: Any) -> None:
@@ -1002,7 +1002,7 @@ async def test_unrun_tail_runs_before_any_lift_after_outcome_write_failure(
         await _polls(node, 5)
         close_id, kill_id = _enqueue(seeded["db"], ("close_all", None), ("kill", None))
         executed: list[str] = []
-        real_execute = node._execute_command
+        real_execute = node._commands.execute
 
         async def execute(cmd: PaperCommand) -> tuple[bool, dict[str, Any], str | None]:
             executed.append(cmd.command)
@@ -1012,7 +1012,7 @@ async def test_unrun_tail_runs_before_any_lift_after_outcome_write_failure(
                 raise RuntimeError("flatten blew up")
             return await real_execute(cmd)
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
         real_complete, real_fail = PaperCommandQueue.complete, PaperCommandQueue.fail
 
         def complete(self: PaperCommandQueue, command_id: int, result: Any) -> None:
@@ -1057,13 +1057,13 @@ async def test_unrun_tail_survives_a_second_outcome_write_failure(
         await _polls(node, 5)
         ids = _enqueue(seeded["db"], ("close_all", None), ("halt", None), ("kill", None))
         executed: list[str] = []
-        real_execute = node._execute_command
+        real_execute = node._commands.execute
 
         async def execute(cmd: PaperCommand) -> tuple[bool, dict[str, Any], str | None]:
             executed.append(cmd.command)
             return await real_execute(cmd)
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
         real_complete = PaperCommandQueue.complete
         broken = {ids[0], ids[1]}
 
@@ -1104,7 +1104,7 @@ async def test_stop_fails_unrun_tail_rows(
             executed.append(cmd.command)
             return True, {}, None
 
-        monkeypatch.setattr(node, "_execute_command", execute)
+        monkeypatch.setattr(node._commands, "execute", execute)
 
         def complete(self: PaperCommandQueue, command_id: int, result: Any) -> None:
             raise sqlite3.OperationalError("disk I/O error")
@@ -1143,13 +1143,13 @@ async def test_daily_loss_rollover_while_blocked_reblocks(
     node, trace = _trace_node(monkeypatch, seeded)
     node._guard = h.guard
     h.guard._listener = _GuardBridge(node)
-    node._commands = PaperCommandQueue(seeded["db"])
+    node._commands.queue = PaperCommandQueue(seeded["db"])
     _Claims(monkeypatch, node, "F" * 5)
     try:
         assert h.guard.halt(HaltReason.MAX_DAILY_LOSS, "daily loss: test")
         assert await _polls(node, 5) == 5
-        assert node._cmd_channel.blocking is True
-        assert node._cmd_channel.owns_pause is False, "the daily-loss halt came first"
+        assert node._entry_pause.channel.blocking is True
+        assert node._entry_pause.channel.owns_pause is False, "the daily-loss halt came first"
 
         bt = get_bar_type("BTCUSDT", "1m")
         h.engine.add_data(harness._flat_bars(bt, [10000.0] * 140))
@@ -1161,7 +1161,7 @@ async def test_daily_loss_rollover_while_blocked_reblocks(
         assert h.filled_entries() == []
         assert h.guard.guard_state == GuardState.PAUSED
         assert node.status.state == NodeState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert _transitions(trace) == ["running", "paused"], "lifted, then re-paused at once"
     finally:
         await node._shutdown()
@@ -1193,7 +1193,7 @@ async def test_sigusr2_resume_while_blocked_reblocks(
         assert _transitions(trace) == [*armed, "paused", "running", "paused"]
         assert node._guard.guard_state == GuardState.PAUSED
         assert node.status.state == NodeState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
 
 
 async def test_each_streak_has_its_own_alert_pair(
@@ -1249,7 +1249,7 @@ async def test_two_restarts_with_failing_channel(
     async with _initialized(monkeypatch, seeded) as (node2, trace2):
         assert node2._guard is not None
         assert node2._guard.guard_state == GuardState.RUNNING
-        assert node2._cmd_channel.failures == 0
+        assert node2._entry_pause.channel.failures == 0
         assert _channel_calls(trace2) == []
 
     drain_fails[0] = True
@@ -1294,7 +1294,7 @@ async def test_stalled_claim_counts_and_is_consumed_later(
     """A claim that never answers counts one failure per poll (``no answer within 1 s``),
     only that ONE claim is ever submitted, entries block after 5; when it returns its rows
     run that tick (none left running) and the channel lifts."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    set_claim_stall(monkeypatch, 0.05)
     ids = _enqueue(seeded["db"], ("close_all", None), ("pause", None))
     executed: list[str] = []
     async with _started(monkeypatch, seeded, "H") as (node, trace, claims):
@@ -1303,8 +1303,8 @@ async def test_stalled_claim_counts_and_is_consumed_later(
             executed.append(cmd.command)
             return True, {}, None
 
-        monkeypatch.setattr(node, "_execute_command", execute)
-        await _until(lambda: node._cmd_channel.blocking)
+        monkeypatch.setattr(node._commands, "execute", execute)
+        await _until(lambda: node._entry_pause.channel.blocking)
         assert claims.calls == 1, "a stalled claim is awaited, never queued behind"
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.PAUSED
@@ -1334,18 +1334,18 @@ async def test_slow_raising_claim_blocks_within_five_polls(
 ) -> None:
     """A claim that raises only after a busy-lock wait counts as stalls and then one
     failure: the 5th poll still blocks, and the raised claim is consumed (a new one follows)."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.05)
+    set_claim_stall(monkeypatch, 0.05)
     async with _started(monkeypatch, seeded, "R", tail="F") as (node, trace, claims):
-        await _until(lambda: node._cmd_channel.failures == 4)
-        assert node._cmd_channel.blocking is False
+        await _until(lambda: node._entry_pause.channel.failures == 4)
+        assert node._entry_pause.channel.blocking is False
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.RUNNING
         assert claims.calls == 1
 
         claims.hold.set()
-        await _until(lambda: node._cmd_channel.blocking)
+        await _until(lambda: node._entry_pause.channel.blocking)
 
-        assert node._cmd_channel.failures == 5
+        assert node._entry_pause.channel.failures == 5
         assert node._guard.guard_state == GuardState.PAUSED
         assert len(_channel_calls(trace)) == 1
         await _until(lambda: claims.calls >= 2)

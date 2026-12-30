@@ -18,7 +18,7 @@ tests with a REAL thread live in ``test_paper_kill_switch_monitor.py``.
 * K6  clean read after the halt -> HALTED/ERROR stays, then an operator resume works
 * K7  resume while the snapshot has a failed read -> refused, guard never reached
 * K8  startup without a clean read -> ConfigurationError, no TradingNode
-* K10 failing process_commands never skips the kill check (own watcher task)
+* K10 failing command claims never skips the kill check (own watcher task)
 * K11 failed reads then an engaged read -> halt(KILL_SWITCH)
 * K12 ERROR halt then an engaged read -> the real guard escalates to KILL_SWITCH
 * K16 a raising state parse counts as a failed read
@@ -323,7 +323,7 @@ async def test_control_loop_does_not_poll_the_kill_switch(
 async def test_kill_check_runs_when_commands_fail(
     seeded: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """K10: ``process_commands`` raising every iteration must not skip the
+    """K10: ``CommandRunner.process`` raising every iteration must not skip the
     kill-switch poll: the watcher task halts KILL_SWITCH on its FIRST iteration
     while the control loop keeps logging one class-only error per failing step."""
     guard = _RecordGuard()
@@ -340,7 +340,7 @@ async def test_kill_check_runs_when_commands_fail(
         commands += 1
         raise OSError("disk full")
 
-    monkeypatch.setattr(node, "process_commands", failing_commands)
+    monkeypatch.setattr(node._commands, "process", failing_commands)
     try:
         with caplog.at_level(logging.ERROR):
             control = asyncio.create_task(node._control_loop())

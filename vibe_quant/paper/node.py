@@ -75,20 +75,14 @@ from vibe_quant.paper.alert_text import (
 from vibe_quant.paper.checkpoints import Checkpoints
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
-    COMMAND_CLAIM_FAILURE_LIMIT,
     COMMAND_CLAIM_STALL_S,
-    RESUME_OWED_MESSAGE,
-    STALL_LABEL,
     STARTUP_CHECKPOINT_STEP,
     STARTUP_SWEEP_STEP,
-    CommandChannelHealth,
-    block_message,
-    failed_alert_text,
     guard_state_text,
-    restored_alert_text,
     startup_checkpoint_failed_alert_text,
     startup_stall_alert_text,
 )
+from vibe_quant.paper.command_runner import CommandRunner
 from vibe_quant.paper.config import (
     DEFAULT_MARGIN_TYPE,
     ConfigurationError,
@@ -97,6 +91,7 @@ from vibe_quant.paper.config import (
 from vibe_quant.paper.config import (
     account_id as binance_account_id,
 )
+from vibe_quant.paper.entry_pause import EntryPause, split_cancelled_note
 from vibe_quant.paper.errors import ErrorContext, ErrorHandler
 from vibe_quant.paper.event_log import EventLogWorker
 from vibe_quant.paper.guard import (
@@ -106,7 +101,6 @@ from vibe_quant.paper.guard import (
     MARGIN_DENIAL_PREFIX,
     UNOWNED_PREFIX,
     URGENT_PREFIX,
-    WAITING_CLOSE_CANCELLED,
     WIRE_HOLD_PREFIX,
     WIRE_UNCHECKED_PREFIX,
     CloseAllResult,
@@ -136,7 +130,6 @@ from vibe_quant.paper.liquidation_task import LiquidationTask
 from vibe_quant.paper.node_status import NodeState, NodeStatus
 from vibe_quant.paper.ownership import OWNERSHIP_UNKNOWN, OwnershipLedger
 from vibe_quant.paper.persistence import (
-    PaperCommand,
     PaperCommandQueue,
     StatePersistence,
     StoreWorker,
@@ -179,7 +172,6 @@ from vibe_quant.paper.venue_config import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
-    from concurrent.futures import Future
     from types import ModuleType
 
     from vibe_quant.dsl.schema import StrategyDSL
@@ -193,8 +185,6 @@ STARTUP_CONNECT_TIMEOUT_S = 120
 # ---- venue config check (68m53)
 #: Entry blocker until the venue's real leverage/margin type has been verified once.
 VENUE_CHECK_PENDING = "venue leverage/margin not verified yet; new entries blocked"
-#: Pause text once a released venue blocker leaves an independent (operator) pause.
-VENUE_CHECK_VERIFIED_STILL_PAUSED = "venue config verified; still paused until an operator resumes"
 #: Seconds from completing a comparison that was not a pass to the next request.
 VENUE_CHECK_RETRY_S = 5.0
 #: Seconds from a published pass to the next read (T3: the venue is re-verified). opspt
@@ -389,16 +379,6 @@ class _GuardBridge(GuardListener):
         self._node._on_order_event(event)
 
 
-_CANCELLED_NOTE = f"; {WAITING_CLOSE_CANCELLED}"
-
-
-def _split_cancelled_note(text: str) -> tuple[str, str]:
-    """``(text without, note)``: a halt lift's B7b "waiting close was cancelled" suffix."""
-    if text.endswith(_CANCELLED_NOTE):
-        return text.removesuffix(_CANCELLED_NOTE), _CANCELLED_NOTE
-    return text, ""
-
-
 def _protection_unsettled(strategy: Any) -> bool:
     """B9/B10: True while an order of ``strategy``'s instrument (any owner: the guard's
     closes too) is unanswered (INITIALIZED, SUBMITTED, PENDING_UPDATE) or is a working
@@ -452,10 +432,6 @@ class PaperTradingNode:
         self._compiler = StrategyCompiler()
         self._status = NodeStatus()
         self._trading_node: _TradingNodeLifecycle | None = None
-        self._commands: PaperCommandQueue | None = None
-        # T2b/B2: the command queue has its own worker, which closes its store after its
-        # last job (R19d), so the loop never blocks on the DB.
-        self._cmd_worker = StoreWorker("vq-paper-cmd")
         # ogd37: event-file appends have their own FIFO worker (not the checkpoint one, which
         # stops before the trading engine does), so a stalled disk never blocks the loop.
         # T13a: every event write and Telegram alert this node makes goes through the
@@ -483,6 +459,21 @@ class PaperTradingNode:
         self._liquidation = LiquidationTask(
             config, self._journal, lambda: self._resolved, lambda: self._now()
         )
+        self._entry_pause = EntryPause(
+            self._status,
+            guard=lambda: self._guard,
+            resume=lambda: self.resume(),
+            commands_waiting=lambda: self._commands.waiting,
+        )
+        self._commands = CommandRunner(
+            config,
+            self._status,
+            self._journal,
+            self._entry_pause,
+            self,
+            guard=lambda: self._guard,
+            trading_node=lambda: self._trading_node,
+        )
         self._checkpoints = Checkpoints(
             config,
             self._status,
@@ -494,7 +485,7 @@ class PaperTradingNode:
             latched_hold=self._latched_hold_status,
             ownership=self._ownership_status,
             adopt_ownership=self._adopt_ownership,
-            on_startup_saved=self._lift_checkpoint_block,
+            on_startup_saved=self._entry_pause.checkpoint_saved,
         )
         self._connected: bool | None = None
         self._startup_timeout_reported = False
@@ -504,28 +495,9 @@ class PaperTradingNode:
         # the one ERROR halt per stale streak.
         self._kill_monitor = KillSwitchMonitor(lambda: StateManager(config.db_path))
         self._kill_read_halted: bool = False
-        #: J5: True once the executing close_all has issued its flatten orders; read by
-        #: ``process_commands`` when that command is cancelled while the flatten confirms.
-        self._flatten_issued: bool = False
-        #: 3fg9d: consecutive failed command claims and who owns the entry block.
-        self._cmd_channel = CommandChannelHealth()
-        #: 1A: after that late failure entries stay blocked until an OPERATOR resume.
-        self._startup_resume_owed = False
-        #: Set (text) once a handover top-up failed after the node runs: entries stay off
-        #: until a restart. Its own flag - never the command channel's pause, which lifts.
-        self._warmup_entries_off: str | None = None
         self._topups = warmup.TopUpScheduler(self._on_topup_failed)
         #: An admission-time checkpoint save is queued (coalesces a burst of own orders).
         self._own_save_pending = False
-        #: 3fg9d: a control-loop claim that gave no answer in time; polled again next tick
-        #: (never a second claim queued behind it).
-        self._claim_inflight: Future[list[PaperCommand]] | None = None
-        #: 3fg9d: claimed rows after one whose outcome write raised; run first on the next
-        #: tick, so no later recovery lifts the entry block past a queued halt/kill.
-        self._unrun_claimed: list[PaperCommand] = []
-        #: R2 (68m53): a claimed batch is running; the channel's pause is not lifted
-        #: until it finished (its streak was already reset by the good claim).
-        self._cmd_batch_running = False
         # 68m53 venue config check: a confirmed mismatch latches for the session (R5).
         self._venue_latched = False
         #: The HOLD alert's action line (NO CONFIRMED STOP ... / Check Binance ...).
@@ -923,7 +895,7 @@ class PaperTradingNode:
         interval = self._config.control_poll_interval
         while not self._shutdown_event.is_set():
             try:
-                await self.process_commands()
+                await self._commands.process()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1141,8 +1113,8 @@ class PaperTradingNode:
         pause keeps its state and text, and the status shows PENDING beside it.
         """
         self._venue_block = VENUE_CHECK_PENDING
-        self._block_entries_for_channel(VENUE_CHECK_PENDING)
-        self._retell_pause()
+        self._entry_pause.block(VENUE_CHECK_PENDING)
+        self._entry_pause.retell()
 
     def _entry_veto(self) -> str | None:
         """The guard's admission veto (§B.9-10): STOPPING after the stop mark; the expiry
@@ -1326,8 +1298,8 @@ class PaperTradingNode:
         try:
             text = self._venue_expired_text(self._venue_now())
             self._venue_block = text
-            self._block_entries_for_channel(text)
-            self._retell_pause()
+            self._entry_pause.block(text)
+            self._entry_pause.retell()
             self._venue_recovering = "expired"
             try:
                 self._journal.record(
@@ -1992,10 +1964,10 @@ class PaperTradingNode:
         released = self._venue_block
         self._venue_block = None
         try:
-            self._lift_channel_pause()
+            self._entry_pause.lift()
         except Exception as exc:
             logger.error("venue check lift failed (%s)", type(exc).__name__)
-        self._retell_pause(released=released)
+        self._entry_pause.retell(released=released)
         first, self._venue_passed = not self._venue_passed, True
         if self._venue_hold_alerted:
             self._venue_hold_alerted = False
@@ -2237,8 +2209,8 @@ class PaperTradingNode:
         """
         text = f"venue leverage not published ({diagnostic}); new entries blocked"
         self._venue_block = text
-        self._block_entries_for_channel(text)
-        self._retell_pause()
+        self._entry_pause.block(text)
+        self._entry_pause.retell()
         self._venue_recovering = "publish_failed"
         why = f"verified leverage not published to the bot ({diagnostic})"
         self._venue_unpublished = why  # opspt P4: a recoverable hold
@@ -2388,8 +2360,8 @@ class PaperTradingNode:
             self._cancel_venue_expiry()
             self._venue_deadline = None
             self._venue_block = message
-            self._block_entries_for_channel(message)
-            self._retell_pause()
+            self._entry_pause.block(message)
+            self._entry_pause.retell()
             try:
                 text, self._hold_action = hold_alert_text(
                     self._config.trader_id, self._guard, message, venue, bot, unknown
@@ -2419,423 +2391,7 @@ class PaperTradingNode:
         except Exception as exc:
             logger.error("venue check latch failed (%s)", type(exc).__name__)
 
-    # ------------------------------------------------- operator commands
-
-    async def process_commands(self, *, startup_halts_only: bool = False) -> None:
-        """Execute queued operator commands for this trader.
-
-        ``startup_halts_only`` is the pre-NT drain: only the leading halts/kills that
-        no pending resume precedes are claimed (see ``claim_startup_halts``).
-        """
-        commands = self._commands
-        if commands is None:
-            return
-        if self._unrun_claimed:
-            # 3fg9d: rows claimed earlier whose predecessor's outcome write raised.
-            leftover, self._unrun_claimed = self._unrun_claimed, []
-            self._cmd_batch_running = True
-            try:
-                await self._run_claimed(commands, leftover)
-            finally:
-                self._cmd_batch_running = False
-        claim_fn = commands.claim_startup_halts if startup_halts_only else commands.claim_pending
-        claim = self._claim_inflight
-        if claim is None:
-            claim = self._cmd_worker.submit(claim_fn, self._config.trader_id)
-        try:
-            # 3fg9d: a claim that gives no answer (busy DB lock, NFS) counts as a failed
-            # claim after COMMAND_CLAIM_STALL_S; its future is kept and polled again
-            # next tick, so its rows are executed (never left running) once it returns.
-            # wi1m0(b): the start-up drain is bounded the same way - a hung drain blocks
-            # entries at its first failure (limit 1) and alerts, instead of holding the
-            # start with no word to the operator.
-            self._claim_inflight = claim
-            if not await wait_future(claim, COMMAND_CLAIM_STALL_S):
-                self._on_claim_failure(STALL_LABEL, startup=startup_halts_only)
-                return
-            self._claim_inflight = None
-            claimed: list[PaperCommand] = claim.result()
-        except asyncio.CancelledError:
-            # The worker may still finish the claim: fail those rows (never leave 'running').
-            self._claim_inflight = None
-            self._cmd_worker.submit(self._fail_claimed, commands, claim, [])
-            raise
-        except Exception as exc:
-            # 3fg9d: a queued halt/kill is unreadable while claims fail. Count it (class
-            # only), block entries once the streak is long enough, then let the caller log.
-            self._claim_inflight = None
-            self._on_claim_failure(type(exc).__name__, startup=startup_halts_only)
-            raise
-        # R2 (68m53): from the streak reset until the batch ran, nothing may lift the
-        # channel's pause (a venue pass would reopen entries ahead of a claimed kill).
-        self._cmd_batch_running = True
-        try:
-            self._cmd_channel.record_success()
-            await self._run_claimed(commands, claimed)
-        finally:
-            self._cmd_batch_running = False
-        self._finish_channel_recovery()
-
-    async def _run_claimed(self, commands: PaperCommandQueue, claimed: list[PaperCommand]) -> None:
-        """Execute claimed commands in order and write each outcome.
-
-        An outcome write that raises leaves the rows after it ``running`` with nobody to
-        run them: they are kept in ``_unrun_claimed`` and run first on the next tick
-        (3fg9d), so a later recovery never lifts the entry block past a queued halt/kill.
-        """
-        for index, cmd in enumerate(claimed):
-            finishing = False  # True once the command ran and its outcome is being written
-            # J5: set by a close_all once its flatten orders are out; read by the
-            # CancelledError handler below so such a row does not claim it never ran.
-            self._flatten_issued = False
-            try:
-                try:
-                    ok, result, error = await self._execute_command(cmd)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    # ott8r: class only (R1b) - the command name identifies the command,
-                    # while ``logger.exception`` would print its text and the active
-                    # exception's ``__context__`` chain (a fetch error with signature/apiKey).
-                    logger.error("paper command %s failed (%s)", cmd.command, type(exc).__name__)
-                    finishing = True
-                    await self._cmd_worker.run(
-                        commands.fail,
-                        cmd.id,
-                        f"{type(exc).__name__}: command failed; see the paper node log",
-                    )
-                    continue
-                finishing = True
-                if ok:
-                    await self._cmd_worker.run(commands.complete, cmd.id, result)
-                else:
-                    await self._cmd_worker.run(commands.fail, cmd.id, error or "failed", result)
-            except Exception:
-                self._unrun_claimed = claimed[index + 1 :]
-                raise
-            except asyncio.CancelledError:
-                # A command whose outcome write was in flight keeps that write.
-                rest = claimed[index + 1 :] if finishing else claimed[index:]
-                # J5: the head of ``rest`` is the command that was executing, and only a
-                # command still executing (``not finishing``) can have just issued a flatten.
-                self._cmd_worker.submit(
-                    self._fail_claimed,
-                    commands,
-                    None,
-                    rest,
-                    self._flatten_issued and not finishing,
-                )
-                raise
-
-    def _on_claim_failure(self, error: str, *, startup: bool) -> None:
-        """Count one failed claim; at the limit block entries and alert once per streak.
-
-        The start-up drain blocks on its first failure (a kill queued for this start is
-        unreadable and NT is about to trade). Never raises: the claim error must reach
-        the caller unchanged.
-        """
-        channel = self._cmd_channel
-        limit = 1 if startup else COMMAND_CLAIM_FAILURE_LIMIT
-        first = channel.record_failure(error, limit=limit)
-        if not channel.blocking:
-            return
-        blocked_now = self._block_entries_for_channel()
-        if first and channel.owns_pause:
-            # R9: a block that starts on the node's own pause (e.g. venue PENDING) takes
-            # over its text; an operator pause keeps the operator's text.
-            self._retell_pause()
-        if not first:
-            return
-        guard = self._guard
-        entries, entries_text = self._entries_after_block(blocked_now)
-        state_text = (
-            guard_state_text(guard.guard_state, guard.halt_reason) if guard is not None else "none"
-        )
-        try:
-            self._journal.record(
-                EventType.RISK_CHECK,
-                {
-                    "action": "command_channel_failed",
-                    "failures": channel.failures,
-                    "error_type": error,
-                    "entries": entries,
-                    "state": state_text,
-                    "passed": False,
-                },
-                alert=Alert(
-                    "error",
-                    failed_alert_text(
-                        self._config.trader_id, channel.failures, error, entries_text
-                    ),
-                    critical=True,
-                ),
-            )
-        except Exception as exc:
-            logger.error("command channel alert failed (%s)", type(exc).__name__)
-
-    def _entries_after_block(self, blocked_now: bool) -> tuple[str, str]:
-        """What became of new entries after a block attempt: (event value, alert words)."""
-        guard = self._guard
-        guard_state: GuardState | None = guard.guard_state if guard is not None else None
-        if blocked_now:
-            return "blocked", "new entries blocked"
-        if guard is None or guard_state == GuardState.RUNNING:
-            # No guard, or the pause failed on a RUNNING one: say so, never claim a block.
-            why = "no trading guard" if guard is None else "pause failed"
-            return "not_blocked", f"new entries NOT blocked ({why})"
-        state = guard_state_text(guard.guard_state, guard.halt_reason)
-        return "already_blocked", f"entries already blocked ({state})"
-
-    def _lift_channel_pause(self) -> None:
-        """Lift the pause this channel set once neither the channel nor the unsaved
-        initial checkpoint still needs it (see ``_finish_channel_recovery``)."""
-        channel = self._cmd_channel
-        guard = self._guard
-        if not channel.owns_pause or guard is None:
-            return
-        if (
-            channel.blocking
-            or channel.checkpoint_blocking
-            or self._startup_resume_owed
-            or self._warmup_entries_off is not None
-            or self._venue_block is not None
-            or self._cmd_batch_running
-            or self._unrun_claimed
-        ):
-            return
-        state: GuardState = guard.guard_state
-        if state == GuardState.PAUSED:
-            ok, _text = self.resume()
-            if ok:
-                channel.owns_pause = False
-        elif state == GuardState.RUNNING:
-            channel.owns_pause = False
-
-    def _finish_channel_recovery(self) -> None:
-        """After a claim succeeded AND its batch ran: lift the channel's own pause, report.
-
-        Only the pause this channel set (``owns_pause``) is ever lifted, and only from
-        PAUSED: a halt stays (the operator resumes it), an operator pause stays (the
-        ``pause`` command cleared the ownership). ``resume`` refuses without a fresh
-        kill-switch read; the pause then stays owned and the next good claim retries.
-        """
-        channel = self._cmd_channel
-        guard = self._guard
-        # R9: the text the channel's block left on the guard (``block_message``), retold
-        # if a pause outlives it; any other pause text (an operator's) is never released.
-        released = None
-        if (
-            guard is not None
-            and channel.unreported_recovery is not None
-            and guard.message.startswith("command channel failing (")
-        ):
-            released = guard.message
-        self._lift_channel_pause()
-        if channel.owns_pause:
-            # A refused lift (stale kill-switch read): the next good claim retries it, so
-            # the text never says an operator must resume.
-            released = None
-        self._retell_pause(released=released)
-        failures = channel.unreported_recovery
-        if failures is None:
-            return
-        # Cleared before the write: a raising write must not repeat the alert every tick.
-        channel.unreported_recovery = None
-        blocked = guard is not None and guard.guard_state != GuardState.RUNNING
-        state_text = (
-            guard_state_text(guard.guard_state, guard.halt_reason) if guard is not None else "none"
-        )
-        entries = f"entries stay blocked ({state_text})" if blocked else "entries resumed"
-        try:
-            self._journal.record(
-                EventType.RISK_CHECK,
-                {
-                    "action": "command_channel_restored",
-                    "failures": failures,
-                    "entries": "blocked" if blocked else "resumed",
-                    "state": state_text,
-                    "passed": True,
-                },
-                # Critical: the 60 s per-type limit would drop it right after the streak's own
-                # critical failure alert, leaving the operator on "entries blocked".
-                alert=Alert(
-                    "error",
-                    restored_alert_text(self._config.trader_id, failures, entries),
-                    critical=True,
-                ),
-            )
-        except Exception as exc:
-            logger.error("command channel alert failed (%s)", type(exc).__name__)
-
-    def _block_entries_for_channel(self, message: str | None = None) -> bool:
-        """Pause the guard for a failing channel; True when this call paused it.
-
-        Only a RUNNING guard is paused, so a halt, an operator pause or a restored halt is
-        never replaced. The channel owns the pause it set (``owns_pause``) and only that
-        one may be lifted on recovery. ``message``: the pause text (default: the failing
-        channel's). Idempotent; never raises.
-        """
-        guard = self._guard
-        channel = self._cmd_channel
-        if guard is None:
-            return False
-        state: GuardState = guard.guard_state
-        if state != GuardState.RUNNING:
-            return False
-        if message is None:
-            # A RUNNING guard: whoever lifted the unsaved-checkpoint pause, it is gone.
-            channel.checkpoint_blocking = False
-            message = block_message(channel.failures, channel.last_error)
-        try:
-            paused = guard.pause(message)
-        except Exception as exc:
-            # The guard is PAUSED before its listener runs, so a raising state-change
-            # write must not leave the pause unowned (never lifted).
-            logger.error("command channel pause failed (%s)", type(exc).__name__)
-            paused = guard.guard_state == GuardState.PAUSED
-        if paused:
-            channel.owns_pause = True
-        return paused
-
-    _NOT_EXECUTED = "node stopping; command not executed"
-    #: J2: what a row left ``running`` by a previous process gets - its outcome is unknown.
-    _STALE_RUNNING = "node restarted; command outcome unknown (was running when the node stopped)"
-    #: J5: a close_all cancelled after its flatten orders went out, flat still unconfirmed.
-    _FLAT_NOT_CONFIRMED = "node stopping; close_all issued, flat not confirmed"
-
-    @classmethod
-    def _fail_claimed(
-        cls,
-        commands: PaperCommandQueue,
-        claim: Future[list[PaperCommand]] | None,
-        rest: list[PaperCommand],
-        flatten_issued: bool = False,
-    ) -> None:
-        """Worker job: fail claimed-but-unexecuted commands (runs after the claim returned).
-
-        ``flatten_issued``: the first unexecuted command (``rest[0]``) is a close_all whose
-        flatten orders are already out, so its row says so instead of "not executed".
-        """
-        pending = list(rest)
-        if claim is not None and not claim.cancelled() and claim.exception() is None:
-            pending.extend(claim.result())
-        for index, cmd in enumerate(pending):
-            error = cls._FLAT_NOT_CONFIRMED if index == 0 and flatten_issued else cls._NOT_EXECUTED
-            commands.fail(cmd.id, error)
-
-    async def _execute_command(self, cmd: PaperCommand) -> tuple[bool, dict[str, Any], str | None]:
-        payload = cmd.payload or {}
-        message = str(payload.get("message") or f"{cmd.command} via API")
-        if cmd.command == "halt":
-            self.halt(HaltReason.MANUAL, message)
-            return True, self._state_payload(), None
-        if cmd.command == "kill":
-            self.halt(HaltReason.KILL_SWITCH, message)
-            return True, self._state_payload(), None
-        if cmd.command == "pause":
-            # An operator pause is never the channel's to lift on recovery.
-            self._cmd_channel.owns_pause = False
-            self.pause()
-            return True, self._state_payload(), None
-        if cmd.command == "resume":
-            ok, msg = self.resume()
-            return ok, {**self._state_payload(), "message": msg}, None if ok else msg
-        if cmd.command == "close_all":
-            wait = float(payload.get("wait_secs", 10.0))
-            result = self.close_all_positions()
-            if any(
-                e.startswith(HOLD_NOT_SENT_PREFIX) or e == CLOSE_ALL_NOT_CHECKED
-                for e in result.errors
-            ):
-                # Nothing went out (venue hold, or Binance not checked yet): fail now,
-                # never wait for a flat book.
-                return False, result.to_dict(), "; ".join(result.errors)
-            # J5: from here on the flatten orders are out; a cancellation landing in
-            # ``_wait_flat`` must not report this command as never executed.
-            self._flatten_issued = True
-            still_open = await self._wait_flat(wait)
-            out: dict[str, Any] = {**result.to_dict(), "still_open": still_open}
-            errors = list(result.errors)
-            if still_open:
-                errors.append(f"positions still open after {wait:.0f}s: {still_open}")
-            if errors:
-                return False, out, "; ".join(errors)
-            return True, out, None
-        return False, {}, f"unknown command {cmd.command!r}"
-
-    def _state_payload(self) -> dict[str, Any]:
-        return {
-            "state": self._status.state.value,
-            "halt_reason": self._status.halt_reason.value if self._status.halt_reason else None,
-            "message": self._status.shown_message(),
-        }
-
-    def _open_position_ids(self) -> list[str]:
-        cache = getattr(self._trading_node, "cache", None)
-        if cache is None:
-            return []
-        return [str(p.id) for p in cache.positions_open()]
-
-    async def _wait_flat(self, timeout: float) -> list[str]:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while True:
-            still = self._open_position_ids()
-            if not still or loop.time() >= deadline:
-                return still
-            await asyncio.sleep(0.25)
-
     # ------------------------------------------------- guard callbacks
-
-    def _entry_block_message(self) -> str | None:
-        """The pause text a RUNNING transition is re-paused with, or None when none applies."""
-        channel = self._cmd_channel
-        if self._warmup_entries_off is not None:
-            return self._warmup_entries_off
-        if channel.checkpoint_blocking:
-            return CHECKPOINT_BLOCK_MESSAGE
-        if self._startup_resume_owed:
-            return RESUME_OWED_MESSAGE
-        if channel.blocking:
-            return block_message(channel.failures, channel.last_error)
-        # 68m53: the venue blocker comes last, so every re-pause keeps it.
-        return self._venue_block
-
-    def _retell_pause(self, released: str | None = None) -> None:
-        """Keep a PAUSED guard's text on the strongest live entry blocker (R9).
-
-        ``released``: the text of a blocker that just cleared. When no blocker holds and
-        the guard still shows it (any ``"venue "`` text for a venue release), the text
-        says it cleared and an operator resume is still needed. Never touches a halt,
-        ``owns_pause`` or the state; never raises.
-        """
-        try:
-            guard = self._guard
-            if guard is None or guard.guard_state != GuardState.PAUSED:
-                return
-            # B7b: a lift's "waiting close was cancelled" stays beside any blocker text.
-            current, note = _split_cancelled_note(guard.message)
-            text = self._entry_block_message()
-            if text is None:
-                if released is None:
-                    return
-                venue = released.startswith("venue ")
-                if current != released and not (venue and current.startswith("venue ")):
-                    return
-                text = (
-                    VENUE_CHECK_VERIFIED_STILL_PAUSED
-                    if venue
-                    else f"{released} cleared; still paused until an operator resumes"
-                )
-            text += note
-            if guard.message == text:
-                # Nothing to retell: keep the status text (R42b's timeout text, N13).
-                return
-            if guard.set_pause_message(text):
-                self._status.error_message = text
-                self._status.updated_at = datetime.now(UTC)
-        except Exception as exc:
-            logger.error("pause retell failed (%s)", type(exc).__name__)
 
     def _on_guard_state_change(
         self,
@@ -2872,9 +2428,9 @@ class PaperTradingNode:
                 }
                 # oledr/k8oei: only the RESUMED branch alerts today, so only it goes
                 # through the helper; a plain state change still writes without alerting.
-                held = self._entry_block_message()
+                held = self._entry_pause.message()
                 lifted = prev == NodeState.HALTED
-                note = _split_cancelled_note(message)[1]
+                note = split_cancelled_note(message)[1]
                 if (state == GuardState.RUNNING and (lifted or held is not None)) or (
                     state == GuardState.PAUSED and lifted and note
                 ):
@@ -2903,7 +2459,7 @@ class PaperTradingNode:
             # ("resumed by operator", a UTC rollover); retell the live blocker before the
             # checkpoint below stores the status text.
             if state == GuardState.PAUSED and prev == NodeState.HALTED:
-                self._retell_pause()
+                self._entry_pause.retell()
             # bykze: the transition is checkpointed even when the event write raises. The
             # status was updated above, so the checkpoint carries the new state/the halt
             # reason and a disk-full writer cannot cost the restart its halt. The helper
@@ -2915,10 +2471,10 @@ class PaperTradingNode:
             # xfjji: the same for the unsaved start-up checkpoint - a daily-loss lift at UTC
             # midnight must not reopen entries before the checkpoint is saved.
             # 1A: and for the operator resume a late start-up checkpoint failure still owes.
-            held = self._entry_block_message()
+            held = self._entry_pause.message()
             if state == GuardState.RUNNING and held is not None:
                 try:
-                    self._block_entries_for_channel(held + _split_cancelled_note(message)[1])
+                    self._entry_pause.block(held + split_cancelled_note(message)[1])
                 except Exception as exc:
                     logger.error("command channel re-block failed (%s)", type(exc).__name__)
 
@@ -3307,17 +2863,17 @@ class PaperTradingNode:
             checkpoint_interval=self._config.state_persistence_interval,
         )
         self._checkpoints.restore()
-        self._commands = PaperCommandQueue(self._config.db_path)
+        self._commands.queue = PaperCommandQueue(self._config.db_path)
         # jf7c3 J2: rows a previous process left 'running' can never reach an outcome, so
         # they are failed before this process claims anything - on the queue's own worker
         # thread, like every other queue call - and never at the cost of the start.
         try:
             # wi1m0(b): bounded like the drain below - a hung sweep alerts, the start goes on.
             swept = await self._startup_step(
-                self._cmd_worker.run(
-                    self._commands.fail_stale_running,
+                self._commands.worker.run(
+                    self._commands.queue.fail_stale_running,
                     self._config.trader_id,
-                    self._STALE_RUNNING,
+                    CommandRunner.STALE_RUNNING,
                 ),
                 STARTUP_SWEEP_STEP,
                 0,
@@ -3355,7 +2911,7 @@ class PaperTradingNode:
         # before run_async. A pending resume stops the drain there: its halt belongs
         # to the control loop (a later operator action must win, in queue order).
         try:
-            await self.process_commands(startup_halts_only=True)
+            await self._commands.process(startup_halts_only=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -3418,7 +2974,7 @@ class PaperTradingNode:
             "entries OFF and signal exits PAUSED; venue SL/TP still active. Restarting paper closes "
             "open positions at market; to keep the position, let its SL/TP close it, then restart."
         )
-        self._warmup_entries_off = text
+        self._entry_pause.warmup_off = text
         guard = self._guard
         if guard is not None:
             try:
@@ -3426,7 +2982,7 @@ class PaperTradingNode:
             except Exception as exc:
                 logger.error("warm-up entries-off pause failed (%s)", type(exc).__name__)
             # R9: an already-PAUSED guard (e.g. venue PENDING) now shows the warm-up text.
-            self._retell_pause()
+            self._entry_pause.retell()
         try:
             self._journal.record(
                 EventType.RISK_CHECK,
@@ -3457,9 +3013,9 @@ class PaperTradingNode:
             return task.result()
         entries = ""
         if blocks_entries:
-            self._cmd_channel.checkpoint_blocking = True
-            blocked_now = self._block_entries_for_channel(CHECKPOINT_BLOCK_MESSAGE)
-            kind, entries = self._entries_after_block(blocked_now)
+            self._entry_pause.channel.checkpoint_blocking = True
+            blocked_now = self._entry_pause.block(CHECKPOINT_BLOCK_MESSAGE)
+            kind, entries = self._entry_pause.after_block(blocked_now)
             if kind != "not_blocked":
                 entries += " until it is saved"
             task.add_done_callback(lambda t: self._startup_job_late(t, step))
@@ -3487,21 +3043,21 @@ class PaperTradingNode:
             return
         exc = task.exception()
         if exc is None:
-            self._cmd_channel.checkpoint_blocking = False
-            self._lift_channel_pause()
+            self._entry_pause.channel.checkpoint_blocking = False
+            self._entry_pause.lift()
             # R9: a pause that outlives the save (lift deferred or not owned) is retold;
             # a refused lift of an owned pause is retried by the next good claim, so its
             # text never says an operator must resume.
-            owned = self._cmd_channel.owns_pause
-            self._retell_pause(released=None if owned else CHECKPOINT_BLOCK_MESSAGE)
+            owned = self._entry_pause.channel.owns_pause
+            self._entry_pause.retell(released=None if owned else CHECKPOINT_BLOCK_MESSAGE)
             return
         logger.error("start-up %s failed late (%s)", step, type(exc).__name__)
         # A later successful save clears the block (not the pause): the operator resumes.
         self._checkpoints.note_startup_failure()
-        self._cmd_channel.owns_pause = False
+        self._entry_pause.channel.owns_pause = False
         guard = self._guard
         blocked = guard is not None and guard.guard_state != GuardState.RUNNING
-        self._startup_resume_owed = blocked
+        self._entry_pause.resume_owed = blocked
         entries = (
             "new entries stay blocked until a checkpoint saves and an operator resumes"
             if blocked
@@ -3526,18 +3082,6 @@ class PaperTradingNode:
             )
         except Exception as record_exc:
             logger.error("start-up failure alert failed (%s)", type(record_exc).__name__)
-
-    def _lift_checkpoint_block(self) -> None:
-        """Lift the block of the failed start-up checkpoint; the guard stays PAUSED."""
-        self._cmd_channel.checkpoint_blocking = False
-        self._cmd_channel.owns_pause = False  # only an operator resume lifts it now
-        guard = self._guard
-        # The pause text must stay true: the checkpoint is saved, the resume is owed.
-        owed = self._startup_resume_owed
-        if owed and guard is not None and guard.set_pause_message(RESUME_OWED_MESSAGE):
-            self._status.error_message = RESUME_OWED_MESSAGE
-            self._status.updated_at = datetime.now(UTC)
-        self._retell_pause(released=CHECKPOINT_BLOCK_MESSAGE)
 
     async def _run_loop(self) -> None:
         """Main event loop for paper trading.
@@ -3644,15 +3188,7 @@ class PaperTradingNode:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        # 3fg9d: a stalled claim kept between ticks has no poller left; whatever it claims
-        # ends failed (never left running) once the worker returns from it.
-        inflight = self._claim_inflight
-        self._claim_inflight = None
-        if inflight is not None and self._commands is not None:
-            self._cmd_worker.submit(self._fail_claimed, self._commands, inflight, [])
-        unrun, self._unrun_claimed = self._unrun_claimed, []
-        if unrun and self._commands is not None:
-            self._cmd_worker.submit(self._fail_claimed, self._commands, None, unrun)
+        self._commands.fail_leftovers()
 
     async def _stop_kill_watch(self) -> None:
         task = self._kill_watch_task
@@ -3799,17 +3335,17 @@ class PaperTradingNode:
         # logged class only, so the trading engine below is still stopped; class only
         # (R1b) keeps the active exception's ``__context__`` chain (signed URL / api
         # key text) and its traceback out of the log.
-        if self._commands is not None:
+        if self._commands.queue is not None:
             try:
                 await self._close_store(
-                    self._cmd_worker, self._commands.close, "paper command queue"
+                    self._commands.worker, self._commands.queue.close, "paper command queue"
                 )
             except Exception as exc:
                 logger.error(
                     "paper command queue shutdown failed (%s); continuing shutdown",
                     type(exc).__name__,
                 )
-            self._commands = None
+            self._commands.queue = None
 
         # Stop trading node. ``TradingNode.dispose()`` stops the running
         # event loop (it was designed for ``run()`` which owns its own loop),
@@ -3979,16 +3515,16 @@ class PaperTradingNode:
         It pays the resume a late start-up checkpoint failure owes (1A) once that block
         has cleared; a refused resume leaves it owed.
         """
-        owed = self._startup_resume_owed and not self._cmd_channel.checkpoint_blocking
+        owed = self._entry_pause.resume_owed and not self._entry_pause.channel.checkpoint_blocking
         if owed:
-            self._startup_resume_owed = False
-        held = self._entry_block_message()
+            self._entry_pause.resume_owed = False
+        held = self._entry_pause.message()
         ok, text = guard.resume(kill_switch_engaged=engaged)
         if not ok:
-            self._startup_resume_owed = self._startup_resume_owed or owed
+            self._entry_pause.resume_owed = self._entry_pause.resume_owed or owed
             return ok, text
         if held is not None and guard.guard_state == GuardState.PAUSED:
-            note = _split_cancelled_note(guard.message)[1]
+            note = split_cancelled_note(guard.message)[1]
             return False, f"resume re-paused, still paused: {held}{note}"
         return ok, text
 

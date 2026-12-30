@@ -1,6 +1,6 @@
 """A hung start-up command drain alerts within a bound (part b).
 
-The pre-NT drain (``process_commands(startup_halts_only=True)``) awaited its claim without
+The pre-NT drain (``CommandRunner.process(startup_halts_only=True)``) awaited its claim without
 a bound: a claim that never answers (busy DB lock, NFS) kept the node from starting and
 nothing told the operator. It now waits ``COMMAND_CLAIM_STALL_S`` like every control claim;
 a stall counts as the start-up failure (the existing start-up block rule: entries blocked at
@@ -18,7 +18,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import vibe_quant.paper.node as node_module
-from tests.unit.paper_venue_harness import pass_at_arm
+from tests.unit.paper_venue_harness import pass_at_arm, set_claim_stall
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
 from tests.unit.test_paper_atr_restart_real_node import _until
 from tests.unit.test_paper_halt_restore import (
@@ -93,7 +93,7 @@ async def test_hung_startup_drain_starts_blocked_and_alerts_once(
     """A drain that never answers: the start continues within the bound, entries are
     blocked, ONE critical alert reaches Telegram; the queued kill still halts when the
     claim finally returns, the channel lifts nothing past it and says so."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold = threading.Event()
     _slow_drain(monkeypatch, hold, 30)
     (kill_id,) = _enqueue(seeded["db"], ("kill", {"message": "kill switch: test"}))
@@ -107,12 +107,12 @@ async def test_hung_startup_drain_starts_blocked_and_alerts_once(
 
         assert node._guard is not None
         assert node._guard.guard_state == GuardState.PAUSED
-        assert node._cmd_channel.owns_pause is True
+        assert node._entry_pause.channel.owns_pause is True
         assert chat.bodies == [_HUNG_ALERT]
         assert _row(seeded["db"], kill_id).status in ("pending", "running")
 
         # The control loop keeps polling the SAME claim; one alert per streak, no more.
-        await node.process_commands()
+        await node._commands.process()
         await node._journal.wait_alerts(None)
         assert chat.bodies == [_HUNG_ALERT]
 
@@ -120,7 +120,7 @@ async def test_hung_startup_drain_starts_blocked_and_alerts_once(
         deadline = time.monotonic() + 15
         while _row(seeded["db"], kill_id).status in ("pending", "running"):
             assert time.monotonic() < deadline, "the returned claim's kill must run"
-            await node.process_commands()
+            await node._commands.process()
             await asyncio.sleep(0.01)
         await node._journal.wait_alerts(None)
 
@@ -143,7 +143,7 @@ async def test_startup_steps_inside_the_bound_are_silent_and_still_run(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 5.0)
+    set_claim_stall(monkeypatch, 5.0)
     _slow_drain(monkeypatch, threading.Event(), 0.1)
     (kill_id,) = _enqueue(seeded["db"], ("kill", {"message": "kill switch: test"}))
     chat = _Chat()
@@ -152,8 +152,8 @@ async def test_startup_steps_inside_the_bound_are_silent_and_still_run(
         await asyncio.wait_for(node._initialize(), 10)
         await node._journal.wait_alerts(None)
         assert node._guard is not None
-        assert node._cmd_channel.failures == 0
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.failures == 0
+        assert node._entry_pause.channel.owns_pause is False
         assert _row(seeded["db"], kill_id).status == "done"
         assert node._guard.halt_reason == HaltReason.KILL_SWITCH
         assert not [b for b in chat.bodies if "command channel" in b]
@@ -170,7 +170,7 @@ async def test_hung_stale_command_sweep_starts_bounded_and_alerts_once(
 ) -> None:
     """The start-up sweep of rows a dead process left 'running' shares the command
     worker; one that never answers used to hold the start for good with no word."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold = threading.Event()
 
     def sweep(queue: PaperCommandQueue, trader_id: str, message: str) -> int:
@@ -226,7 +226,7 @@ async def test_hung_initial_checkpoint_blocks_entries_until_it_is_saved(
     """The first checkpoint write waited on the state store without a bound; bounded, it
     let the node trade with no crash persistence. Entries now stay paused (ONE critical
     alert) until it is saved; a good command claim lifts nothing, the late save does."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold = threading.Event()
     _slow_checkpoint(monkeypatch, hold)
     chat = _Chat()
@@ -240,14 +240,14 @@ async def test_hung_initial_checkpoint_blocks_entries_until_it_is_saved(
         guard: Any = node._guard
         assert guard.guard_state == GuardState.PAUSED, "no trading before the first checkpoint"
 
-        await node.process_commands()  # claims answer: the channel's recovery lifts nothing
+        await node._commands.process()  # claims answer: the channel's recovery lifts nothing
         assert guard.guard_state == GuardState.PAUSED
 
         hold.set()
         await _until(lambda: guard.guard_state == GuardState.RUNNING, "the save lifts the block")
         await node._journal.wait_alerts(None)
         assert [b for b in chat.bodies if "start-up" in b] == [_CHECKPOINT_STALL]
-        assert node._cmd_channel.owns_pause is False
+        assert node._entry_pause.channel.owns_pause is False
     finally:
         hold.set()
         _remove_handlers()
@@ -259,7 +259,7 @@ async def test_late_initial_checkpoint_keeps_a_channel_block(
     fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold_checkpoint, hold_drain = threading.Event(), threading.Event()
     _slow_checkpoint(monkeypatch, hold_checkpoint)
     _slow_drain(monkeypatch, hold_drain, 30)
@@ -270,13 +270,16 @@ async def test_late_initial_checkpoint_keeps_a_channel_block(
         guard: Any = node._guard
         assert guard.guard_state == GuardState.PAUSED
         hold_checkpoint.set()
-        await _until(lambda: not node._cmd_channel.checkpoint_blocking, "the save lands")
+        await _until(lambda: not node._entry_pause.channel.checkpoint_blocking, "the save lands")
         await asyncio.sleep(0.05)
         assert guard.guard_state == GuardState.PAUSED, "the channel is still failing"
 
         hold_drain.set()
-        await _until(lambda: node._claim_inflight is None or node._claim_inflight.done(), "claim")
-        await node.process_commands()
+        await _until(
+            lambda: node._commands.claim_inflight is None or node._commands.claim_inflight.done(),
+            "claim",
+        )
+        await node._commands.process()
         assert guard.guard_state == GuardState.RUNNING
     finally:
         hold_checkpoint.set()
@@ -292,7 +295,7 @@ async def test_failed_late_initial_checkpoint_keeps_entries_blocked_and_alerts(
 ) -> None:
     """A hung first write that then raises: still unsaved, so entries stay blocked (fail
     closed) and ONE more critical alert names the error class, never its text."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold = threading.Event()
     _slow_checkpoint(monkeypatch, hold, fail=True)
     chat = _Chat()
@@ -306,7 +309,7 @@ async def test_failed_late_initial_checkpoint_keeps_entries_blocked_and_alerts(
             "new entries stay blocked until a checkpoint saves and an operator resumes",
         )
         await _until(lambda: failed in chat.bodies, "the failure is reported")
-        await node.process_commands()
+        await node._commands.process()
         await node._journal.wait_alerts(None)
         guard: Any = node._guard
         assert guard.guard_state == GuardState.PAUSED
@@ -325,7 +328,7 @@ async def test_failed_late_checkpoint_block_clears_on_a_later_save_then_operator
 ) -> None:
     """After the late failure a resume is re-paused until a LATER save succeeds; that save
     lifts only the block (no self-resume), then the operator's resume sticks."""
-    monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", _STALL_S)
+    set_claim_stall(monkeypatch, _STALL_S)
     hold, later = threading.Event(), threading.Event()
     calls: list[int] = []
 
@@ -352,14 +355,16 @@ async def test_failed_late_checkpoint_block_clears_on_a_later_save_then_operator
         ok, text = node.resume()  # the save this transition queues is held: still unsaved
         assert (ok, text) == (False, f"resume re-paused, still paused: {CHECKPOINT_BLOCK_MESSAGE}")
         assert guard.guard_state == GuardState.PAUSED, "no trading while nothing is saved"
-        assert node._cmd_channel.checkpoint_blocking
+        assert node._entry_pause.channel.checkpoint_blocking
 
         later.set()
-        await _until(lambda: not node._cmd_channel.checkpoint_blocking, "a later save lifts it")
+        await _until(
+            lambda: not node._entry_pause.channel.checkpoint_blocking, "a later save lifts it"
+        )
         await asyncio.sleep(0.05)
         assert guard.guard_state == GuardState.PAUSED, "the save does not resume by itself"
 
-        await node.process_commands()
+        await node._commands.process()
         assert guard.guard_state == GuardState.PAUSED, "channel recovery does not resume either"
         ok, _ = node.resume()
         assert ok

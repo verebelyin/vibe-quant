@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 import vibe_quant.paper.node as node_module
-from tests.unit.paper_venue_harness import pass_at_arm
+from tests.unit.paper_venue_harness import pass_at_arm, set_claim_stall
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode
 from tests.unit.test_paper_halt_restore import (
     _EmptyPortfolio,
@@ -95,7 +95,7 @@ async def _start_with_hung_checkpoint(
         # The save stays parked on ``hold``, so the node's "no answer within
         # COMMAND_CLAIM_STALL_S" branch is what these tests exercise (entries paused
         # until the save lands); the 1 s figure is not their subject.
-        monkeypatch.setattr(node_module, "COMMAND_CLAIM_STALL_S", 0.1)
+        set_claim_stall(monkeypatch, 0.1)
     hold = threading.Event()
     calls = {"n": 0}
     real = StatePersistence.save_checkpoint
@@ -190,7 +190,7 @@ async def test_midnight_lift_keeps_entries_blocked_until_checkpoint_saves(
         blocked: GuardState = guard.guard_state
         assert blocked == GuardState.PAUSED, "entries must stay blocked"
 
-        node._lift_channel_pause()  # a channel recovery tick while the save is pending
+        node._entry_pause.lift()  # a channel recovery tick while the save is pending
         still: GuardState = guard.guard_state
         assert still == GuardState.PAUSED, "only the checkpoint save may lift this pause"
 
@@ -242,9 +242,9 @@ async def test_midnight_lift_still_blocked_alerts_still_paused_not_resumed(
             assert await _poll(lambda: any("HALT" in b for b in chat.bodies))
         before = len(chat.bodies)
         if not checkpoint:  # no await until the lift: the control loop would recover it
-            node._cmd_channel.blocking = True
-            node._cmd_channel.failures = 2
-            node._cmd_channel.last_error = "OSError"
+            node._entry_pause.channel.blocking = True
+            node._entry_pause.channel.failures = 2
+            node._entry_pause.channel.last_error = "OSError"
         _world["now"] = _DAY1 + timedelta(hours=3)
         guard.evaluate_risk()
         paused: GuardState = guard.guard_state
@@ -300,12 +300,12 @@ async def test_late_failure_block_clears_on_a_routine_save_then_one_resume_runs(
         await _late_failure(node, hold, chat)
         before = len(saved)
         assert await _poll(lambda: len(saved) > before), "a routine save lands"
-        assert await _poll(lambda: not node._cmd_channel.checkpoint_blocking)
+        assert await _poll(lambda: not node._entry_pause.channel.checkpoint_blocking)
         paused: GuardState = guard.guard_state
         assert paused == GuardState.PAUSED, "the save does not resume by itself"
         assert guard.message == RESUME_OWED_MESSAGE
         assert node.status.error_message == RESUME_OWED_MESSAGE
-        node._lift_channel_pause()  # a channel recovery is not an operator resume
+        node._entry_pause.lift()  # a channel recovery is not an operator resume
         still: GuardState = guard.guard_state
         assert still == GuardState.PAUSED
 
@@ -344,7 +344,9 @@ async def test_late_failure_resume_before_any_save_reports_repaused_and_alerts_o
         await node._journal.wait_alerts(None)
         assert chat.bodies[before:] == [repaused]
 
-        assert await _poll(lambda: not node._cmd_channel.checkpoint_blocking), "its save lands"
+        assert await _poll(lambda: not node._entry_pause.channel.checkpoint_blocking), (
+            "its save lands"
+        )
         assert guard.message == RESUME_OWED_MESSAGE
         row = await _operator_resume(node, seeded["db"])
         assert row.status == "done"
@@ -376,7 +378,9 @@ async def test_late_failure_then_routine_save_midnight_lift_stays_paused_until_r
     assert guard is not None
     try:
         await _late_failure(node, hold, chat)
-        assert await _poll(lambda: not node._cmd_channel.checkpoint_blocking), "routine save"
+        assert await _poll(lambda: not node._entry_pause.channel.checkpoint_blocking), (
+            "routine save"
+        )
         halted: GuardState = guard.guard_state
         assert halted == GuardState.HALTED
         await node._journal.wait_alerts(None)

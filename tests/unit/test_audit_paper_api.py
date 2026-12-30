@@ -1,7 +1,7 @@
 """/api/paper + /api/system paper control.
 
 The paper node is simulated by a task that drains the ``paper_commands``
-queue exactly like ``PaperTradingNode.process_commands`` does, so these tests
+queue exactly like ``CommandRunner.process`` does, so these tests
 exercise the real API <-> node protocol without spawning a process.
 
 regression: vibe-quant-e70tl.4

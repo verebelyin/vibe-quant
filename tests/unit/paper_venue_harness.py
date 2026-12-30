@@ -35,6 +35,16 @@ def use_journal(node: PaperTradingNode, journal: Any) -> None:
     node._journal = journal
     node._liquidation._journal = journal
     node._checkpoints._journal = journal
+    node._commands._journal = journal
+
+
+def set_claim_stall(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """How long a command claim, and a start-up step, may take before it counts as stalled."""
+    from vibe_quant.paper import command_runner
+    from vibe_quant.paper import node as node_module
+
+    for module in (command_runner, node_module):
+        monkeypatch.setattr(module, "COMMAND_CLAIM_STALL_S", seconds)
 
 
 def past_midnight(guard: Any, monkeypatch: pytest.MonkeyPatch) -> None:

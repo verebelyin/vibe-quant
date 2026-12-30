@@ -145,11 +145,11 @@ async def test_stop_bounded_while_claim_hung(
     _fast_bounds(monkeypatch)
     node = PaperTradingNode(_config(seeded))
     queue = _HeldQueue(seeded["db"])
-    node._commands = queue
+    node._commands.queue = queue
     node._checkpoints.persistence = None
     node._trading_node = _FakeTradingNodeStop()  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
-    node._control_task = asyncio.create_task(node.process_commands())
+    node._control_task = asyncio.create_task(node._commands.process())
     assert await _wait(queue.in_claim)
 
     started = time.monotonic()
@@ -191,7 +191,7 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     logged class-only and never skips stopping the trading engine (live orders)."""
     node = PaperTradingNode(_config(seeded))
     node._checkpoints.persistence = StatePersistence(seeded["db"], node._config.trader_id)
-    node._commands = PaperCommandQueue(seeded["db"])
+    node._commands.queue = PaperCommandQueue(seeded["db"])
     use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
@@ -207,9 +207,9 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     assert trading.stopped == 1
     assert "RuntimeError" in caplog.text
     assert "ZZLEAK9" not in caplog.text
-    assert node._checkpoints.persistence is None and node._commands is None
+    assert node._checkpoints.persistence is None and node._commands.queue is None
     node._checkpoints.worker.begin_stop(lambda: None).result(2)
-    node._cmd_worker.begin_stop(lambda: None).result(2)
+    node._commands.worker.begin_stop(lambda: None).result(2)
 
 
 async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
@@ -257,20 +257,20 @@ async def test_cancel_mid_claim_never_leaves_running(
     cids = [setup.enqueue(node._config.trader_id, "halt") for _ in range(2)]
     setup.close()
     queue = _HeldQueue(seeded["db"])
-    node._commands = queue
-    task = asyncio.create_task(node.process_commands())
+    node._commands.queue = queue
+    task = asyncio.create_task(node._commands.process())
     assert await _wait(queue.in_claim)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     queue.release.set()
     await asyncio.get_running_loop().run_in_executor(
-        None, lambda: node._cmd_worker.submit(lambda: None).result(5)
+        None, lambda: node._commands.worker.submit(lambda: None).result(5)
     )
     assert [_status(seeded["db"], c) for c in cids] == ["failed", "failed"]
     cmd = _row(seeded["db"], cids[0])
     assert cmd.error == "node stopping; command not executed"
-    node._cmd_worker.begin_stop(queue.close).result(2)
+    node._commands.worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_before_flatten_issued_keeps_not_executed(
@@ -284,7 +284,7 @@ async def test_cancel_before_flatten_issued_keeps_not_executed(
     cid = setup.enqueue(node._config.trader_id, "close_all")
     setup.close()
     queue = PaperCommandQueue(seeded["db"])
-    node._commands = queue
+    node._commands.queue = queue
     entered = threading.Event()
 
     def flatten() -> CloseAllResult:
@@ -292,17 +292,17 @@ async def test_cancel_before_flatten_issued_keeps_not_executed(
         raise asyncio.CancelledError
 
     monkeypatch.setattr(node, "close_all_positions", flatten)
-    task = asyncio.create_task(node.process_commands())
+    task = asyncio.create_task(node._commands.process())
     with pytest.raises(asyncio.CancelledError):
         await task
     assert entered.is_set(), "the close_all branch really was the one that ran"
     await asyncio.get_running_loop().run_in_executor(
-        None, lambda: node._cmd_worker.submit(lambda: None).result(5)
+        None, lambda: node._commands.worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], cid) == "failed"
     cmd = _row(seeded["db"], cid)
     assert cmd.error == "node stopping; command not executed"
-    node._cmd_worker.begin_stop(queue.close).result(2)
+    node._commands.worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_during_outcome_write_keeps_rest_not_executed(
@@ -330,7 +330,7 @@ async def test_cancel_during_outcome_write_keeps_rest_not_executed(
             return super().complete(command_id, result)
 
     queue = _BlockingComplete(seeded["db"])
-    node._commands = queue
+    node._commands.queue = queue
     monkeypatch.setattr(
         node, "close_all_positions", lambda: CloseAllResult(targeted_positions=["P-1"])
     )
@@ -338,8 +338,8 @@ async def test_cancel_during_outcome_write_keeps_rest_not_executed(
     async def flat_now(_timeout: float) -> list[str]:
         return []
 
-    monkeypatch.setattr(node, "_wait_flat", flat_now)
-    task = asyncio.create_task(node.process_commands())
+    monkeypatch.setattr(node._commands, "wait_flat", flat_now)
+    task = asyncio.create_task(node._commands.process())
     assert await _wait(queue.in_complete), "the close_all reached its outcome write"
 
     task.cancel()
@@ -347,12 +347,12 @@ async def test_cancel_during_outcome_write_keeps_rest_not_executed(
         await task
     queue.release.set()
     await asyncio.get_running_loop().run_in_executor(
-        None, lambda: node._cmd_worker.submit(lambda: None).result(5)
+        None, lambda: node._commands.worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], first) == "done"
     cmd = _row(seeded["db"], second)
     assert cmd.error == "node stopping; command not executed"
-    node._cmd_worker.begin_stop(queue.close).result(2)
+    node._commands.worker.begin_stop(queue.close).result(2)
 
 
 async def test_cancel_in_first_flatten_wait_keeps_second_not_executed(
@@ -368,7 +368,7 @@ async def test_cancel_in_first_flatten_wait_keeps_second_not_executed(
     second = setup.enqueue(node._config.trader_id, "halt")
     setup.close()
     queue = PaperCommandQueue(seeded["db"])
-    node._commands = queue
+    node._commands.queue = queue
     flattened = asyncio.Event()
 
     def flatten() -> CloseAllResult:
@@ -380,21 +380,21 @@ async def test_cancel_in_first_flatten_wait_keeps_second_not_executed(
         return []
 
     monkeypatch.setattr(node, "close_all_positions", flatten)
-    monkeypatch.setattr(node, "_wait_flat", never_flat)
-    task = asyncio.create_task(node.process_commands())
+    monkeypatch.setattr(node._commands, "wait_flat", never_flat)
+    task = asyncio.create_task(node._commands.process())
     await asyncio.wait_for(flattened.wait(), 5)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     await asyncio.get_running_loop().run_in_executor(
-        None, lambda: node._cmd_worker.submit(lambda: None).result(5)
+        None, lambda: node._commands.worker.submit(lambda: None).result(5)
     )
     first_cmd = _row(seeded["db"], first)
     second_cmd = _row(seeded["db"], second)
     assert first_cmd.error == "node stopping; close_all issued, flat not confirmed"
     assert second_cmd.error == "node stopping; command not executed"
-    node._cmd_worker.begin_stop(queue.close).result(2)
+    node._commands.worker.begin_stop(queue.close).result(2)
 
 
 async def test_completed_close_all_does_not_leak_flatten_flag(
@@ -409,7 +409,7 @@ async def test_completed_close_all_does_not_leak_flatten_flag(
     second = setup.enqueue(node._config.trader_id, "halt")
     setup.close()
     queue = PaperCommandQueue(seeded["db"])
-    node._commands = queue
+    node._commands.queue = queue
     monkeypatch.setattr(
         node, "close_all_positions", lambda: CloseAllResult(targeted_positions=["P-1"])
     )
@@ -417,9 +417,9 @@ async def test_completed_close_all_does_not_leak_flatten_flag(
     async def flat_now(_timeout: float) -> list[str]:
         return []
 
-    monkeypatch.setattr(node, "_wait_flat", flat_now)
+    monkeypatch.setattr(node._commands, "wait_flat", flat_now)
 
-    original = node._execute_command
+    original = node._commands.execute
     started = asyncio.Event()
 
     async def hang_second(cmd: Any) -> Any:
@@ -428,20 +428,20 @@ async def test_completed_close_all_does_not_leak_flatten_flag(
             await asyncio.Event().wait()
         return await original(cmd)
 
-    monkeypatch.setattr(node, "_execute_command", hang_second)
-    task = asyncio.create_task(node.process_commands())
+    monkeypatch.setattr(node._commands, "execute", hang_second)
+    task = asyncio.create_task(node._commands.process())
     await asyncio.wait_for(started.wait(), 5)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     await asyncio.get_running_loop().run_in_executor(
-        None, lambda: node._cmd_worker.submit(lambda: None).result(5)
+        None, lambda: node._commands.worker.submit(lambda: None).result(5)
     )
     assert _status(seeded["db"], first) == "done"
     cmd = _row(seeded["db"], second)
     assert cmd.error == "node stopping; command not executed"
-    node._cmd_worker.begin_stop(queue.close).result(2)
+    node._commands.worker.begin_stop(queue.close).result(2)
 
 
 # ------------------------------------------- J4: checkpoint loop log is class only

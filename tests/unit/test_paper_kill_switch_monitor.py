@@ -11,7 +11,7 @@ and a snapshot, and the watcher / ``resume()`` / startup read only that snapshot
 * R13  REAL thread, every read after the first sleeps 5 s then raises -> one ERROR
        halt <= 15 s after the first failing read started (timing)
 * R13b REAL thread, the read hangs HOLDING the reader's ``_write_lock`` -> the halt
-       still comes <= 15 s, ``resume()`` and ``process_commands()`` answer at once,
+       still comes <= 15 s, ``resume()`` and ``CommandRunner.process()`` answer at once,
        ``stop(1.0)`` returns <= 1.2 s, and the reader thread closes its own handle
        once the read is released (timing)
 * R14  engaged switch -> KILL_SWITCH halt <= 1.5 s (poll 1.0 + watcher tick 0.5)
@@ -272,7 +272,7 @@ async def test_hung_reader_resume_nonblocking_and_stop_bounded(
 ) -> None:
     """REAL thread whose read hangs forever HOLDING the reader state
     manager's ``_write_lock``. The halt still comes <= 15 s; ``resume()`` and
-    ``process_commands()`` with a queued resume answer from the cache at once
+    ``CommandRunner.process()`` with a queued resume answer from the cache at once
     (refused: not fresh); ``stop(1.0)`` returns <= 1.2 s although the thread is
     stuck (all at ``SCALE`` of those seconds); once the read is released the reader thread closes its own handle,
     exactly once, on the reader thread."""
@@ -300,7 +300,7 @@ async def test_hung_reader_resume_nonblocking_and_stop_bounded(
 
     guard = _TimedGuard()
     node = _node_with_guard(seeded, guard)
-    node._commands = PaperCommandQueue(seeded["db"])
+    node._commands.queue = PaperCommandQueue(seeded["db"])
     node._kill_monitor = KillSwitchMonitor(
         lambda: _HungStateManager(seeded["db"]), poll_s=scaled_kill_clock
     )
@@ -325,7 +325,7 @@ async def test_hung_reader_resume_nonblocking_and_stop_bounded(
 
         cid = queue.enqueue(node._config.trader_id, "resume")
         started = time.monotonic()
-        await node.process_commands()
+        await node._commands.process()
         assert time.monotonic() - started <= 1.0
         cmd = queue.get(cid)
         assert cmd is not None and cmd.status == "failed", cmd
