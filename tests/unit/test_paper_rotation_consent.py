@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_halt_restore import (  # noqa: F401  (fixtures / helpers)
     _latest_checkpoint,
@@ -264,7 +265,7 @@ def _restore(
     persistence = StatePersistence(seeded["db"], trader_id=TRADER)
     node._persistence = persistence
     fake = FakeJournal()
-    node._journal = fake
+    use_journal(node, fake)
     node._restore_from_checkpoint()
     events = [call[2] for call in fake.calls if call[0] == "write"]
     return node, events, persistence

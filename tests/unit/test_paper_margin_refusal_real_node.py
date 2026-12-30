@@ -193,7 +193,7 @@ def _patch_real_node(
         await asyncio.Event().wait()
 
     node = PaperTradingNode(_config(seeded, trader_id=trader_id))
-    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    monkeypatch.setattr(node._liquidation, "_loop", _idle_watch)
     return node
 
 
@@ -357,7 +357,7 @@ async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
     # (c) nothing left running
     assert node._trading_node is None, "shutdown must drop the trading node"
     assert node._control_task is None
-    assert node._liquidation_task is None
+    assert node._liquidation.task is None
     assert node._persistence is None
     assert node._journal.writer is None
     assert trading_node.is_running() is False

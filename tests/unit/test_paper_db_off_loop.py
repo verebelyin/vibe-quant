@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_alert_write import (
     _FakeStateManager,
@@ -336,7 +337,7 @@ async def test_shutdown_bounded_with_hung_db(
     node = PaperTradingNode(_config(seeded))
     persistence = _HungPersistence(seeded["db"], node._config.trader_id)
     node._persistence = persistence
-    node._journal = FakeJournal()
+    use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]

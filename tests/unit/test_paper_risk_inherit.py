@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.unit.paper_venue_harness import venue_pass
+from tests.unit.paper_venue_harness import use_journal, venue_pass
 from tests.unit.test_audit_paper_node import _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import (
     _EmptyCache,
@@ -143,7 +143,7 @@ def _node(
             **kw,
         )
     )
-    node._journal = fake
+    use_journal(node, fake)
     return node, fake.calls
 
 
@@ -528,10 +528,10 @@ def _check_restored(
         assert halt is not None and halt.message == row.message, row.name
         assert node.status.error_message == row.message, row.name
     if row.watch_cursors is None:
-        assert node._restored_watch is None, row.name
+        assert node._liquidation.restored_watch is None, row.name
     else:
-        assert node._restored_watch is not None, row.name
-        assert node._restored_watch["cursors"] == row.watch_cursors, row.name
+        assert node._liquidation.restored_watch is not None, row.name
+        assert node._liquidation.restored_watch["cursors"] == row.watch_cursors, row.name
     if row.event:
         [event] = _restores(events)
         assert event["risk_source_trader_id"] == row.source, row.name

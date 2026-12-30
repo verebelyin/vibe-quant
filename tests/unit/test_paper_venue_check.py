@@ -45,6 +45,7 @@ from tests.unit.paper_venue_harness import (
 )
 from tests.unit.paper_venue_harness import (
     synthetic_warmup,  # noqa: F401  # fixture
+    use_journal,
     venue_pass,
 )
 from tests.unit.test_audit_paper_node import _config
@@ -3346,7 +3347,7 @@ def _real_delivery(
         writes.append(data)
 
     monkeypatch.setattr(journal, "_write_event", write)
-    node._journal = journal
+    use_journal(node, journal)
     return journal, writes
 
 

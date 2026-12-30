@@ -31,6 +31,7 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 import tests.unit.test_audit_paper_guard as harness
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_alerts import _bot
 from tests.unit.test_audit_paper_node import _config, _dispose_engines  # noqa: F401
 from tests.unit.test_audit_paper_node import seeded as _audit_seeded  # noqa: F401
@@ -269,7 +270,7 @@ def _close_all_through_node(
 
         monkeypatch.setattr(harness.NaiveStrategy, "market_exit", boom)
     node = PaperTradingNode(_config(seeded))
-    node._journal = FakeJournal()
+    use_journal(node, FakeJournal())
     node._guard = h.guard
     h.guard._listener = _GuardBridge(node)
     node._venue_passed = verified

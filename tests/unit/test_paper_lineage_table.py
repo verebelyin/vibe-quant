@@ -456,8 +456,8 @@ def _check_restore(
         assert datetime.fromisoformat(node._restored_halt.checkpoint_time).tzinfo is not None
     else:
         assert node._restored_halt is None
-    assert node._restored_watch == expected.watch
-    assert node._restored_watch_ms == expected.watch_ms
+    assert node._liquidation.restored_watch == expected.watch
+    assert node._liquidation.restored_watch_ms == expected.watch_ms
     assert events == ([] if expected.event is None else [_today(expected.event)])
     assert node.status.state == expected.state
     halted = expected.halt.reason if expected.halt is not None else None

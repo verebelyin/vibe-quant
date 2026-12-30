@@ -35,14 +35,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-import vibe_quant.paper.node as node_module
 from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import node_timing  # noqa: F401  # fixture
 from tests.unit.test_paper_risk_inherit import _risk
 from tests.unit.test_paper_startup_and_estimate import _Alerts
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
-from vibe_quant.paper import lineage
+from vibe_quant.paper import lineage, liquidation_task
 from vibe_quant.paper.config import account_id
 from vibe_quant.paper.force_orders import ForceOrder
 from vibe_quant.paper.node import HaltReason, NodeState, PaperTradingNode
@@ -319,7 +318,7 @@ async def _harness(
     )
     monkeypatch.setattr(node, "_now", clock)
     monkeypatch.setattr(node._journal, "alert", alerts)
-    monkeypatch.setattr(node_module, "build_binance_fetch", factory)
+    monkeypatch.setattr(liquidation_task, "build_binance_fetch", factory)
     await node._initialize()
     return _Harness(
         node=node,
@@ -353,11 +352,11 @@ async def test_force_order_writes_liquidation_event_and_critical_alert_without_o
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
     node = harness.node
     try:
-        node._start_liquidation_task()
-        task = node._liquidation_task
+        node._liquidation.start()
+        task = node._liquidation.task
         assert task is not None, "the watch task must exist beside the control loop"
         await _until(lambda: len(harness.alerts.calls) == 1)
-        node._liquidation_stop.set()
+        node._liquidation.stop_event.set()
         await asyncio.wait_for(task, 5)
     finally:
         await node._shutdown()
@@ -428,7 +427,7 @@ async def test_watcher_never_submits_cancels_closes_or_halts(
         _spy_methods(monkeypatch, strategy, money_names) for strategy in node._compiled_strategies
     ]
 
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
     await watcher.poll_once()
 
     assert len(harness.events(EventType.LIQUIDATION)) == 2, "both symbols still report"
@@ -462,7 +461,7 @@ async def test_mode_follows_the_resolved_margin_type(
     )
     assert harness.node._resolved is not None
     assert harness.node._resolved.margin_type == margin_type
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
     await watcher.poll_once()
 
     payload = harness.events(EventType.LIQUIDATION)[0]["data"]
@@ -477,13 +476,13 @@ async def test_missing_event_writer_raises_so_the_cycle_retries(
 ) -> None:
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
     node = harness.node
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
     writer = node._journal.writer
     assert writer is not None
 
     node._journal.writer = None
     with pytest.raises(RuntimeError, match="event writer"):
-        await node._on_exchange_liquidation(_order())
+        await node._liquidation.on_liquidation(_order())
 
     await watcher.poll_once()
     assert harness.events(EventType.LIQUIDATION) == [], "no writer: nothing was reported"
@@ -509,7 +508,7 @@ async def test_the_checkpoint_carries_the_live_watch_state(
         "ETHUSDT": [_order(symbol="ETHUSDT", order_id=99, update_time_ms=_START_MS - 30_000)],
     }
     harness = await _harness(monkeypatch, seeded, orders=orders)
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
     assert watcher.state() == {
         "cursors": {"BTCUSDT": _START_MS, "ETHUSDT": _START_MS},
         "seen": {},
@@ -544,7 +543,7 @@ async def test_restore_uses_checkpoint_cursors_and_timestamp_for_missing_symbols
         },
     )
     harness = await _harness(monkeypatch, seeded, trader_id=_RESTART_ID, logs_dir="logs2")
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
 
     assert watcher.state() == {
         "cursors": {
@@ -634,7 +633,7 @@ async def test_init_checkpoint_keeps_the_restored_watch_state(
     )
     first = await _harness(monkeypatch, seeded, trader_id=_RESTART_ID, logs_dir="logs2")
 
-    assert first.node._liquidation_watcher is None, "no watcher has been built yet"
+    assert first.node._liquidation.watcher is None, "no watcher has been built yet"
     assert _latest_watch(seeded, _RESTART_ID) == {
         # the traded symbol the stored state omits keeps its downtime gap (R50c)
         "cursors": {"BTCUSDT": 1_767_321_000_000, "ETHUSDT": _CHECKPOINT_MS},
@@ -643,7 +642,7 @@ async def test_init_checkpoint_keeps_the_restored_watch_state(
     await first.node._shutdown()  # the final checkpoint is also written without a watcher
 
     second = await _harness(monkeypatch, seeded, trader_id=_RESTART_ID, logs_dir="logs3")
-    watcher = second.node._build_liquidation_watcher()
+    watcher = second.node._liquidation.build_watcher()
 
     assert watcher.state() == {
         "cursors": {"BTCUSDT": 1_767_321_000_000, "ETHUSDT": _CHECKPOINT_MS},
@@ -670,7 +669,7 @@ async def test_init_checkpoint_bounds_the_downtime_gap_by_the_prior_checkpoint(
     await first.node._shutdown()
 
     second = await _harness(monkeypatch, seeded, trader_id=_RESTART_ID, logs_dir="logs3")
-    watcher = second.node._build_liquidation_watcher()
+    watcher = second.node._liquidation.build_watcher()
 
     assert watcher.state()["cursors"] == {
         "BTCUSDT": _CHECKPOINT_MS,
@@ -700,13 +699,13 @@ async def _started_session(
     )
     monkeypatch.setattr(node, "_now", _Clock())
     monkeypatch.setattr(node._journal, "alert", alerts)
-    monkeypatch.setattr(node_module, "build_binance_fetch", _FetchFactory(fetch))
+    monkeypatch.setattr(liquidation_task, "build_binance_fetch", _FetchFactory(fetch))
 
     async def two_requests(_self: _FakeTradingNode) -> None:
         # Symbols are fetched concurrently, so wait for the cycle to FINISH (regression: vibe-quant-qe6ye)
         # (both cursors advanced), not merely for both requests to be sent.
         for _ in range(400):
-            watcher = node._liquidation_watcher
+            watcher = node._liquidation.watcher
             if (
                 len(fetch.requests) >= 2
                 and watcher is not None
@@ -777,9 +776,9 @@ async def test_watcher_build_failure_reports_one_risk_check_and_one_critical_ale
     def broken(api_key: str, api_secret: str, account_type: str, testnet: bool) -> Any:
         raise ImportError(f"cannot import signer for key={api_key} secret={api_secret}")
 
-    monkeypatch.setattr(node_module, "build_binance_fetch", broken)
-    node._start_liquidation_task()
-    task = node._liquidation_task
+    monkeypatch.setattr(liquidation_task, "build_binance_fetch", broken)
+    node._liquidation.start()
+    task = node._liquidation.task
     assert task is not None
     await asyncio.wait_for(task, 5)
 
@@ -794,7 +793,7 @@ async def test_watcher_build_failure_reports_one_risk_check_and_one_critical_ale
     assert "ImportError" in harness.alerts.calls[0][1]
     for text in (failed[0]["message"], harness.alerts.calls[0][1]):
         assert "secret" not in text and "key=" not in text, f"credentials leaked: {text}"
-    assert node._liquidation_watcher is None
+    assert node._liquidation.watcher is None
     assert node.status.state.value != "error", "report only: the node keeps running"
     await node._shutdown()
 
@@ -810,9 +809,9 @@ async def test_watcher_run_failure_reports_the_same_way(
     async def broken_run(self: Any, stop: asyncio.Event) -> None:
         raise RuntimeError("loop exploded")
 
-    monkeypatch.setattr(node_module.LiquidationWatcher, "run", broken_run)
-    node._start_liquidation_task()
-    task = node._liquidation_task
+    monkeypatch.setattr(liquidation_task.LiquidationWatcher, "run", broken_run)
+    node._liquidation.start()
+    task = node._liquidation.task
     assert task is not None
     await asyncio.wait_for(task, 5)
 
@@ -830,7 +829,7 @@ async def test_key_is_delivered_once_per_process_and_again_after_a_restart(
 ) -> None:
     """At most once per process, at least once across a restart."""
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
     await watcher.poll_once()
     await watcher.poll_once()
     assert len(harness.events(EventType.LIQUIDATION)) == 1, "once within the process"
@@ -852,7 +851,7 @@ async def test_key_is_delivered_once_per_process_and_again_after_a_restart(
         trader_id=_RESTART_ID,
         logs_dir="logs2",
     )
-    restarted_watcher = restarted.node._build_liquidation_watcher()
+    restarted_watcher = restarted.node._liquidation.build_watcher()
     await restarted_watcher.poll_once()
 
     assert len(restarted.events(EventType.LIQUIDATION)) == 1, "re-alerted after the restart"
@@ -868,7 +867,7 @@ async def test_degraded_then_recovered_report_risk_checks_and_critical_alerts(
     """The third consecutive failure warns once; the next success reports recovery."""
     harness = await _harness(monkeypatch, seeded, errors={"BTCUSDT": ConnectionError("boom")})
     trace, _error, _restore = _trace_side_effects(monkeypatch, harness)
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
 
     for _ in range(3):
         await watcher.poll_once()
@@ -919,8 +918,8 @@ async def test_shutdown_stops_and_cancels_the_watch_task(
     ``CancelledError`` and never hangs or leaves the handle behind."""
     harness = await _harness(monkeypatch, seeded, orders={"BTCUSDT": [_order()]})
     node = harness.node
-    node._start_liquidation_task()
-    task = node._liquidation_task
+    node._liquidation.start()
+    task = node._liquidation.task
     assert task is not None
     await _until(lambda: len(harness.alerts.calls) == 1)
 
@@ -928,7 +927,7 @@ async def test_shutdown_stops_and_cancels_the_watch_task(
 
     assert task.done(), "the watch task is not left running"
     assert task.cancelled(), "shutdown cancels it (CancelledError is suppressed)"
-    assert node._liquidation_task is None
+    assert node._liquidation.task is None
 
 
 # -------------------------------------------------- Failing event write
@@ -984,10 +983,10 @@ async def test_liquidation_alert_survives_a_failing_write_and_the_row_is_retried
     node = harness.node
     trace, error, restore = _trace_side_effects(monkeypatch, harness, fail_write=True)
     assert error is not None
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
 
     with pytest.raises(OSError) as caught:
-        await node._on_exchange_liquidation(order)
+        await node._liquidation.on_liquidation(order)
 
     assert caught.value is error, "the write's own exception object is re-raised"
     assert trace.order == ["write", "alert"], (
@@ -1036,7 +1035,7 @@ async def test_liquidation_reports_survive_a_failing_event_write(
     assert error is not None
 
     with pytest.raises(OSError) as caught:
-        await harness.node._on_liquidation_warning(
+        await harness.node._liquidation.on_warning(
             "liquidation detector degraded: BTCUSDT ConnectionError"
         )
 
@@ -1046,7 +1045,7 @@ async def test_liquidation_reports_survive_a_failing_event_write(
     ]
 
     with pytest.raises(OSError) as caught:
-        await harness.node._on_liquidation_recovered("BTCUSDT", 3)
+        await harness.node._liquidation.on_recovered("BTCUSDT", 3)
 
     assert caught.value is error
     assert harness.alerts.calls[-1] == (
@@ -1073,9 +1072,9 @@ async def test_watch_failure_alert_survives_a_failing_event_write(
     def broken(api_key: str, api_secret: str, account_type: str, testnet: bool) -> Any:
         raise ImportError("cannot import signer")
 
-    monkeypatch.setattr(node_module, "build_binance_fetch", broken)
-    node._start_liquidation_task()
-    task = node._liquidation_task
+    monkeypatch.setattr(liquidation_task, "build_binance_fetch", broken)
+    node._liquidation.start()
+    task = node._liquidation.task
     assert task is not None
     await asyncio.wait_for(task, 5)
 
@@ -1111,7 +1110,7 @@ async def test_failing_write_log_carries_the_class_only_not_the_fetch_exception_
         try:
             raise RuntimeError(f"GET /fapi failed {_LEAK}")
         except RuntimeError:
-            await harness.node._on_liquidation_warning("liquidation detector degraded: BTCUSDT")
+            await harness.node._liquidation.on_warning("liquidation detector degraded: BTCUSDT")
 
     assert "ZZLEAK9" not in caplog.text
     assert "QQLEAK7" not in caplog.text

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_node import DSL
 from tests.unit.test_audit_paper_node import _config as _audit_config
 from tests.unit.test_audit_paper_node import _FakeTradingNode as FakeTradingNode
@@ -258,7 +259,7 @@ async def test_refusal_before_any_node(
     rid = _run(seed, {"max_position_pct": 3, "leverage": 2})
     node = PaperTradingNode(_config(seed, rid))
     fake = FakeJournal()
-    node._journal = fake
+    use_journal(node, fake)
     monkeypatch.setattr(node, "_setup_signal_handlers", lambda: None)
 
     expected = (

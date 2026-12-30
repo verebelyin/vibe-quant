@@ -149,7 +149,7 @@ async def _run_node(
         tmp_path / "state.db",
         {"state": "running", "owned_net": {"BTCUSDT": _ADOPTED_QTY}, "own_orders": {}},
     )
-    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    monkeypatch.setattr(node._liquidation, "_loop", _idle_watch)
     alerts: list[Any] = []
     real_record = node._journal.record
 

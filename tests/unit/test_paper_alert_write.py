@@ -4,7 +4,7 @@ Every event-write-then-alert pair in ``vibe_quant/paper/node.py`` routes through
 ``journal.record(..., alert=...)``: a persistent writer failure (disk full,
 permissions) must not swallow the operator's alert, and the write's own exception
 still propagates unchanged afterwards (the caller keeps its retry semantics). The
-terminal ``_liquidation_loop`` log and ``_shutdown`` are class-only, so neither a
+terminal the liquidation loop log and ``_shutdown`` are class-only, so neither a
 fetch error's ``__context__`` chain nor a traceback (with a signed URL / api key)
 can leak.
 
@@ -19,7 +19,7 @@ What this file pins (one test per outcome the node itself owns):
 * R16 a replayed start-up halt keeps write -> alert when the submit raises;
   the OSError then leaves ``start()`` and the halt still reaches the checkpoint.
 * R3  ``start()`` raises the ORIGINAL failure, not the write's, and logs class only.
-* R4  ``_liquidation_loop``'s failure log is class only and still alerts critically.
+* R4  the liquidation loop's failure log is class only and still alerts critically.
 * R5/R6/R13 a raising stop-event write, writer close and command-queue
   close are class only and shutdown continues.
 * R10/R11/R12 a halt, a resume and a plain pause each land their real
@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import vibe_quant.paper.node as node_module
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_node import _config, fake_tradingnode  # noqa: F401
 from tests.unit.test_paper_halt_restore import _UnitGuard
 from tests.unit.test_paper_startup_and_estimate import seeded as _startup_seeded  # noqa: F401
@@ -122,14 +123,14 @@ def _failing(
     journal = _FailingJournal(OSError(message))
     journal.armed = armed
     node = _node(seeded)
-    node._journal = journal
+    use_journal(node, journal)
     return node, journal
 
 
 def _traced(seeded: dict[str, Any]) -> tuple[PaperTradingNode, FakeJournal]:
     journal = FakeJournal()
     node = _node(seeded)
-    node._journal = journal
+    use_journal(node, journal)
     return node, journal
 
 
@@ -520,7 +521,7 @@ async def test_start_failure_alerts_and_raises_the_original_error(
     assert node.status.state is NodeState.ERROR
 
 
-# --------------------------------------------- _liquidation_loop failure log
+# --------------------------------------------- liquidation loop failure log
 
 
 async def test_liquidation_loop_failure_log_is_class_only(
@@ -535,10 +536,10 @@ async def test_liquidation_loop_failure_log_is_class_only(
         except RuntimeError:
             raise RuntimeError(f"calendar broke {_LEAK}")  # noqa: B904  # keep __context__
 
-    monkeypatch.setattr(node, "_build_liquidation_watcher", broken)
+    monkeypatch.setattr(node._liquidation, "build_watcher", broken)
 
     with caplog.at_level(logging.DEBUG):
-        await node._liquidation_loop()
+        await node._liquidation._loop()
 
     assert "liquidation watch task failed" in caplog.text
     assert "RuntimeError" in caplog.text
@@ -644,8 +645,8 @@ async def test_shutdown_stop_event_write_failure_is_class_only_and_shutdown_cont
     sm = _FakeStateManager()
     node._state_manager = sm  # type: ignore[assignment]
     node._control_task = asyncio.create_task(_hang())
-    node._liquidation_task = asyncio.create_task(_hang())
-    control, liquidation = node._control_task, node._liquidation_task
+    node._liquidation.task = asyncio.create_task(_hang())
+    control, liquidation = node._control_task, node._liquidation.task
 
     with caplog.at_level(logging.ERROR):
         await asyncio.wait_for(node._shutdown(), 5)
@@ -657,7 +658,7 @@ async def test_shutdown_stop_event_write_failure_is_class_only_and_shutdown_cont
     assert [call[0] for call in journal.calls] == ["write"], "the stop event was attempted once"
     assert control.done() and liquidation.done(), "both loops are stopped"
     assert node._control_task is None
-    assert node._liquidation_task is None
+    assert node._liquidation.task is None
     assert persistence.saved == 1, "the final checkpoint is still attempted"
     assert persistence.stopped == 1
     assert persistence.closed == 1
@@ -754,7 +755,7 @@ def test_on_guard_state_change_persists_the_transition_even_when_the_write_fails
     a crash before the next save restores the latest guard state, not an older one."""
     journal: FakeJournal = _FailingJournal(OSError("disk full")) if write_fails else FakeJournal()
     node = _node(seeded)
-    node._journal = journal
+    use_journal(node, journal)
     node._status.state = prev
     persistence = StatePersistence(db_path=seeded["db"], trader_id=node._config.trader_id)
     node._persistence = persistence

@@ -31,7 +31,7 @@ import pytest
 import tests.unit.test_audit_paper_guard as harness
 import vibe_quant.paper.kill_switch_monitor as kill_switch_monitor
 import vibe_quant.paper.persistence as persistence
-from tests.unit.paper_venue_harness import venue_pass
+from tests.unit.paper_venue_harness import use_journal, venue_pass
 from tests.unit.test_audit_paper_node import DSL, _config, _FakeTradingNode, fake_tradingnode  # noqa: F401
 from vibe_quant.db.state_manager import StateManager
 from vibe_quant.logging.events import EventType
@@ -307,7 +307,7 @@ def _trace_node(
     """
     fake = FakeJournal()
     node = PaperTradingNode(_config(seeded, **config_kw))
-    node._journal = fake
+    use_journal(node, fake)
     return node, _Trace(calls=fake.calls)
 
 

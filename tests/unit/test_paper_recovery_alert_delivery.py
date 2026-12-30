@@ -227,10 +227,10 @@ async def test_liquidation_degraded_and_recovered_survive_a_recent_error(
     node = await _initialized(seeded)
     node._journal.telegram = bot
     clock = _Clock()
-    monkeypatch.setattr(node, "_now_ms", clock)
+    monkeypatch.setattr(node._liquidation, "now_ms", clock)
     fetch = _Fetch()
     try:
-        watcher: LiquidationWatcher = node._build_liquidation_watcher()
+        watcher: LiquidationWatcher = node._liquidation.build_watcher()
         watcher._fetch = fetch  # type: ignore[method-assign]
         await _warm(bot)
         for _ in range(2):
@@ -258,7 +258,7 @@ async def test_liquidation_clamp_warning_stays_under_the_limiter(
     node._journal.telegram = bot
     try:
         await _warm(bot)
-        await node._on_liquidation_warning("liquidation lookback clamped: BTCUSDT")
+        await node._liquidation.on_warning("liquidation lookback clamped: BTCUSDT")
         await node._journal.wait_alerts(None)
         assert sent.bodies == [_UNRELATED]
     finally:
@@ -496,9 +496,9 @@ async def test_liquidation_chat_ends_on_degraded_after_a_quick_refailure(
     node = await _initialized(seeded)
     node._journal.telegram = sent.bot()
     try:
-        await node._on_liquidation_warning("liquidation detector degraded: BTCUSDT RuntimeError")
-        await node._on_liquidation_recovered("BTCUSDT", 3)
-        await node._on_liquidation_warning("liquidation detector degraded: BTCUSDT RuntimeError")
+        await node._liquidation.on_warning("liquidation detector degraded: BTCUSDT RuntimeError")
+        await node._liquidation.on_recovered("BTCUSDT", 3)
+        await node._liquidation.on_warning("liquidation detector degraded: BTCUSDT RuntimeError")
         # The control loop's connectivity tick flushes every pair, venue up or not.
         now[0] = 1_059.999
         node._check_connectivity()

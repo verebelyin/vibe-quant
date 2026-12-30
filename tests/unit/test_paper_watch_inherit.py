@@ -107,11 +107,11 @@ async def test_own_symbol_unwatched_by_newer_other_session_is_still_watched(
         trader_id=_TRADER_ID,
     )
     try:
-        assert harness.node._restored_watch is not None
-        assert harness.node._restored_watch["cursors"]["BTCUSDT"] == _OWN_MS
-        assert harness.node._restored_watch_ms == _OWN_MS
+        assert harness.node._liquidation.restored_watch is not None
+        assert harness.node._liquidation.restored_watch["cursors"]["BTCUSDT"] == _OWN_MS
+        assert harness.node._liquidation.restored_watch_ms == _OWN_MS
 
-        watcher = harness.node._build_liquidation_watcher()
+        watcher = harness.node._liquidation.build_watcher()
         await watcher.poll_once()
 
         assert len(harness.events(EventType.LIQUIDATION)) == 1
@@ -153,7 +153,7 @@ async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
         orders={"BTCUSDT": [_order(update_time_ms=_GAP_MS)]},
     )
     try:
-        watcher = middle.node._build_liquidation_watcher()
+        watcher = middle.node._liquidation.build_watcher()
         await watcher.poll_once()
         assert len(middle.events(EventType.LIQUIDATION)) == 1, "B watches the untraded BTC gap"
         assert len(middle.alerts.calls) == 1
@@ -178,7 +178,7 @@ async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
         orders={"BTCUSDT": [_order(update_time_ms=_GAP_MS)]},
     )
     try:
-        watcher = last.node._build_liquidation_watcher()
+        watcher = last.node._liquidation.build_watcher()
         await watcher.poll_once()
 
         assert last.events(EventType.LIQUIDATION) == []
@@ -210,7 +210,7 @@ async def test_watch_over_the_request_budget_warns_at_build(
     harness = await _harness(monkeypatch, detector_seeded, orders={}, validation_run_id=eth_run)
     try:
         with caplog.at_level(logging.WARNING):
-            harness.node._build_liquidation_watcher()
+            harness.node._liquidation.build_watcher()
         hits = [r.getMessage() for r in caplog.records if "request weight" in r.getMessage()]
         if warns:
             assert hits == [
@@ -253,7 +253,7 @@ async def test_halted_error_session_still_watches_untraded_symbols(
     try:
         assert harness.node.status.state == NodeState.HALTED
         assert harness.node.status.halt_reason == HaltReason.ERROR
-        watcher = harness.node._build_liquidation_watcher()
+        watcher = harness.node._liquidation.build_watcher()
         await watcher.poll_once()
 
         assert [symbol for symbol, _, _ in harness.fetch.requests] == ["ETHUSDT", "BTCUSDT"]
@@ -297,7 +297,7 @@ async def test_untraded_symbol_liquidation_is_reported_without_touching_strategy
         monkeypatch, guard, ("halt", "pause", "resume", "close_all", "evaluate_risk")
     )
 
-    watcher = harness.node._build_liquidation_watcher()
+    watcher = harness.node._liquidation.build_watcher()
     await watcher.poll_once()
 
     try:

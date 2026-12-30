@@ -371,11 +371,11 @@ async def test_liquidation_write_timeout_alerts_raises_and_retries(
     assert writer is not None
     entered, release = _gate_real_writer(monkeypatch, writer)
     monkeypatch.setattr(journal_module, "EVENT_WRITE_WAIT_S", 0.1)
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
     try:
         started = time.monotonic()
         with pytest.raises(EventWriteTimeoutError):
-            await node._on_exchange_liquidation(order)
+            await node._liquidation.on_liquidation(order)
         assert time.monotonic() - started >= 0.1
         assert harness.alerts.calls == [_liquidation_alert(order)]
 
@@ -414,14 +414,14 @@ async def test_liquidation_dropped_write_alerts_and_retries(
     assert writer is not None
     entered, release = _gate_real_writer(monkeypatch, writer)
     node._journal.event_log = EventLogWorker(_EVENT_THREAD, max_pending=1)
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
     try:
         node._journal.record(EventType.SIGNAL, {"action": "fill"})
         assert entered.wait(5)
         assert node._journal.event_log.health().pending == 1
 
         with pytest.raises(EventLogFullError):
-            await node._on_exchange_liquidation(order)
+            await node._liquidation.on_liquidation(order)
         assert harness.alerts.calls == [_liquidation_alert(order)]
         assert node._journal.event_log.health().dropped == 1
 
@@ -447,7 +447,7 @@ async def test_cancel_during_liquidation_wait_keeps_the_row(
     writer = node._journal.writer
     assert writer is not None
     entered, release = _gate_real_writer(monkeypatch, writer)
-    watcher = node._build_liquidation_watcher()
+    watcher = node._liquidation.build_watcher()
     try:
         task = asyncio.create_task(watcher.poll_once())
         await _until(entered.is_set)

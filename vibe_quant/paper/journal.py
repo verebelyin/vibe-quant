@@ -81,6 +81,11 @@ class _Owed:
     live: bool = True  # False once a newer send of ``key`` (or a drop) made it moot
 
 
+def ns_to_dt(ns: int) -> datetime:
+    """An NT event time (epoch nanoseconds) as the UTC time an event is recorded at."""
+    return datetime.fromtimestamp(ns / 1_000_000_000, tz=UTC)
+
+
 @dataclass(frozen=True)
 class Alert:
     """One Telegram alert: the node's ``(kind, message, critical)`` triple.

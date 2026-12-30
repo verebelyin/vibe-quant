@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_alert_write import _FakeStateManager, _FakeTradingNodeStop
 from tests.unit.test_paper_kill_switch_fail_closed import (
@@ -110,7 +111,7 @@ async def test_stop_bounded_while_save_hung(
     node = PaperTradingNode(_config(seeded))
     persistence = _HeldPersistence(seeded["db"], node._config.trader_id)
     node._persistence = persistence
-    node._journal = FakeJournal()
+    use_journal(node, FakeJournal())
     node._trading_node = _FakeTradingNodeStop()  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
     node._save_checkpoint_now()
@@ -190,7 +191,7 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     node = PaperTradingNode(_config(seeded))
     node._persistence = StatePersistence(seeded["db"], node._config.trader_id)
     node._commands = PaperCommandQueue(seeded["db"])
-    node._journal = FakeJournal()
+    use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
@@ -220,7 +221,7 @@ async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
     node = PaperTradingNode(_config(seeded))
     persistence = StatePersistence(seeded["db"], node._config.trader_id)
     node._persistence = persistence
-    node._journal = FakeJournal()
+    use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]

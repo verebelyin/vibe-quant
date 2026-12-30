@@ -262,7 +262,7 @@ async def test_restart_with_adopted_position_arms_protection_and_sizes_the_first
         tmp_path / "state.db",
         {"state": "running", "owned_net": {"BTCUSDT": _ADOPTED_QTY}, "own_orders": {}},
     )
-    monkeypatch.setattr(node, "_liquidation_loop", _idle_watch)
+    monkeypatch.setattr(node._liquidation, "_loop", _idle_watch)
     await node._initialize()
     trading_node: Any = node._trading_node
     assert trading_node is not None

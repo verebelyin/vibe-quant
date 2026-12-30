@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
+from tests.unit.paper_venue_harness import use_journal
 from tests.unit.test_audit_paper_guard import RecordingListener
 from tests.unit.test_paper_guard_prestart_halt import _unit_guard
 from tests.unit.test_paper_halt_restore import (
@@ -419,7 +420,7 @@ def _node(tmp_path: Path) -> PaperTradingNode:
 def _traced_node(tmp_path: Path) -> tuple[PaperTradingNode, _Trace]:
     node = _node(tmp_path)
     fake = FakeJournal()
-    node._journal = fake
+    use_journal(node, fake)
     return node, _Trace(calls=fake.calls)
 
 

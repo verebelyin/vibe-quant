@@ -36,7 +36,6 @@ from typing import Any
 
 import pytest
 
-import vibe_quant.paper.node as node_module
 from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_paper_liquidation_detector import _FakeFetch, _FetchFactory
 from tests.unit.test_paper_startup_and_estimate import (
@@ -44,6 +43,7 @@ from tests.unit.test_paper_startup_and_estimate import (
     fake_tradingnode,  # noqa: F401  # fixture
     seeded,  # noqa: F401  # fixture
 )
+from vibe_quant.paper import liquidation_task
 from vibe_quant.paper.node import PaperTradingNode
 
 #: Captured at collection time, before any fixture patches them: the allow_network
@@ -134,18 +134,18 @@ async def test_paper_node_startup_polls_the_watcher_without_using_the_network(
     stubbed because the real one builds NautilusTrader's pyo3 ``HttpClient`` (Rust
     ``reqwest``): its connect bypasses Python's ``socket`` module, so the guard
     cannot see it -- a unit test must never build it. With the fetch stubbed the
-    node's own ``_build_liquidation_watcher`` and watch loop run for real and reach
+    node's own ``build_watcher`` and watch loop run for real and reach
     the fetch, and the guard logs nothing.
     """
     fetch = _FakeFetch()
     factory = _FetchFactory(fetch)
-    monkeypatch.setattr(node_module, "build_binance_fetch", factory)
+    monkeypatch.setattr(liquidation_task, "build_binance_fetch", factory)
 
     node = PaperTradingNode(_config(seeded))
     await node._initialize()
     try:
-        node._start_liquidation_task()
-        task = node._liquidation_task
+        node._liquidation.start()
+        task = node._liquidation.task
         assert task is not None, "the watch task must exist beside the control loop"
         for _ in range(500):
             if fetch.requests:
@@ -156,7 +156,7 @@ async def test_paper_node_startup_polls_the_watcher_without_using_the_network(
     finally:
         await node._shutdown()
 
-    assert node._liquidation_watcher is not None, "the node built its own watcher"
+    assert node._liquidation.watcher is not None, "the node built its own watcher"
     assert _FakeTradingNode.instances, "the startup path built the (fake) trading node"
     assert "must not use the network" not in caplog.text
 
@@ -179,7 +179,7 @@ async def test_paper_start_path_without_a_fetch_stub_is_blocked_by_the_guard(
     await node._initialize()
     try:
         with caplog.at_level(logging.WARNING):
-            node._start_liquidation_task()
+            node._liquidation.start()
             for _ in range(500):
                 if "must not use the network" in caplog.text:
                     break
@@ -187,5 +187,5 @@ async def test_paper_start_path_without_a_fetch_stub_is_blocked_by_the_guard(
     finally:
         await node._shutdown()
 
-    assert node._liquidation_watcher is not None, "the node built the real watcher"
+    assert node._liquidation.watcher is not None, "the node built the real watcher"
     assert "unit tests must not use the network: BinanceHttpClient" in caplog.text

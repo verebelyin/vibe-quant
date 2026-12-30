@@ -24,6 +24,7 @@ from nautilus_trader.core.datetime import millis_to_nanos
 from nautilus_trader.model.identifiers import InstrumentId
 
 from tests.conftest import synthetic_klines
+from tests.unit.paper_venue_harness import use_journal
 from vibe_quant.data.catalog import get_bar_type
 from vibe_quant.data.downloader import RestDownloadError
 from vibe_quant.db.state_manager import StateManager
@@ -105,7 +106,7 @@ class _Builds:
 
 def _wire(node: PaperTradingNode, monkeypatch: pytest.MonkeyPatch) -> tuple[FakeJournal, _Builds]:
     journal = FakeJournal()
-    node._journal = journal
+    use_journal(node, journal)
     builds = _Builds()
     monkeypatch.setattr(node, "_create_live_trading_node", builds)
     monkeypatch.setattr(node, "_setup_signal_handlers", lambda: None)
