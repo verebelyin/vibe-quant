@@ -44,6 +44,7 @@ from tests.unit.test_paper_kill_switch_monitor import (
     _TimedGuard,
     scaled_kill_clock,  # noqa: F401  # fixture
 )
+from vibe_quant.paper import checkpoints
 from vibe_quant.paper import node as node_module
 from vibe_quant.paper.guard import GuardState, HaltReason
 from vibe_quant.paper.journal import FakeJournal
@@ -56,7 +57,7 @@ STALL_S = READ_STALL_S  # production's 5 s stall, at the kill-switch tests' SCAL
 
 def _drain(node: PaperTradingNode) -> None:
     """Barrier: every checkpoint submitted so far is written (the worker is FIFO)."""
-    node._db_worker.submit(lambda: None).result(10)
+    node._checkpoints.worker.submit(lambda: None).result(10)
 
 
 class _StallingEventWriter:
@@ -143,7 +144,7 @@ async def test_full_callback_sequence_halts_within_15s(
     persistence.stalls = stalls
     queue = _SlowQueue(seeded["db"])
     queue.stalls = stalls
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     node._commands = queue
     cid = PaperCommandQueue(seeded["db"]).enqueue(node._config.trader_id, "pause")
 
@@ -155,7 +156,7 @@ async def test_full_callback_sequence_halts_within_15s(
     writer = _StallingEventWriter()
     node._journal.writer = writer  # type: ignore[assignment]
     monkeypatch.setattr(
-        node, "_capture_checkpoint", lambda: StateCheckpoint(trader_id=node._config.trader_id)
+        node._checkpoints, "capture", lambda: StateCheckpoint(trader_id=node._config.trader_id)
     )
 
     ticks: list[float] = []
@@ -175,7 +176,7 @@ async def test_full_callback_sequence_halts_within_15s(
         first = await node._kill_monitor.wait_first_read(5.0)
         assert first.last_ok_mono is not None
         await persistence.start_periodic_checkpointing(
-            node._capture_checkpoint, node._db_worker.executor
+            node._checkpoints.capture, node._checkpoints.worker.executor
         )
         tasks = [
             asyncio.create_task(node._control_loop()),
@@ -272,7 +273,7 @@ async def test_checkpoint_fifo_order(
     persistence = _OrderedPersistence(
         seeded["db"], node._config.trader_id, checkpoint_interval=0.05
     )
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     trader_id = node._config.trader_id
     periodic_called = threading.Event()
 
@@ -282,22 +283,22 @@ async def test_checkpoint_fifo_order(
         periodic_called.set()
         return _checkpoint(trader_id, "periodic")
 
-    monkeypatch.setattr(node, "_capture_checkpoint", lambda: _checkpoint(trader_id, "transition"))
+    monkeypatch.setattr(node._checkpoints, "capture", lambda: _checkpoint(trader_id, "transition"))
     try:
         if first == "transition":
-            node._save_checkpoint_now()
+            node._checkpoints.save_now()
             await persistence.start_periodic_checkpointing(
-                periodic_capture, node._db_worker.executor
+                periodic_capture, node._checkpoints.worker.executor
             )
             while not periodic_called.is_set():
                 await asyncio.sleep(0.01)
         else:
             await persistence.start_periodic_checkpointing(
-                periodic_capture, node._db_worker.executor
+                periodic_capture, node._checkpoints.worker.executor
             )
             while not periodic_called.is_set():
                 await asyncio.sleep(0.01)
-            node._save_checkpoint_now()
+            node._checkpoints.save_now()
         await asyncio.get_running_loop().run_in_executor(None, _drain, node)
         expected = (
             ["transition", "periodic"] if first == "transition" else ["periodic", "transition"]
@@ -331,17 +332,17 @@ async def test_shutdown_bounded_with_hung_db(
 ) -> None:
     """A hung executor save costs the shutdown the bounded wait only; the wait
     is logged class-only and the trading engine is still stopped."""
-    assert node_module.SHUTDOWN_CHECKPOINT_WAIT_S == 10.0
-    monkeypatch.setattr(node_module, "SHUTDOWN_CHECKPOINT_WAIT_S", 0.3)
+    assert checkpoints.SHUTDOWN_CHECKPOINT_WAIT_S == 10.0
+    monkeypatch.setattr(checkpoints, "SHUTDOWN_CHECKPOINT_WAIT_S", 0.3)
     monkeypatch.setattr(node_module, "STORE_CLOSE_WAIT_S", 0.2)
     node = PaperTradingNode(_config(seeded))
     persistence = _HungPersistence(seeded["db"], node._config.trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
-    node._save_checkpoint_now()  # the hung save, already inside the worker
+    node._checkpoints.save_now()  # the hung save, already inside the worker
     assert await asyncio.get_running_loop().run_in_executor(None, persistence.entered.wait, 5)
 
     started = time.monotonic()
@@ -354,7 +355,7 @@ async def test_shutdown_bounded_with_hung_db(
         assert _LEAK not in caplog.text
         assert all(record.exc_info is None for record in caplog.records)
         assert trading.stopped == 1, "stop_async still runs"
-        assert node._persistence is None
+        assert node._checkpoints.persistence is None
     finally:
         persistence.release.set()
         await asyncio.sleep(0.2)

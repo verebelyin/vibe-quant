@@ -185,7 +185,7 @@ async def test_unknown_record_seeds_zero(
         agreed = await first_check(paper, live, venue)
         held = paper._venue_hold()
         writes = live.transport.writes()
-        saved = paper._capture_checkpoint().node_status  # never raises on ownership data
+        saved = paper._checkpoints.capture().node_status  # never raises on ownership data
 
     assert (note, seeded_net) == (OWNERSHIP_UNKNOWN, 0)
     assert ("own_orders" in saved) is passes, "keys omitted while the record is unknown"
@@ -351,7 +351,7 @@ async def test_restart_reading_against_the_record(
         held = paper._venue_hold()
         writes = live.transport.writes()
         owned = paper._ownership.owned("BTCUSDT")
-        _state, status = _shown_state(paper._capture_checkpoint().node_status)
+        _state, status = _shown_state(paper._checkpoints.capture().node_status)
 
     assert agreed is passes
     assert writes == []
@@ -547,7 +547,7 @@ async def test_ownership_save_failure_saves_no_record(
             raise RuntimeError("SECRET-MARKER")
 
         paper._ownership.own_ids = boom  # type: ignore[method-assign]
-        saved = paper._capture_checkpoint().node_status
+        saved = paper._checkpoints.capture().node_status
 
     assert "owned_net" not in saved and "own_orders" not in saved
     assert "ownership record save failed (RuntimeError)" in caplog.text
@@ -598,7 +598,7 @@ async def test_own_fill_moves_the_record_and_saves(
         live.strategy.submit_order_list(OrderList(factory.generate_order_list_id(), [a, b]))
         await live.drain()  # the admission save (R4) lands before the fill is counted
         saves: list[int] = []
-        paper._save_checkpoint_now = lambda: saves.append(1)  # type: ignore[method-assign]
+        paper._checkpoints.save_now = lambda: saves.append(1)  # type: ignore[method-assign]
         live.kernel.exec_engine.process(TestEventStubs.order_submitted(a, account_id=_ACCOUNT))
         live.kernel.exec_engine.process(
             TestEventStubs.order_accepted(a, account_id=_ACCOUNT, venue_order_id=VenueOrderId("9"))
@@ -615,7 +615,7 @@ async def test_own_fill_moves_the_record_and_saves(
         )
         await live.drain()
         own = {str(a.client_order_id), str(b.client_order_id)}
-        status = paper._capture_checkpoint().node_status
+        status = paper._checkpoints.capture().node_status
         held = paper._venue_hold()
 
     assert len(sent) == 1, "admitted once, as a list"
@@ -683,8 +683,8 @@ async def test_record_clear_event_failure_still_clears(
 
 def _latest_saved(paper: Any) -> dict[str, Any]:
     """The newest saved checkpoint's ``node_status``, after every queued save landed."""
-    paper._db_worker.submit(lambda: None).result(5)
-    return _latest_saved_after_close({"db": paper._persistence._db_path})
+    paper._checkpoints.worker.submit(lambda: None).result(5)
+    return _latest_saved_after_close({"db": paper._checkpoints.persistence._db_path})
 
 
 def _stop_close(live: _Live, last_qty: str, *, keep_cache: bool = False) -> Any:
@@ -738,7 +738,9 @@ async def test_graceful_stop_close_fill_is_saved_and_the_next_start_is_quiet(
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0.010")) as (paper, live):
         assert await first_check(paper, live, "0.010") is True
-        paper._persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
+        paper._checkpoints.persistence = StatePersistence(
+            db_path=seeded["db"], trader_id="PAPER-007"
+        )
         guard = live.guard
         assert guard is not None
         guard._risk_engine = SimpleNamespace(execute=lambda command: None)
@@ -783,7 +785,9 @@ async def test_partial_stop_close_checkpoint_still_lists_position_orders_and_bal
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0.010")) as (paper, live):
         assert await first_check(paper, live, "0.010") is True
-        paper._persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
+        paper._checkpoints.persistence = StatePersistence(
+            db_path=seeded["db"], trader_id="PAPER-007"
+        )
         guard = live.guard
         assert guard is not None
         guard._risk_engine = SimpleNamespace(execute=lambda command: None)
@@ -814,7 +818,9 @@ async def test_stop_close_that_never_fills_keeps_the_position_in_the_record(
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "0.010"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("0.010")) as (paper, live):
         assert await first_check(paper, live, "0.010") is True
-        paper._persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
+        paper._checkpoints.persistence = StatePersistence(
+            db_path=seeded["db"], trader_id="PAPER-007"
+        )
 
         class _StoppingNode:
             async def stop_async(_self) -> None:
@@ -835,18 +841,20 @@ async def test_own_orders_are_saved_when_admitted(
     prior = {**_RUNNING, "owned_net": {"BTCUSDT": "1.000"}, "own_orders": {}}
     async with owned_restart(seeded, prior, venue_long("1.000")) as (paper, live):
         assert await first_check(paper, live, "1.000") is True
-        paper._persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
+        paper._checkpoints.persistence = StatePersistence(
+            db_path=seeded["db"], trader_id="PAPER-007"
+        )
         guard = live.guard
         assert guard is not None
         guard._risk_engine = SimpleNamespace(execute=lambda command: None)
         saves: list[int] = []
-        real_save = paper._save_checkpoint_now
+        real_save = paper._checkpoints.save_now
 
         def counted() -> None:
             saves.append(1)
             real_save()
 
-        paper._save_checkpoint_now = counted  # type: ignore[method-assign]
+        paper._checkpoints.save_now = counted  # type: ignore[method-assign]
         factory = live.strategy.order_factory
         stop = factory.stop_market(
             live.iid,

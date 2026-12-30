@@ -34,6 +34,7 @@ def use_journal(node: PaperTradingNode, journal: Any) -> None:
     """Swap the journal of a built node, and of the parts that write through it."""
     node._journal = journal
     node._liquidation._journal = journal
+    node._checkpoints._journal = journal
 
 
 def past_midnight(guard: Any, monkeypatch: pytest.MonkeyPatch) -> None:

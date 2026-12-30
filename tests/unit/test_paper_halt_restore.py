@@ -470,7 +470,7 @@ async def test_no_checkpoint_runs(
         venue_pass(node, monkeypatch)
         await node._run_loop()
         assert node.status.state == NodeState.RUNNING
-        assert node._restored_halt is None
+        assert node._checkpoints.restored_halt is None
     finally:
         await node._shutdown()
 
@@ -594,7 +594,7 @@ async def test_resume_lifts_restored_halt_and_clears_checkpoint(
         venue_pass(node, monkeypatch)
         assert node.resume() == (True, "resumed from halt")
         assert node.status.state == NodeState.RUNNING
-        cp = node._capture_checkpoint()
+        cp = node._checkpoints.capture()
         assert cp.node_status["halt_reason"] is None
         assert restored_halt_from_status(cp.node_status, _ISO) is None
     finally:
@@ -971,7 +971,7 @@ async def test_explicit_trader_id_inherits_halt(
     other = PaperTradingNode(_config(seeded, trader_id="PAPER-OTHER"))
     await other._initialize()
     try:
-        assert other._restored_halt is None
+        assert other._checkpoints.restored_halt is None
     finally:
         await other._shutdown()
 
@@ -1346,7 +1346,7 @@ async def test_unreadable_checkpoint_row_halts_and_keeps_risk(
             f"{RESTORED_HALT_PREFIX}checkpoint unreadable ({expected_class}); "
             "limits re-baselined at current equity"
         )
-        assert node._restored_risk is not None
+        assert node._checkpoints.restored_risk is not None
     finally:
         await node._shutdown()
 
@@ -1368,7 +1368,7 @@ async def test_raise_before_risk_is_set_halts_and_keeps_risk(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Any raise inside ``_restore_from_checkpoint`` before ``_restored_risk`` is
+    """Any raise inside ``Checkpoints.restore`` before ``Checkpoints.restored_risk`` is
     set behaves like R18 (fresh risk state, ERROR halt, restart 2 HALTED).
 
     F1 (round 3): the class-only ``logger.error`` on that path must carry NO
@@ -1393,7 +1393,7 @@ async def test_raise_before_risk_is_set_halts_and_keeps_risk(
             f"{RESTORED_HALT_PREFIX}checkpoint unreadable (RuntimeError); "
             "limits re-baselined at current equity"
         )
-        assert node._restored_risk == RiskState()
+        assert node._checkpoints.restored_risk == RiskState()
 
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert [r.getMessage() for r in errors] == [
@@ -1531,7 +1531,7 @@ async def test_restore_event_failure_keeps_halt_and_risk(
         await node2._initialize()
         assert node2.status.state == NodeState.HALTED
         assert node2.status.halt_reason is not None
-        assert node2._restored_risk is not None
-        assert node2._restored_risk.to_dict() == _full_risk()
+        assert node2._checkpoints.restored_risk is not None
+        assert node2._checkpoints.restored_risk.to_dict() == _full_risk()
     finally:
         await node2._shutdown()

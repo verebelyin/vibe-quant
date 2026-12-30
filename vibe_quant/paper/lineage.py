@@ -1,6 +1,6 @@
 """Checkpoint lineage: which saved session a start carries.
 
-The restore (:meth:`~vibe_quant.paper.node.PaperTradingNode._restore_from_checkpoint`)
+The restore (:meth:`~vibe_quant.paper.checkpoints.Checkpoints.restore`)
 and the LIVE consent gate ask the same questions of the same rows, so they live in
 one place, over the caller's :class:`~vibe_quant.paper.persistence.StatePersistence`
 connection. Behaviour-preserving move (vibe-quant-rabmo.1): every SQL text, ORDER

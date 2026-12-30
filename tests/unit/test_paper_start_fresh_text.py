@@ -32,10 +32,10 @@ def test_live_start_fresh_keeps_own_state(seeded: dict[str, Any]) -> None:  # no
 
     node, events, persistence = _restore(seeded, start_fresh=True)
     try:
-        assert node._restored_risk is not None
-        assert node._restored_risk.to_dict()["high_water_mark"] == "10600"
-        assert node._restored_halt is not None
-        assert node._restored_halt.reason is HaltReason.MANUAL
+        assert node._checkpoints.restored_risk is not None
+        assert node._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
+        assert node._checkpoints.restored_halt is not None
+        assert node._checkpoints.restored_halt.reason is HaltReason.MANUAL
         assert _sources(events) == [TRADER]
     finally:
         persistence.close()

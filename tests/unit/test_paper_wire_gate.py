@@ -2432,12 +2432,12 @@ async def owned_restart(
     if prior is not None:
         _write_prior(seeded["db"], prior)
     paper = PaperTradingNode(_config(seeded))
-    paper._persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
+    paper._checkpoints.persistence = StatePersistence(db_path=seeded["db"], trader_id="PAPER-007")
     try:
-        paper._restore_from_checkpoint()
+        paper._checkpoints.restore()
     finally:
-        paper._persistence.close()
-        paper._persistence = None
+        paper._checkpoints.persistence.close()
+        paper._checkpoints.persistence = None
     paper._resolved = ResolvedRunConfig(["BTCUSDT"], {}, 5, "CROSSED")
     bridge = _GuardBridge(paper)
     from vibe_quant.paper.venue_config import open_orders_read
@@ -2458,7 +2458,7 @@ async def owned_restart(
         async with _live(
             guard=True,
             strategy=strategy or _claiming(),
-            restored=paper._restored_halt,
+            restored=paper._checkpoints.restored_halt,
             verified=False,
             before_start=reconcile,
             listener=bridge,
@@ -2592,7 +2592,7 @@ async def test_manual_position_on_bot_coin_is_held(
     halt closes the bot's position (one reduce-only SELL 1.000)."""
     prior = {**_PRIOR_HALT, "owned_net": owned_net, "own_orders": own_orders}
     async with owned_restart(seeded, prior, before_start) as (paper, live):
-        assert paper._restored_halt is not None
+        assert paper._checkpoints.restored_halt is not None
         assert live.transport.writes() == [], "nothing before the check"
         agreed = await first_check(paper, live, "1.000")
         writes = live.transport.writes()

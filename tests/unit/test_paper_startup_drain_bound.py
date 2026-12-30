@@ -345,7 +345,7 @@ async def test_failed_late_checkpoint_block_clears_on_a_later_save_then_operator
         await asyncio.wait_for(node._initialize(), 10)
         guard: Any = node._guard
         hold.set()
-        await _until(lambda: node._startup_checkpoint_failed, "the failure is seen")
+        await _until(lambda: node._checkpoints.startup_failed, "the failure is seen")
         await node._journal.wait_alerts(None)
         assert guard.guard_state == GuardState.PAUSED
 

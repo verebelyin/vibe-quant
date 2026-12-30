@@ -265,7 +265,7 @@ async def test_midnight_lift_still_blocked_alerts_still_paused_not_resumed(
 
 async def _late_failure(node: PaperTradingNode, hold: threading.Event, chat: _Chat) -> None:
     hold.set()
-    assert await _poll(lambda: node._startup_checkpoint_failed)
+    assert await _poll(lambda: node._checkpoints.startup_failed)
     assert await _poll(lambda: any("failed late" in b for b in chat.bodies))
 
 

@@ -629,9 +629,9 @@ async def test_event_write_not_behind_a_hung_checkpoint(
     node = _node(seeded)
     node._journal.writer = EventWriter(run_id=node._config.trader_id, base_path=tmp_path / "logs")
     persistence = _HungPersistence(seeded["db"], node._config.trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     try:
-        node._db_worker.submit(
+        node._checkpoints.worker.submit(
             persistence.save_checkpoint, StateCheckpoint(trader_id=node._config.trader_id)
         )
         assert persistence.entered.wait(5)
@@ -643,7 +643,7 @@ async def test_event_write_not_behind_a_hung_checkpoint(
         assert time.monotonic() - started < 1.0
     finally:
         persistence.release.set()
-        node._db_worker.begin_stop(persistence.close)
+        node._checkpoints.worker.begin_stop(persistence.close)
         node._journal.event_log.worker.begin_stop(node._journal.writer.close)
 
 

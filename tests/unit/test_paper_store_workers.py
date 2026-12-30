@@ -25,6 +25,7 @@ from tests.unit.test_paper_kill_switch_fail_closed import (
     seeded,  # noqa: F401  # fixture
 )
 from tests.unit.test_paper_startup_queued_halt import _row
+from vibe_quant.paper import checkpoints
 from vibe_quant.paper import node as node_module
 from vibe_quant.paper.guard import CloseAllResult
 from vibe_quant.paper.journal import FakeJournal
@@ -88,7 +89,7 @@ def _wait(event: threading.Event) -> Any:
 
 
 def _fast_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(node_module, "SHUTDOWN_CHECKPOINT_WAIT_S", 0.3)
+    monkeypatch.setattr(checkpoints, "SHUTDOWN_CHECKPOINT_WAIT_S", 0.3)
     monkeypatch.setattr(node_module, "STORE_CLOSE_WAIT_S", 0.3)
 
 
@@ -110,11 +111,11 @@ async def test_stop_bounded_while_save_hung(
     _fast_bounds(monkeypatch)
     node = PaperTradingNode(_config(seeded))
     persistence = _HeldPersistence(seeded["db"], node._config.trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     use_journal(node, FakeJournal())
     node._trading_node = _FakeTradingNodeStop()  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
-    node._save_checkpoint_now()
+    node._checkpoints.save_now()
     assert await _wait(persistence.in_save)
 
     started = time.monotonic()
@@ -145,7 +146,7 @@ async def test_stop_bounded_while_claim_hung(
     node = PaperTradingNode(_config(seeded))
     queue = _HeldQueue(seeded["db"])
     node._commands = queue
-    node._persistence = None
+    node._checkpoints.persistence = None
     node._trading_node = _FakeTradingNodeStop()  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]
     node._control_task = asyncio.create_task(node.process_commands())
@@ -189,7 +190,7 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     """Risk F1 (18def66b680c20f8-4926): a raising store stop before ``stop_async`` is
     logged class-only and never skips stopping the trading engine (live orders)."""
     node = PaperTradingNode(_config(seeded))
-    node._persistence = StatePersistence(seeded["db"], node._config.trader_id)
+    node._checkpoints.persistence = StatePersistence(seeded["db"], node._config.trader_id)
     node._commands = PaperCommandQueue(seeded["db"])
     use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
@@ -206,8 +207,8 @@ async def test_shutdown_still_stops_engine_when_store_close_raises(
     assert trading.stopped == 1
     assert "RuntimeError" in caplog.text
     assert "ZZLEAK9" not in caplog.text
-    assert node._persistence is None and node._commands is None
-    node._db_worker.begin_stop(lambda: None).result(2)
+    assert node._checkpoints.persistence is None and node._commands is None
+    node._checkpoints.worker.begin_stop(lambda: None).result(2)
     node._cmd_worker.begin_stop(lambda: None).result(2)
 
 
@@ -220,7 +221,7 @@ async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
     engine was stopped and the checkpoint store is still closed."""
     node = PaperTradingNode(_config(seeded))
     persistence = StatePersistence(seeded["db"], node._config.trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     use_journal(node, FakeJournal())
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
@@ -239,7 +240,7 @@ async def test_shutdown_with_a_failing_stop_fill_sync_still_closes_the_store(
     assert "paper stop fills not saved (RuntimeError)" in caplog.text
     assert "ZZLEAK9" not in caplog.text
     assert closed == [1], "the store was closed"
-    node._db_worker.begin_stop(lambda: None).result(2)
+    node._checkpoints.worker.begin_stop(lambda: None).result(2)
 
 
 def _status(db: Any, cid: int) -> str:

@@ -639,7 +639,7 @@ async def test_shutdown_stop_event_write_failure_is_class_only_and_shutdown_cont
     """A raising stop-event write is logged class-only; the rest of shutdown runs."""
     node, journal = _failing(seeded, message=f"disk {_LEAK}")
     persistence = _FakePersistence()
-    node._persistence = persistence  # type: ignore[assignment]
+    node._checkpoints.persistence = persistence  # type: ignore[assignment]
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     sm = _FakeStateManager()
@@ -662,7 +662,7 @@ async def test_shutdown_stop_event_write_failure_is_class_only_and_shutdown_cont
     assert persistence.saved == 1, "the final checkpoint is still attempted"
     assert persistence.stopped == 1
     assert persistence.closed == 1
-    assert node._persistence is None
+    assert node._checkpoints.persistence is None
     assert trading.stopped == 1, "the trading node is still stopped"
     assert sm.closed == 1, "the state manager is still closed"
 
@@ -758,7 +758,7 @@ def test_on_guard_state_change_persists_the_transition_even_when_the_write_fails
     use_journal(node, journal)
     node._status.state = prev
     persistence = StatePersistence(db_path=seeded["db"], trader_id=node._config.trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     if isinstance(journal, _FailingJournal):
         journal.armed = True
         with pytest.raises(OSError) as caught:
@@ -768,7 +768,7 @@ def test_on_guard_state_change_persists_the_transition_even_when_the_write_fails
         node._on_guard_state_change(state, reason, message, {})
 
     assert [call[0] for call in journal.calls] == kinds
-    node._db_worker.submit(lambda: None).result(5)  # the save is queued on the FIFO worker
+    node._checkpoints.worker.submit(lambda: None).result(5)  # the save is queued on the FIFO worker
     try:
         checkpoint = persistence.load_latest_checkpoint()
         assert checkpoint is not None
@@ -787,12 +787,12 @@ def test_checkpoint_failure_never_masks_the_write_error_and_logs_class_only(
     and the write's OSError is what still propagates."""
     node, journal = _failing(seeded, message=f"disk {_LEAK}")
     persistence = _RaisingPersistence(f"checkpoint store {_LEAK}")
-    node._persistence = persistence  # type: ignore[assignment]
+    node._checkpoints.persistence = persistence  # type: ignore[assignment]
 
     with caplog.at_level(logging.DEBUG), pytest.raises(OSError) as caught:
         node._on_guard_state_change(GuardState.HALTED, HaltReason.MANUAL, "drawdown", {})
 
-    node._db_worker.submit(lambda: None).result(5)  # the save is queued on the FIFO worker
+    node._checkpoints.worker.submit(lambda: None).result(5)  # the save is queued on the FIFO worker
     assert caught.value is journal.error
     assert persistence.calls == 1, "the checkpoint was attempted"
     assert [call[0] for call in journal.calls] == ["write", "alert"]
@@ -859,7 +859,7 @@ async def test_shutdown_command_queue_close_failure_is_class_only_and_shutdown_c
     writer = _FakeWriter()
     node._journal.writer = writer  # type: ignore[assignment]
     persistence = _FakePersistence()
-    node._persistence = persistence  # type: ignore[assignment]
+    node._checkpoints.persistence = persistence  # type: ignore[assignment]
     trading = _FakeTradingNodeStop()
     node._trading_node = trading  # type: ignore[assignment]
     node._state_manager = _FakeStateManager()  # type: ignore[assignment]

@@ -358,7 +358,7 @@ async def test_paper_node_refused_connect_starts_nothing_and_shuts_down_clean(
     assert node._trading_node is None, "shutdown must drop the trading node"
     assert node._control_task is None
     assert node._liquidation.task is None
-    assert node._persistence is None
+    assert node._checkpoints.persistence is None
     assert node._journal.writer is None
     assert trading_node.is_running() is False
 

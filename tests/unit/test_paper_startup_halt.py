@@ -1,7 +1,7 @@
 """A SIGUSR1 halt during paper start-up is replayed through the guard.
 
 Before the trading guard exists ``PaperTradingNode.halt`` only recorded the halt in the
-node status: the guard was built from ``_restored_halt`` alone, so it came up RUNNING and
+node status: the guard was built from ``Checkpoints.restored_halt`` alone, so it came up RUNNING and
 traded while the status said "running" with a stale ``halt_reason``, and the pre-guard
 alert was a silent no-op before Telegram was built. The halt is now recorded in the
 node's pre-guard record (``_prestart``) and applied through ``TradingGuard.halt`` right
@@ -241,13 +241,13 @@ def _arm(
         monkeypatch.setattr(node._cmd_worker, "run", sweep)
     else:
         assert where == "W5"
-        orig_db = node._db_worker.run
+        orig_db = node._checkpoints.worker.run
 
         async def save(*args: Any, **kwargs: Any) -> Any:
             await fire()
             return await orig_db(*args, **kwargs)
 
-        monkeypatch.setattr(node._db_worker, "run", save)
+        monkeypatch.setattr(node._checkpoints.worker, "run", save)
     return fired
 
 

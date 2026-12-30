@@ -270,8 +270,8 @@ class TestPaperTradingNode:
         node = _node(db_path)
         await node._initialize()
         try:
-            assert node._persistence is not None
-            checkpoint = node._persistence.load_latest_checkpoint()
+            assert node._checkpoints.persistence is not None
+            checkpoint = node._checkpoints.persistence.load_latest_checkpoint()
             assert checkpoint is not None
             assert checkpoint.trader_id == "PAPER-001"
             assert checkpoint.node_status["state"] == NodeState.INITIALIZING.value
@@ -336,7 +336,7 @@ class TestPaperTradingNode:
         fake_node = _BlockingTradingNode()
         fake_persistence = _FakePersistence()
         node._trading_node = fake_node
-        node._persistence = fake_persistence
+        node._checkpoints.persistence = fake_persistence
 
         run_task = asyncio.create_task(node._run_loop())
         try:
@@ -422,7 +422,7 @@ class TestPaperTradingNode:
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
 
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
 
         assert "BTCUSDT-PERP.BINANCE-LONG" in checkpoint.positions
         assert checkpoint.positions["BTCUSDT-PERP.BINANCE-LONG"]["quantity"] == "0.01"
@@ -560,7 +560,7 @@ class TestCaptureCheckpointIsolation:
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
 
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
 
         assert list(checkpoint.positions) == ["P-1", "P-3"]
         assert checkpoint.node_status["snapshot_errors"] == ["position P-2: TypeError"]
@@ -576,7 +576,7 @@ class TestCaptureCheckpointIsolation:
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
 
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
 
         assert checkpoint.positions == {}
         assert checkpoint.node_status["snapshot_errors"] == ["positions: RuntimeError"]
@@ -596,7 +596,7 @@ class TestCaptureCheckpointIsolation:
             )
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
         assert list(checkpoint.orders) == ["O-1", "O-3"]
         assert checkpoint.node_status["snapshot_errors"] == ["order O-2: KeyError"]
 
@@ -604,7 +604,7 @@ class TestCaptureCheckpointIsolation:
             cache = _SnapshotCache(orders_error=ValueError)
 
         node._trading_node = _FailListing()  # type: ignore[assignment]
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
         assert checkpoint.orders == {}
         assert checkpoint.node_status["snapshot_errors"] == ["orders: ValueError"]
 
@@ -622,7 +622,7 @@ class TestCaptureCheckpointIsolation:
             )
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
         assert list(checkpoint.balance) == ["A-1", "A-3"]
         assert checkpoint.node_status["snapshot_errors"] == ["account A-2: ValueError"]
 
@@ -630,7 +630,7 @@ class TestCaptureCheckpointIsolation:
             cache = _SnapshotCache(accounts_error=RuntimeError)
 
         node._trading_node = _FailListing()  # type: ignore[assignment]
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
         assert checkpoint.balance == {}
         assert checkpoint.node_status["snapshot_errors"] == ["accounts: RuntimeError"]
 
@@ -644,7 +644,7 @@ class TestCaptureCheckpointIsolation:
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
 
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
 
         assert list(checkpoint.positions) == ["P-1"]
         assert checkpoint.positions["P-1"]["unrealized_pnl"] is None
@@ -659,7 +659,7 @@ class TestCaptureCheckpointIsolation:
 
         node._trading_node = _FakeTradingNode()  # type: ignore[assignment]
 
-        checkpoint = node._capture_checkpoint()
+        checkpoint = node._checkpoints.capture()
 
         assert checkpoint.positions == {}
         assert checkpoint.node_status["snapshot_errors"] == ["position #1: AttributeError"]
@@ -682,8 +682,8 @@ class TestCaptureCheckpointIsolation:
             try:
                 raise ValueError("OUTER_CONTEXT_MARKER")
             except ValueError:
-                first = node._capture_checkpoint()
-                second = node._capture_checkpoint()
+                first = node._checkpoints.capture()
+                second = node._checkpoints.capture()
 
         expected = ["positions: RuntimeError"]
         assert first.node_status["snapshot_errors"] == expected

@@ -1,6 +1,6 @@
 """The checkpoint restore lineage table.
 
-One characterization table for ``PaperTradingNode._restore_from_checkpoint``: for
+One characterization table for ``Checkpoints.restore``: for
 every rotation / env / corrupt-row seed of ``test_paper_rotation_consent.CASES``
 (G1-G19) it pins the restored risk, the restored halt, the source trader, the
 liquidation watch and its gap boundary, the FULL restore-event payload, the node
@@ -159,7 +159,7 @@ _FAILED_EVENT = _event(
 
 @dataclass(frozen=True)
 class Expected:
-    """Everything ``_restore_from_checkpoint`` must leave behind for one seed."""
+    """Everything ``Checkpoints.restore`` must leave behind for one seed."""
 
     risk: dict[str, object] | None = None
     halt: RestoredHalt | None = None
@@ -442,20 +442,23 @@ def _check_restore(
     expected: Expected,
 ) -> None:
     if expected.risk is None:
-        assert node._restored_risk is None
+        assert node._checkpoints.restored_risk is None
     else:
-        assert node._restored_risk is not None
-        assert node._restored_risk.to_dict() == _today(expected.risk)
-    assert node._risk_inherited_from == expected.inherited
+        assert node._checkpoints.restored_risk is not None
+        assert node._checkpoints.restored_risk.to_dict() == _today(expected.risk)
+    assert node._checkpoints.risk_inherited_from == expected.inherited
     if expected.halt is not None:
-        assert node._restored_halt == expected.halt
+        assert node._checkpoints.restored_halt == expected.halt
     elif expected.halt_error is not None:
-        assert node._restored_halt is not None
-        assert node._restored_halt.reason == HaltReason.ERROR
-        assert node._restored_halt.message == expected.halt_error
-        assert datetime.fromisoformat(node._restored_halt.checkpoint_time).tzinfo is not None
+        assert node._checkpoints.restored_halt is not None
+        assert node._checkpoints.restored_halt.reason == HaltReason.ERROR
+        assert node._checkpoints.restored_halt.message == expected.halt_error
+        assert (
+            datetime.fromisoformat(node._checkpoints.restored_halt.checkpoint_time).tzinfo
+            is not None
+        )
     else:
-        assert node._restored_halt is None
+        assert node._checkpoints.restored_halt is None
     assert node._liquidation.restored_watch == expected.watch
     assert node._liquidation.restored_watch_ms == expected.watch_ms
     assert events == ([] if expected.event is None else [_today(expected.event)])
@@ -474,7 +477,7 @@ def test_rotation_and_corrupt_rows_pin_the_restore_lineage(
     name: str,
     seeded: dict[str, Any],  # noqa: F811
 ) -> None:
-    """G1-G19 through ``_restore_from_checkpoint``: risk, halt, source, watch, event."""
+    """G1-G19 through ``Checkpoints.restore``: risk, halt, source, watch, event."""
     case = CASES[name]
     _seed(seeded["db"], case.rows)
     _stamp_rows(seeded["db"])

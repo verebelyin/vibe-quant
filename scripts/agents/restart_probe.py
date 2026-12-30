@@ -101,7 +101,7 @@ async def start_once(mp, seeded):
     async def fake_loop():
         seen["state"] = node.status.state.value
         seen["halt"] = node.status.halt_reason.value if node.status.halt_reason else None
-        seen["risk_restored"] = (node._restored_risk.to_dict() == RISK) if node._restored_risk else None
+        seen["risk_restored"] = (node._checkpoints.restored_risk.to_dict() == RISK) if node._checkpoints.restored_risk else None
         raise RuntimeError(MARK)
 
     mp.setattr(node, "_run_loop", fake_loop)

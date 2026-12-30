@@ -27,13 +27,11 @@ import functools
 import json
 import logging
 import math
-import os
 import signal
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NoReturn, Protocol, cast
 
 from vibe_quant.alerts.telegram import (
@@ -45,7 +43,7 @@ from vibe_quant.db.state_manager import StateManager
 from vibe_quant.dsl.compiler import StrategyCompiler
 from vibe_quant.logging.events import EventType
 from vibe_quant.logging.writer import EventWriter
-from vibe_quant.paper import lineage, warmup
+from vibe_quant.paper import warmup
 from vibe_quant.paper.admission import (
     Admitted,
     Refusal,
@@ -74,6 +72,7 @@ from vibe_quant.paper.alert_text import (
     unreadable_action,
     utc_text,
 )
+from vibe_quant.paper.checkpoints import Checkpoints
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
     COMMAND_CLAIM_FAILURE_LIMIT,
@@ -114,8 +113,6 @@ from vibe_quant.paper.guard import (
     GuardListener,
     GuardState,
     HaltReason,
-    RestoredHalt,
-    RiskState,
     TradingGuard,
     TradingGuardConfig,
     checked_hold,
@@ -136,11 +133,11 @@ from vibe_quant.paper.kill_switch_monitor import (
     KillSwitchMonitor,
 )
 from vibe_quant.paper.liquidation_task import LiquidationTask
+from vibe_quant.paper.node_status import NodeState, NodeStatus
 from vibe_quant.paper.ownership import OWNERSHIP_UNKNOWN, OwnershipLedger
 from vibe_quant.paper.persistence import (
     PaperCommand,
     PaperCommandQueue,
-    StateCheckpoint,
     StatePersistence,
     StoreWorker,
     wait_future,
@@ -242,9 +239,6 @@ HOLD_LATCHED_TEXT = (
 )
 #: Entry veto once the node is stopping (reduce-only orders stay eligible).
 VENUE_CHECK_STOPPING = "paper stopping; new entries denied"
-# R19c: the final shutdown checkpoint is waited at most this long; R19d: a store worker's
-# close is waited at most this long (a hung statement closes after it returns).
-SHUTDOWN_CHECKPOINT_WAIT_S = 10.0
 STORE_CLOSE_WAIT_S = 2.0
 # ogd37: event-log appends run on their own worker. Start waits at most
 # EVENT_STARTUP_WAIT_S for the first lines (an unwritable log refuses to start).
@@ -317,17 +311,6 @@ class _TradingNodeLifecycle(Protocol):
         """Dispose resources."""
 
 
-class NodeState(StrEnum):
-    """State of the paper trading node."""
-
-    INITIALIZING = "initializing"
-    RUNNING = "running"
-    PAUSED = "paused"
-    HALTED = "halted"
-    STOPPED = "stopped"
-    ERROR = "error"
-
-
 _GUARD_TO_NODE_STATE = {
     GuardState.RUNNING: NodeState.RUNNING,
     GuardState.PAUSED: NodeState.PAUSED,
@@ -339,59 +322,6 @@ _GUARD_TO_NODE_STATE = {
 _NODE_TO_GUARD: dict[NodeState, GuardState] = {
     node: guard for guard, node in _GUARD_TO_NODE_STATE.items()
 }
-
-
-@dataclass
-class NodeStatus:
-    """Current status of the paper trading node.
-
-    Attributes:
-        venue_block: Why the venue config check blocks new entries (68m53), shown
-            beside ``error_message`` (``shown_message``); no writer of
-            ``error_message`` carries it. ``to_dict`` stores the composed text as
-            ``error_message`` and the raw one as ``halt_message`` (the restore's input).
-        notice: Info lines shown beside them (opspt P2: a restart cleared a stale bot
-            record); never part of ``halt_message``.
-    """
-
-    state: NodeState = NodeState.INITIALIZING
-    started_at: datetime | None = None
-    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    halt_reason: HaltReason | None = None
-    error_message: str | None = None
-    positions: int = 0
-    daily_pnl: float = 0.0
-    total_pnl: float = 0.0
-    trades_today: int = 0
-    consecutive_losses: int = 0
-    venue_block: str | None = None
-    notice: str | None = None
-
-    def shown_message(self) -> str | None:
-        """The status text: ``error_message``, the venue blocker and the notice (F2)."""
-        parts = [self.error_message] if self.error_message else []
-        if self.venue_block and self.venue_block != self.error_message:
-            parts.append(self.venue_block)
-        if self.notice:
-            parts.append(self.notice)
-        return " | ".join(parts) if parts else self.error_message
-
-    def to_dict(self) -> dict[str, str | int | float | None]:
-        """Convert to dictionary for storage/serialization."""
-        return {
-            "state": self.state.value,
-            "started_at": self.started_at.isoformat() if self.started_at else None,
-            "updated_at": self.updated_at.isoformat(),
-            "halt_reason": self.halt_reason.value if self.halt_reason else None,
-            "error_message": self.shown_message(),
-            # 68m53: the raw halt text, for the restart restore (never the venue blocker).
-            "halt_message": self.error_message,
-            "positions": self.positions,
-            "daily_pnl": round(self.daily_pnl, 2),
-            "total_pnl": round(self.total_pnl, 2),
-            "trades_today": self.trades_today,
-            "consecutive_losses": self.consecutive_losses,
-        }
 
 
 class OrderRejectedError(Exception):
@@ -522,27 +452,20 @@ class PaperTradingNode:
         self._compiler = StrategyCompiler()
         self._status = NodeStatus()
         self._trading_node: _TradingNodeLifecycle | None = None
-        self._persistence: StatePersistence | None = None
         self._commands: PaperCommandQueue | None = None
-        # T2b/B2: ALL checkpoint writes go through one FIFO worker (capture order =
-        # write order) and the command queue has its own worker; each worker closes
-        # its own store after its last job (R19d), so the loop never blocks on the DB.
-        self._db_worker = StoreWorker("vq-paper-db")
+        # T2b/B2: the command queue has its own worker, which closes its store after its
+        # last job (R19d), so the loop never blocks on the DB.
         self._cmd_worker = StoreWorker("vq-paper-cmd")
-        # ogd37: event-file appends have their own FIFO worker (not _db_worker, which
+        # ogd37: event-file appends have their own FIFO worker (not the checkpoint one, which
         # stops before the trading engine does), so a stalled disk never blocks the loop.
         # T13a: every event write and Telegram alert this node makes goes through the
         # journal.
         self._journal = SessionJournal(config.trader_id, EventLogWorker("vq-paper-events"))
         self._guard: TradingGuard | None = None
-        self._restored_risk: RiskState | None = None
-        #: trader_id whose checkpoint supplied ``_restored_risk`` when it is not our own.
-        self._risk_inherited_from: str | None = None
         #: Symbols whose margin-limit refusal was already alerted (re-armed by an allowed entry).
         self._margin_alerted: set[str] = set()
         #: Symbols whose raising-entry-check refusal was already alerted (re-armed on entry).
         self._entry_check_alerted: set[str] = set()
-        self._restored_halt: RestoredHalt | None = None
         #: The pre-guard halt record: a halt that arrives before the guard exists
         #: (SIGUSR1 during start-up) is recorded here and the guard applies it right
         #: after it is built (``_apply_startup_halt``).
@@ -560,6 +483,19 @@ class PaperTradingNode:
         self._liquidation = LiquidationTask(
             config, self._journal, lambda: self._resolved, lambda: self._now()
         )
+        self._checkpoints = Checkpoints(
+            config,
+            self._status,
+            self._journal,
+            self._liquidation,
+            trading_node=lambda: self._trading_node,
+            guard=lambda: self._guard,
+            resolved=lambda: self._resolved,
+            latched_hold=self._latched_hold_status,
+            ownership=self._ownership_status,
+            adopt_ownership=self._adopt_ownership,
+            on_startup_saved=self._lift_checkpoint_block,
+        )
         self._connected: bool | None = None
         self._startup_timeout_reported = False
         self._connected_seen_in_stop = False
@@ -573,15 +509,12 @@ class PaperTradingNode:
         self._flatten_issued: bool = False
         #: 3fg9d: consecutive failed command claims and who owns the entry block.
         self._cmd_channel = CommandChannelHealth()
-        #: The hung start-up checkpoint failed late: a later successful save lifts its block.
-        self._startup_checkpoint_failed = False
         #: 1A: after that late failure entries stay blocked until an OPERATOR resume.
         self._startup_resume_owed = False
         #: Set (text) once a handover top-up failed after the node runs: entries stay off
         #: until a restart. Its own flag - never the command channel's pause, which lifts.
         self._warmup_entries_off: str | None = None
         self._topups = warmup.TopUpScheduler(self._on_topup_failed)
-        self._checkpoint_loop: asyncio.AbstractEventLoop | None = None
         #: An admission-time checkpoint save is queued (coalesces a burst of own orders).
         self._own_save_pending = False
         #: 3fg9d: a control-loop claim that gave no answer in time; polled again next tick
@@ -666,8 +599,6 @@ class PaperTradingNode:
         self._stop_requested = False
         self._kill_watch_task: asyncio.Task[None] | None = None
         self._trades_day: date | None = None
-        # R26: entries already logged, so a repeated snapshot failure logs once.
-        self._snapshot_failures_logged: set[str] = set()
 
     @property
     def _venue_block(self) -> str | None:
@@ -954,9 +885,9 @@ class PaperTradingNode:
             strategies=self._compiled_strategies,
             risk_engine=risk_engine,
             listener=_GuardBridge(self),
-            risk_state=self._restored_risk,
-            restored_halt=self._restored_halt,
-            risk_source=self._risk_inherited_from,
+            risk_state=self._checkpoints.restored_risk,
+            restored_halt=self._checkpoints.restored_halt,
+            risk_source=self._checkpoints.risk_inherited_from,
         )
 
     # ------------------------------------------------------------ control
@@ -1761,7 +1692,7 @@ class PaperTradingNode:
         """The bot's OWN net position per session symbol (opspt P2: fills of its own
         orders only, never NT's reconciled net, which adopts a hand position)."""
         if self._sync_own_orders():
-            self._save_checkpoint_now()
+            self._checkpoints.save_now()
         return {symbol: self._ownership.owned(symbol) for symbol in symbols}
 
     def _nt_net_positions(self, symbols: list[str]) -> dict[str, Decimal] | str:
@@ -1871,7 +1802,7 @@ class PaperTradingNode:
                 logger.error("record clear alert failed (%s)", type(exc).__name__)
             shown = self._status.notice
             self._status.notice = "; ".join([shown, *lines] if shown else lines)
-            self._save_checkpoint_now()
+            self._checkpoints.save_now()
 
     def _save_own_order_soon(self) -> None:
         """An own order was just admitted: save the checkpoint that names it, once for a
@@ -1882,7 +1813,7 @@ class PaperTradingNode:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:  # no loop (a direct call): save now
-            self._save_checkpoint_now()
+            self._checkpoints.save_now()
             return
         self._own_save_pending = True
         loop.call_soon(self._save_own_orders)
@@ -1899,7 +1830,7 @@ class PaperTradingNode:
 
     def _save_own_orders(self) -> None:
         self._own_save_pending = False
-        self._save_checkpoint_now()
+        self._checkpoints.save_now()
 
     def _on_order_event(self, event: Any) -> None:
         """P2: an own fill moves the record (and saves it); any venue event of an order
@@ -1916,7 +1847,7 @@ class PaperTradingNode:
             cid = str(event.client_order_id)
             if self._ownership.is_own(cid):
                 if isinstance(event, OrderFilled) and self._sync_own_orders():
-                    self._save_checkpoint_now()
+                    self._checkpoints.save_now()
                     self._refresh_hold_alert_soon()
                 return
             if self._resolved is None or not isinstance(
@@ -1947,6 +1878,17 @@ class PaperTradingNode:
         except Exception as exc:
             logger.error("ownership record save failed (%s)", type(exc).__name__)
             return {}
+
+    def _latched_hold_status(self) -> dict[str, object]:
+        """The status keys of a terminal hold; the status API shows it as its own state
+        (frozen until restart). Empty while no hold is latched."""
+        if not self._venue_latched:
+            return {}
+        return {"venue_hold": self._venue_hold(), "venue_hold_action": self._hold_action}
+
+    def _adopt_ownership(self, record: object) -> None:
+        """Take over the own-order record of the restored checkpoint."""
+        self._ownership = OwnershipLedger.restore(record)
 
     def _own_record(self) -> dict[str, object]:
         if self._ownership.note == OWNERSHIP_UNKNOWN:
@@ -2473,11 +2415,11 @@ class PaperTradingNode:
                 # RO-R4 / N1: the standing "It clears by itself" alert is no longer true.
                 self._venue_hold_alerted = False
                 self._send_hold_alert(f"HOLD paper {self._config.trader_id}: {HOLD_LATCHED_TEXT}")
-            self._save_checkpoint_now()
+            self._checkpoints.save_now()
         except Exception as exc:
             logger.error("venue check latch failed (%s)", type(exc).__name__)
 
-    # ----------------------------------------------- liquidation watch (T6)
+    # ------------------------------------------------- operator commands
 
     async def process_commands(self, *, startup_halts_only: bool = False) -> None:
         """Execute queued operator commands for this trader.
@@ -2966,7 +2908,7 @@ class PaperTradingNode:
             # status was updated above, so the checkpoint carries the new state/the halt
             # reason and a disk-full writer cannot cost the restart its halt. The helper
             # swallows its own failure, so it never masks the write's error.
-            self._save_checkpoint_now()
+            self._checkpoints.save_now()
             # 3fg9d: still no readable command channel -> the guard never stays RUNNING
             # (a daily-loss lift or SIGUSR2 resume is re-paused inside the same transition,
             # so no NT callback can submit an entry in between).
@@ -3194,7 +3136,7 @@ class PaperTradingNode:
 
     def _on_position_close_settled(self, event: Any) -> None:
         """8vc7h: checkpoint right after a close so a SIGKILL cannot lose the losing streak."""
-        self._save_checkpoint_now()
+        self._checkpoints.save_now()
 
     def _count_closed_trade(self) -> None:
         today = datetime.now(UTC).date()
@@ -3219,290 +3161,6 @@ class PaperTradingNode:
                 critical=message.startswith((UNOWNED_PREFIX, URGENT_PREFIX)),
             ),
         )
-
-    # ------------------------------------------------------ checkpoints
-
-    def _capture_checkpoint(self) -> StateCheckpoint:
-        """Capture current node state for persistence.
-
-        Reads open positions/orders and per-account balances off the
-        TradingNode cache so a crash-restart can reconcile against the
-        live venue. Before ``node.build()`` and after teardown the cache
-        is unavailable — in those cases we emit an empty snapshot rather
-        than propagate an exception that would kill the periodic
-        checkpoint loop.
-
-        R21-R26: one unreadable item (or a listing that itself raises) must
-        not hide the others. Each failure lands in
-        ``node_status["snapshot_errors"]`` as ``"<kind> <id>: <ExceptionClass>"``
-        and is logged once per process; a clean capture adds no key.
-        """
-        positions: dict[str, object] = {}
-        orders: dict[str, object] = {}
-        balance: dict[str, object] = {}
-        snapshot_errors: list[str] = []
-
-        cache = getattr(self._trading_node, "cache", None)
-        portfolio = getattr(self._trading_node, "portfolio", None)
-        if cache is not None:
-            try:
-                open_positions = list(cache.positions_open())
-            except Exception as exc:
-                self._log_snapshot_failure("positions", exc, snapshot_errors)
-            else:
-                for index, pos in enumerate(open_positions, start=1):
-                    try:
-                        position_id = str(pos.id.value)
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"position #{index}", exc, snapshot_errors)
-                        continue
-                    try:
-                        data = pos.to_dict()
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"position {position_id}", exc, snapshot_errors)
-                        continue
-                    try:
-                        data["unrealized_pnl"] = self._unrealized_pnl(portfolio, pos)
-                    except Exception as exc:
-                        data["unrealized_pnl"] = None
-                        self._log_snapshot_failure(
-                            f"unrealized_pnl {position_id}", exc, snapshot_errors
-                        )
-                    data["leverage"] = self._resolved.leverage if self._resolved else None
-                    positions[position_id] = data
-                # R21/R22: the live count, so one unserializable position keeps the
-                # others and the API still reports how many the venue holds. Only a
-                # raising listing leaves the previous value untouched.
-                self._status.positions = len(open_positions)
-
-            try:
-                open_orders = list(cache.orders_open())
-            except Exception as exc:
-                self._log_snapshot_failure("orders", exc, snapshot_errors)
-            else:
-                for index, order in enumerate(open_orders, start=1):
-                    try:
-                        order_id = str(order.client_order_id.value)
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"order #{index}", exc, snapshot_errors)
-                        continue
-                    try:
-                        orders[order_id] = order.to_dict()
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"order {order_id}", exc, snapshot_errors)
-
-            try:
-                open_accounts = list(cache.accounts())
-            except Exception as exc:
-                self._log_snapshot_failure("accounts", exc, snapshot_errors)
-            else:
-                for index, account in enumerate(open_accounts, start=1):
-                    try:
-                        account_id = str(account.id.value)
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"account #{index}", exc, snapshot_errors)
-                        continue
-                    try:
-                        balance[account_id] = self._serialize_account_balance(account)
-                    except Exception as exc:
-                        self._log_snapshot_failure(f"account {account_id}", exc, snapshot_errors)
-
-        node_status: dict[str, object] = dict(self._status.to_dict())
-        node_status["trader_id"] = self._config.trader_id
-        # P1-R5: the status API shows this checkpoint only for the job running this pid.
-        node_status["pid"] = os.getpid()
-        if self._venue_latched:
-            # The status API shows a terminal hold as its own state (frozen until restart).
-            node_status["venue_hold"] = self._venue_hold()
-            node_status["venue_hold_action"] = self._hold_action
-        node_status["testnet"] = self._config.binance.testnet
-        node_status.update(self._ownership_status())
-        # 3fqw9: the account identity (secret-free fingerprint) lets the next session
-        # on this account find the newest checkpoint whatever its trader_id.
-        node_status["account"] = binance_account_id(self._config.binance)
-        if self._guard is not None:
-            guard_status = self._guard.status()
-            node_status["risk"] = guard_status["risk"]
-            node_status["guard"] = guard_status
-        elif self._restored_risk is not None:
-            # H19: no guard yet (failed restart) - persist the restored risk
-            # bookkeeping instead of wiping it from the checkpoint.
-            node_status["risk"] = self._restored_risk.to_dict()
-        if self._resolved is not None:
-            node_status["config_diff"] = self._resolved.diff
-            node_status["validation_run_id"] = self._config.validation_run_id
-            node_status["leverage"] = self._resolved.leverage
-        watch = self._liquidation.state()
-        if watch is not None:
-            node_status["liquidation_watch"] = watch
-        if snapshot_errors:
-            node_status["snapshot_errors"] = snapshot_errors
-
-        return StateCheckpoint(
-            trader_id=self._config.trader_id,
-            positions=positions,
-            orders=orders,
-            balance=balance,
-            node_status=node_status,
-        )
-
-    def _log_snapshot_failure(self, item: str, exc: BaseException, errors: list[str]) -> None:
-        """Record one unserializable checkpoint item; log it once per process.
-
-        Class only: a capture can run under an active exception (a failing
-        guard-transition write leaves its error chained), so the exception
-        text - and its ``__context__`` - must never reach the log.
-        """
-        entry = f"{item}: {type(exc).__name__}"
-        errors.append(entry)
-        if entry in self._snapshot_failures_logged:
-            return
-        self._snapshot_failures_logged.add(entry)
-        logger.error("checkpoint snapshot item failed: %s", entry)
-
-    @staticmethod
-    def _unrealized_pnl(portfolio: Any, pos: Any) -> float | None:
-        if portfolio is None:
-            return None
-        pnl = portfolio.unrealized_pnl(pos.instrument_id)
-        return float(pnl) if pnl is not None else None
-
-    @staticmethod
-    def _serialize_account_balance(account: object) -> dict[str, dict[str, str]]:
-        """Serialize AccountBalance data to a JSON-friendly shape.
-
-        Returns ``{"total": {CCY: amount_str}, "free": {...}, "locked": {...}}``.
-        """
-
-        def _as_currency_amounts(balances: object) -> dict[str, str]:
-            out: dict[str, str] = {}
-            if balances is None:
-                return out
-            items = balances.items() if hasattr(balances, "items") else []
-            for currency, money in items:
-                code = getattr(currency, "code", str(currency))
-                amount = money.as_decimal() if hasattr(money, "as_decimal") else money
-                out[code] = str(amount)
-            return out
-
-        return {
-            "total": _as_currency_amounts(getattr(account, "balances_total", lambda: None)()),
-            "free": _as_currency_amounts(getattr(account, "balances_free", lambda: None)()),
-            "locked": _as_currency_amounts(getattr(account, "balances_locked", lambda: None)()),
-        }
-
-    def _save_checkpoint_now(self) -> None:
-        if self._persistence is None:
-            return
-        try:
-            # Capture on the loop, write on the FIFO worker: no DB call on the loop.
-            after_failure = self._startup_checkpoint_failed
-            future = self._db_worker.submit(
-                self._persistence.save_checkpoint, self._capture_checkpoint()
-            )
-            future.add_done_callback(self._log_checkpoint_failure)
-            if after_failure:  # only a save submitted after the failure counts
-                future.add_done_callback(self._failed_startup_checkpoint_saved)
-        except Exception as exc:
-            # s3pqx: class only - this now always runs in a finally after a failed
-            # guard-transition write (bykze), so an active exception is present and
-            # ``logger.exception`` would print that error and its ``__context__`` chain
-            # next to this one. Same rule as _check_connectivity / journal.record(alert=...).
-            logger.error("immediate checkpoint failed (%s)", type(exc).__name__)
-
-    @staticmethod
-    def _log_checkpoint_failure(future: Future[Any]) -> None:
-        """Done-callback of a worker save: class only (see ``_save_checkpoint_now``)."""
-        if not future.cancelled() and (exc := future.exception()) is not None:
-            logger.error("immediate checkpoint failed (%s)", type(exc).__name__)
-
-    def _failed_startup_checkpoint_saved(self, future: Future[Any]) -> None:
-        """Done-callback (worker thread): a save landed after the start-up one failed."""
-        loop = self._checkpoint_loop
-        if future.cancelled() or future.exception() is not None or loop is None:
-            return
-        try:
-            loop.call_soon_threadsafe(self._clear_failed_startup_checkpoint)
-        except RuntimeError:  # loop closed: shutting down
-            logger.warning("failed start-up checkpoint block not cleared: loop closed")
-
-    def _clear_failed_startup_checkpoint(self) -> None:
-        """Lift the block of the failed start-up checkpoint; the guard stays PAUSED."""
-        if not self._startup_checkpoint_failed:
-            return
-        self._startup_checkpoint_failed = False
-        self._cmd_channel.checkpoint_blocking = False
-        self._cmd_channel.owns_pause = False  # only an operator resume lifts it now
-        guard = self._guard
-        # The pause text must stay true: the checkpoint is saved, the resume is owed.
-        owed = self._startup_resume_owed
-        if owed and guard is not None and guard.set_pause_message(RESUME_OWED_MESSAGE):
-            self._status.error_message = RESUME_OWED_MESSAGE
-            self._status.updated_at = datetime.now(UTC)
-        self._retell_pause(released=CHECKPOINT_BLOCK_MESSAGE)
-
-    def _mirror_restored_halt(self) -> None:
-        """Carry the restored halt into the node status (both restore paths agree).
-
-        ``_restore_from_checkpoint`` writes it so every checkpoint taken before
-        ``_run_loop`` keeps the halt (H19); ``_run_loop`` re-asserts it when no guard
-        was built to own the state.
-        """
-        restored = self._restored_halt
-        if restored is None:
-            return
-        self._status.state = NodeState.HALTED
-        self._status.halt_reason = restored.reason
-        self._status.error_message = restored.message
-        self._status.updated_at = datetime.now(UTC)
-
-    def _restore_from_checkpoint(self) -> None:
-        """Restore the risk state (and halt) of the previous session.
-
-        The decision is :func:`vibe_quant.paper.lineage.resolve`: this trader's own
-        latest checkpoint, the newest row of another trader on the same account
-        (the risk source unless ``start_fresh``), the key rotation of the same venue
-        + env, the liquidation watch merge and the halt precedence, all from the
-        rows alone. Here the result is only applied: it fills the ``_restored_*``
-        wiring, mirrors a restored halt into the node status (so a checkpoint taken
-        before ``_run_loop`` keeps it, H19) and writes the one restore event. An
-        unreadable row fails closed (blank risk, ERROR halt, status HALTED) and
-        never raises.
-
-        Positions and orders come from NautilusTrader's venue reconciliation
-        (claimed via ``external_order_claims``); the checkpoint copy is only logged.
-        """
-        if self._persistence is None:
-            return
-        account = binance_account_id(self._config.binance)
-        inheritance = lineage.resolve(
-            self._persistence,
-            self._config.trader_id,
-            account,
-            start_fresh=self._config.start_fresh,
-            now=lambda: datetime.now(UTC),
-        )
-        self._restored_risk = inheritance.risk
-        self._restored_halt = inheritance.halt
-        self._risk_inherited_from = inheritance.risk_source
-        self._liquidation.restored_watch = inheritance.watch
-        self._liquidation.restored_watch_ms = inheritance.watch_ms
-        self._ownership = OwnershipLedger.restore(inheritance.ownership)
-        if inheritance.unreadable is not None:
-            # Resolve failed closed (R18/R19): HALTED status, and the failure event below.
-            assert inheritance.halt is not None
-            self._status.state = NodeState.HALTED
-            self._status.halt_reason = HaltReason.ERROR
-            self._status.error_message = inheritance.halt.message
-            self._status.updated_at = datetime.now(UTC)
-        elif inheritance.halt is not None:
-            self._mirror_restored_halt()
-        # Base order: the event (its sorted(positions/orders) can raise on a corrupt
-        # column) is built only AFTER risk, halt, watch and status are installed.
-        if inheritance.restore_event is not None:
-            self._journal.record(EventType.SIGNAL, inheritance.restore_event())
-        if inheritance.log_restored is not None:
-            inheritance.log_restored()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -3643,12 +3301,12 @@ class PaperTradingNode:
             self._journal.telegram = TelegramBot(telegram_config)
 
         # Persistence first: restore risk state before the guard is built.
-        self._persistence = StatePersistence(
+        self._checkpoints.persistence = StatePersistence(
             db_path=self._config.db_path,
             trader_id=self._config.trader_id,
             checkpoint_interval=self._config.state_persistence_interval,
         )
-        self._restore_from_checkpoint()
+        self._checkpoints.restore()
         self._commands = PaperCommandQueue(self._config.db_path)
         # jf7c3 J2: rows a previous process left 'running' can never reach an outcome, so
         # they are failed before this process claims anything - on the queue's own worker
@@ -3681,7 +3339,9 @@ class PaperTradingNode:
         # wi1m0(b) r3: a hung write keeps entries paused until it is saved (no trading
         # without crash persistence); its late save lifts only that block.
         await self._startup_step(
-            self._db_worker.run(self._persistence.save_checkpoint, self._capture_checkpoint()),
+            self._checkpoints.worker.run(
+                self._checkpoints.persistence.save_checkpoint, self._checkpoints.capture()
+            ),
             STARTUP_CHECKPOINT_STEP,
             None,
             blocks_entries=True,
@@ -3837,8 +3497,7 @@ class PaperTradingNode:
             return
         logger.error("start-up %s failed late (%s)", step, type(exc).__name__)
         # A later successful save clears the block (not the pause): the operator resumes.
-        self._startup_checkpoint_failed = True
-        self._checkpoint_loop = asyncio.get_running_loop()
+        self._checkpoints.note_startup_failure()
         self._cmd_channel.owns_pause = False
         guard = self._guard
         blocked = guard is not None and guard.guard_state != GuardState.RUNNING
@@ -3868,6 +3527,18 @@ class PaperTradingNode:
         except Exception as record_exc:
             logger.error("start-up failure alert failed (%s)", type(record_exc).__name__)
 
+    def _lift_checkpoint_block(self) -> None:
+        """Lift the block of the failed start-up checkpoint; the guard stays PAUSED."""
+        self._cmd_channel.checkpoint_blocking = False
+        self._cmd_channel.owns_pause = False  # only an operator resume lifts it now
+        guard = self._guard
+        # The pause text must stay true: the checkpoint is saved, the resume is owed.
+        owed = self._startup_resume_owed
+        if owed and guard is not None and guard.set_pause_message(RESUME_OWED_MESSAGE):
+            self._status.error_message = RESUME_OWED_MESSAGE
+            self._status.updated_at = datetime.now(UTC)
+        self._retell_pause(released=CHECKPOINT_BLOCK_MESSAGE)
+
     async def _run_loop(self) -> None:
         """Main event loop for paper trading.
 
@@ -3889,8 +3560,8 @@ class PaperTradingNode:
                 self._status.error_message = guard.message
             else:
                 self._status.halt_reason = None
-        elif self._restored_halt is not None:
-            self._mirror_restored_halt()
+        elif self._checkpoints.restored_halt is not None:
+            self._checkpoints.mirror_restored_halt()
         else:
             self._status.state = NodeState.RUNNING
         self._status.started_at = datetime.now(UTC)
@@ -3905,12 +3576,12 @@ class PaperTradingNode:
             },
         )
 
-        if self._persistence is not None:
+        if self._checkpoints.persistence is not None:
             # 1A: a routine save that succeeds also lifts a failed start-up checkpoint block.
-            await self._persistence.start_periodic_checkpointing(
-                self._capture_checkpoint,
-                self._db_worker.executor,
-                on_saved=self._clear_failed_startup_checkpoint,
+            await self._checkpoints.persistence.start_periodic_checkpointing(
+                self._checkpoints.capture,
+                self._checkpoints.worker.executor,
+                on_saved=self._checkpoints.clear_startup_failure,
             )
 
         self._control_task = asyncio.create_task(self._control_loop())
@@ -3999,24 +3670,6 @@ class PaperTradingNode:
         except Exception as exc:
             logger.error("kill-switch monitor stop failed (%s)", type(exc).__name__)
 
-    async def _final_checkpoint(self, persistence: StatePersistence) -> None:
-        """R19c: submit the final save and wait at most ``SHUTDOWN_CHECKPOINT_WAIT_S`` for it.
-
-        A hung store costs this wait, not the shutdown: the trading engine stops either way.
-        """
-        try:
-            future = self._db_worker.submit(persistence.save_checkpoint, self._capture_checkpoint())
-        except Exception as exc:
-            logger.error("final checkpoint not submitted (%s)", type(exc).__name__)
-            return
-        if not await wait_future(future, SHUTDOWN_CHECKPOINT_WAIT_S):
-            logger.error(
-                "final checkpoint not saved within %.0f s; continuing shutdown",
-                SHUTDOWN_CHECKPOINT_WAIT_S,
-            )
-        elif (final_exc := future.exception()) is not None:
-            logger.error("final checkpoint failed (%s)", type(final_exc).__name__)
-
     async def _close_store(
         self, worker: StoreWorker, close: Callable[[], None], label: str
     ) -> None:
@@ -4042,11 +3695,13 @@ class PaperTradingNode:
         checkpoint), then close the checkpoint store. Bounded; never raises."""
         try:
             if self._sync_own_orders():
-                await self._final_checkpoint(persistence)
+                await self._checkpoints.final(persistence)
         except Exception as exc:
             logger.error("paper stop fills not saved (%s); continuing shutdown", type(exc).__name__)
         try:
-            await self._close_store(self._db_worker, persistence.close, "paper checkpoint store")
+            await self._close_store(
+                self._checkpoints.worker, persistence.close, "paper checkpoint store"
+            )
         except Exception as exc:
             logger.error(
                 "paper checkpoint store shutdown failed (%s); continuing shutdown",
@@ -4124,13 +3779,13 @@ class PaperTradingNode:
         # R53: before the final checkpoint, so the watch state it captures is still there.
         await self._liquidation.stop()
 
-        persistence = self._persistence
+        persistence = self._checkpoints.persistence
         if persistence is not None:
             with contextlib.suppress(Exception):
                 await persistence.stop_periodic_checkpointing()
             # 18def66b680c20f8-4926: nothing before stop_async may raise past here.
             try:
-                await self._final_checkpoint(persistence)
+                await self._checkpoints.final(persistence)
             except Exception as exc:
                 logger.error(
                     "paper final checkpoint failed (%s); continuing shutdown",
@@ -4138,7 +3793,7 @@ class PaperTradingNode:
                 )
             # The store stays open until stop_async returned (R3: a close sent during the
             # stop fills there); nothing else saves after this point.
-            self._persistence = None
+            self._checkpoints.persistence = None
 
         # otrm3: like the R6 writer close below, a raising ``close()`` is caught and
         # logged class only, so the trading engine below is still stopped; class only

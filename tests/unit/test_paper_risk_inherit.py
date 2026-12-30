@@ -7,7 +7,7 @@ the trader's own checkpoint is never discarded, "start fresh" only skips the
 cross-session lookup.
 
 The DB-seed branches are one table over the node's restore edge
-(``PaperTradingNode._restore_from_checkpoint``, the seam of
+(``Checkpoints.restore``, the seam of
 ``test_paper_lineage_table``), so each branch costs a restore instead of a full node
 start; the full ``_initialize`` path keeps the tests whose outcome IS the start
 (account key written, start event, operator warnings) and the guard's re-trip.
@@ -154,14 +154,14 @@ def _restore_only(
     testnet: bool = True,
     start_fresh: bool = False,
 ) -> tuple[PaperTradingNode, list[tuple[Any, ...]]]:
-    """The node's restore edge alone: ``_restore_from_checkpoint``, no node start."""
+    """The node's restore edge alone: ``Checkpoints.restore``, no node start."""
     node, events = _node(seeded, trader=trader, testnet=testnet, start_fresh=start_fresh)
-    node._persistence = StatePersistence(seeded["db"], trader_id=trader)
+    node._checkpoints.persistence = StatePersistence(seeded["db"], trader_id=trader)
     try:
-        node._restore_from_checkpoint()
+        node._checkpoints.restore()
     finally:
-        node._persistence.close()
-        node._persistence = None
+        node._checkpoints.persistence.close()
+        node._checkpoints.persistence = None
     return node, events
 
 
@@ -511,15 +511,15 @@ def _check_restored(
     node: PaperTradingNode, events: list[tuple[Any, ...]], row: _RestoreRow
 ) -> None:
     if row.risk is None:
-        assert node._restored_risk is None, row.name
+        assert node._checkpoints.restored_risk is None, row.name
     else:
-        assert node._restored_risk is not None, row.name
-        restored = node._restored_risk.to_dict()
+        assert node._checkpoints.restored_risk is not None, row.name
+        restored = node._checkpoints.restored_risk.to_dict()
         assert {key: restored[key] for key in row.risk} == row.risk, row.name
     # the hint names ANOTHER trader; an own row carries its risk without one
     other = row.source if row.source not in (None, row.trader) else None
-    assert node._risk_inherited_from == other, row.name
-    halt = node._restored_halt
+    assert node._checkpoints.risk_inherited_from == other, row.name
+    halt = node._checkpoints.restored_halt
     assert (halt.reason if halt is not None else None) is row.halt, row.name
     assert node.status.halt_reason is row.halt, row.name
     expected_state = NodeState.HALTED if row.halt is not None else NodeState.INITIALIZING
@@ -586,8 +586,8 @@ async def test_every_checkpoint_carries_account(
     await node._initialize()
     assert _latest(seeded["db"], "PAPER-007").node_status["account"] == ACCOUNT_A
     _sql(seeded["db"], "DELETE FROM paper_trading_checkpoints")
-    node._save_checkpoint_now()
-    await node._db_worker.run(lambda: None)
+    node._checkpoints.save_now()
+    await node._checkpoints.worker.run(lambda: None)
     assert _latest(seeded["db"], "PAPER-007").node_status["account"] == ACCOUNT_A
     _sql(seeded["db"], "DELETE FROM paper_trading_checkpoints")
     await node._shutdown()
@@ -605,7 +605,7 @@ async def test_no_prior_session_starts_fresh_and_warns(
     with caplog.at_level(logging.WARNING):
         await node._initialize()
     try:
-        assert node._restored_risk is None
+        assert node._checkpoints.restored_risk is None
         assert _restores(events) == []
         warnings = [
             r.getMessage()
@@ -696,7 +696,7 @@ async def test_inherited_hwm_retrips_drawdown(
     try:
         guard = node._guard
         assert guard is not None
-        assert guard._risk is node._restored_risk
+        assert guard._risk is node._checkpoints.restored_risk
         venue_pass(node, monkeypatch)  # 68m53: entries open once the venue is verified
         portfolio = _wire_guard(monkeypatch, "8501")
         guard.evaluate_risk()
@@ -789,8 +789,8 @@ async def test_same_trader_other_environment_carries_nothing(
     with caplog.at_level(logging.WARNING):
         await node._initialize()
     try:
-        assert node._restored_risk is None
-        assert node._restored_halt is None
+        assert node._checkpoints.restored_risk is None
+        assert node._checkpoints.restored_halt is None
         assert node.status.state != NodeState.HALTED
         assert _restores(events) == []
         skipped = [r.getMessage() for r in caplog.records if "ignored" in r.getMessage()]
@@ -812,8 +812,8 @@ async def test_two_restarts_chain(
     first, _e1 = _node(seeded, trader="PAPER-008")
     await first._initialize()
     try:
-        assert first._restored_risk is not None
-        assert first._restored_risk.to_dict()["high_water_mark"] == "10600"
+        assert first._checkpoints.restored_risk is not None
+        assert first._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
         initial = _latest(seeded["db"], "PAPER-008").node_status
         assert initial["account"] == ACCOUNT_A
         risk = initial["risk"]
@@ -827,8 +827,8 @@ async def test_two_restarts_chain(
     again, events_again = _node(seeded, trader="PAPER-008")
     await again._initialize()
     try:
-        assert again._restored_risk is not None
-        assert again._restored_risk.to_dict()["high_water_mark"] == "10600"
+        assert again._checkpoints.restored_risk is not None
+        assert again._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
         assert _restores(events_again)[0]["risk_source_trader_id"] == "PAPER-008"
     finally:
         await again._shutdown()
@@ -836,8 +836,8 @@ async def test_two_restarts_chain(
     third, events_third = _node(seeded, trader="PAPER-009")
     await third._initialize()
     try:
-        assert third._restored_risk is not None
-        assert third._restored_risk.to_dict()["high_water_mark"] == "10600"
+        assert third._checkpoints.restored_risk is not None
+        assert third._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
         assert _restores(events_third)[0]["risk_source_trader_id"] == "PAPER-008"
     finally:
         await third._shutdown()
@@ -877,6 +877,6 @@ async def test_failure_checkpoint_then_new_session(
         assert second.status.error_message == (
             f"inherited from PAPER-008: checkpoint unreadable (ValueError); {LIMITS_NOTE}"
         )
-        assert second._restored_risk == RiskState()
+        assert second._checkpoints.restored_risk == RiskState()
     finally:
         await second._shutdown()

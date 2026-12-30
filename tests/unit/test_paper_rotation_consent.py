@@ -263,10 +263,10 @@ def _restore(
         )
     )
     persistence = StatePersistence(seeded["db"], trader_id=TRADER)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     fake = FakeJournal()
     use_journal(node, fake)
-    node._restore_from_checkpoint()
+    node._checkpoints.restore()
     events = [call[2] for call in fake.calls if call[0] == "write"]
     return node, events, persistence
 
@@ -291,11 +291,15 @@ def test_gate_and_restore_agree_on_risk_carry(
         assert (sources[0] if sources else None) == case.source
         if case.r36:
             assert gate == carried
-        halt = node._restored_halt.reason if node._restored_halt is not None else None
+        halt = (
+            node._checkpoints.restored_halt.reason
+            if node._checkpoints.restored_halt is not None
+            else None
+        )
         assert halt == case.halt
         if case.hwm is not None:
-            assert node._restored_risk is not None
-            assert node._restored_risk.to_dict()["high_water_mark"] == case.hwm
+            assert node._checkpoints.restored_risk is not None
+            assert node._checkpoints.restored_risk.to_dict()["high_water_mark"] == case.hwm
         if case.source is None:
             assert not carried
         if case.error_has is not None:
@@ -327,9 +331,9 @@ def test_testnet_start_ignores_live_rows(
             seeded, binance=BinanceTestnetConfig("old-key", "s", testnet=True)
         )
     try:
-        assert node._restored_halt is None
-        assert node._restored_risk is not None
-        assert node._restored_risk.to_dict()["high_water_mark"] == "10000"
+        assert node._checkpoints.restored_halt is None
+        assert node._checkpoints.restored_risk is not None
+        assert node._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10000"
         assert "key rotation" not in caplog.text
         sources = [e["risk_source_trader_id"] for e in events if e.get("action") == "restore"]
         assert sources == [TRADER]
@@ -374,10 +378,10 @@ async def test_rotate_back_survives_two_failed_restarts(
         assert latest.node_status["halt_reason"] == "manual"
         assert latest.node_status["risk"]["high_water_mark"] == "10600"
         if restart == 2:
-            assert node._restored_risk is not None
-            assert node._restored_risk.to_dict()["high_water_mark"] == "10600"
-            assert node._restored_halt is not None
-            assert node._restored_halt.reason is HaltReason.MANUAL
+            assert node._checkpoints.restored_risk is not None
+            assert node._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
+            assert node._checkpoints.restored_halt is not None
+            assert node._checkpoints.restored_halt.reason is HaltReason.MANUAL
 
     node3 = PaperTradingNode(config)
     await node3._initialize()
@@ -386,8 +390,8 @@ async def test_rotate_back_survives_two_failed_restarts(
         assert node3._guard is not None
         assert node3._guard.guard_state is GuardState.HALTED
         assert node3._guard.halt_reason is HaltReason.MANUAL
-        assert node3._restored_risk is not None
-        assert node3._restored_risk.to_dict()["high_water_mark"] == "10600"
+        assert node3._checkpoints.restored_risk is not None
+        assert node3._checkpoints.restored_risk.to_dict()["high_water_mark"] == "10600"
     finally:
         await node3._shutdown()
 

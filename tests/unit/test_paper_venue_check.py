@@ -315,7 +315,7 @@ async def test_latch_survives_checkpoint_recovery(
         node._startup_job_late(_late(OSError("disk I/O error")), STARTUP_CHECKPOINT_STEP)
         assert node._startup_resume_owed is True
 
-        node._clear_failed_startup_checkpoint()  # a later checkpoint saved
+        node._checkpoints.clear_startup_failure()  # a later checkpoint saved
         assert guard.message == RESUME_OWED_MESSAGE
         assert _shown(node) == f"{RESUME_OWED_MESSAGE} | {_M}"
 
@@ -1439,8 +1439,8 @@ async def test_pass_after_late_checkpoint_failure_needs_resume(
         assert guard.guard_state == GuardState.PAUSED, "not owned: no lift"
         assert node._cmd_channel.owns_pause is False
 
-        node._save_checkpoint_now()  # a routine save lands: only the resume is owed now
-        await _until(lambda: not node._startup_checkpoint_failed)
+        node._checkpoints.save_now()  # a routine save lands: only the resume is owed now
+        await _until(lambda: not node._checkpoints.startup_failed)
         assert node.resume()[0] is True
         assert guard.guard_state == GuardState.RUNNING
     finally:
@@ -4261,14 +4261,14 @@ async def test_latch_checkpoint_carries_the_frozen_state(
     alert's action line (the NO CONFIRMED STOP line whenever the alert has it); before
     the latch neither key exists."""
     async with _armed(monkeypatch, seeded) as (node, _trace):
-        assert "venue_hold" not in node._capture_checkpoint().node_status
+        assert "venue_hold" not in node._checkpoints.capture().node_status
         script = _Script(monkeypatch, node, _MATCH)
         script.positions = [[_prow("BTCUSDT", venue_btc)]]
         if venue_btc == "0":
             _bot_holds(node, {str(_BTC): Decimal(1)})
         await _settle(node, script)
 
-        status = node._capture_checkpoint().node_status
+        status = node._checkpoints.capture().node_status
         assert status["venue_hold"] == node._venue_hold() is not None
         assert status["venue_hold_action"] == action
         assert status["pid"] == os.getpid(), "P1-R5: the status API keys it to this process"

@@ -157,7 +157,7 @@ async def test_disjoint_chain_middle_session_alerts_the_untraded_gap_once(
         await watcher.poll_once()
         assert len(middle.events(EventType.LIQUIDATION)) == 1, "B watches the untraded BTC gap"
         assert len(middle.alerts.calls) == 1
-        status = middle.node._capture_checkpoint().node_status
+        status = middle.node._checkpoints.capture().node_status
     finally:
         await middle.node._shutdown()
     _write_checkpoint(
@@ -321,7 +321,7 @@ async def test_untraded_symbol_liquidation_is_reported_without_touching_strategy
         ]
         assert all(not spy.calls for spy in guard_spies.values()), guard_spies
         assert harness.events(EventType.ORDER) == []
-        assert harness.node._capture_checkpoint().node_status["liquidation_watch"] == {
+        assert harness.node._checkpoints.capture().node_status["liquidation_watch"] == {
             "cursors": {"ETHUSDT": 1_767_322_800_000, "BTCUSDT": 1_767_322_800_000},
             "seen": {},
         }

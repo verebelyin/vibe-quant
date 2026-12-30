@@ -770,7 +770,7 @@ async def test_restored_halt_resume_is_overridden_by_the_guard_at_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P12: a pre-guard resume of a restored halt reports success and clears the
-    status, but the guard is built from ``_restored_halt``: HALTED/MANUAL again in
+    status, but the guard is built from ``Checkpoints.restored_halt``: HALTED/MANUAL again in
     ``_run_loop``. The two instances are separate (D6), so the resume is not lost
     silently: it is simply re-decided by the guard."""
     _write_checkpoint(seeded["db"], _PRIOR_MANUAL)

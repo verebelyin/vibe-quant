@@ -61,8 +61,8 @@ def test_close_checkpoints_after_losing_streak_is_booked(
     node, trace = _trace_node(monkeypatch, seeded)
     guard = _close_guard(node, trace, losses=0)
     monkeypatch.setattr(
-        node,
-        "_save_checkpoint_now",
+        node._checkpoints,
+        "save_now",
         lambda: trace.calls.append(("checkpoint", guard._risk.consecutive_losses)),
     )
 
@@ -84,8 +84,8 @@ def test_winning_close_resets_streak_and_still_checkpoints(
     node, trace = _trace_node(monkeypatch, seeded)
     guard = _close_guard(node, trace, losses=3)
     monkeypatch.setattr(
-        node,
-        "_save_checkpoint_now",
+        node._checkpoints,
+        "save_now",
         lambda: trace.calls.append(("checkpoint", guard._risk.consecutive_losses)),
     )
 
@@ -103,7 +103,7 @@ def test_unguarded_close_does_not_checkpoint(
     """An unguarded close books no streak, so it must not trigger the checkpoint."""
     node, trace = _trace_node(monkeypatch, seeded)
     guard = _close_guard(node, trace, losses=0, guarded=False)
-    monkeypatch.setattr(node, "_save_checkpoint_now", lambda: trace.calls.append(("checkpoint",)))
+    monkeypatch.setattr(node._checkpoints, "save_now", lambda: trace.calls.append(("checkpoint",)))
 
     TradingGuard._on_position_event(guard, _Trip().closed)  # type: ignore[arg-type]
 
@@ -118,10 +118,10 @@ def test_checkpoint_row_holds_the_updated_streak(
     guard = _close_guard(node, trace, losses=0)
     trader_id = node._config.trader_id
     persistence = StatePersistence(seeded["db"], trader_id)
-    node._persistence = persistence
+    node._checkpoints.persistence = persistence
     monkeypatch.setattr(
-        node,
-        "_capture_checkpoint",
+        node._checkpoints,
+        "capture",
         lambda: StateCheckpoint(
             trader_id=trader_id,
             node_status={"consecutive_losses": guard._risk.consecutive_losses},
@@ -129,13 +129,13 @@ def test_checkpoint_row_holds_the_updated_streak(
     )
     try:
         TradingGuard._on_position_event(guard, _Trip().closed)  # type: ignore[arg-type]
-        assert node._db_worker.submit(lambda: None).result(5) is None
+        assert node._checkpoints.worker.submit(lambda: None).result(5) is None
 
         latest = persistence.load_latest_checkpoint()
         assert latest is not None
         assert latest.node_status["consecutive_losses"] == 1
     finally:
-        node._db_worker.begin_stop(persistence.close).result(5)
+        node._checkpoints.worker.begin_stop(persistence.close).result(5)
 
 
 class _ExplodingPersistence:
@@ -151,11 +151,11 @@ def test_failing_checkpoint_never_breaks_the_close(
     """A raising store is logged class-only and never escapes the guard callback."""
     node, trace = _trace_node(monkeypatch, seeded)
     guard = _close_guard(node, trace, losses=0)
-    node._persistence = _ExplodingPersistence()  # type: ignore[assignment]
+    node._checkpoints.persistence = _ExplodingPersistence()  # type: ignore[assignment]
 
     with caplog.at_level(logging.ERROR):
         TradingGuard._on_position_event(guard, _Trip().closed)  # type: ignore[arg-type]
-        assert node._db_worker.submit(lambda: None).result(5) is None
+        assert node._checkpoints.worker.submit(lambda: None).result(5) is None
 
     assert guard._risk.consecutive_losses == 1
     assert "immediate checkpoint failed (RuntimeError)" in caplog.text
