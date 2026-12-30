@@ -64,7 +64,8 @@ from tests.unit.test_paper_startup_and_estimate import _Engine
 from tests.unit.test_paper_startup_halt import _Guard, _remove_handlers
 from tests.unit.test_paper_startup_queued_halt import _enqueue, _fresh_kill_snapshot, _row
 from vibe_quant.alerts.telegram import TelegramBot, TelegramConfig
-from vibe_quant.paper.alert_text import hold_alert_text
+from vibe_quant.paper import alert_text
+from vibe_quant.paper.alert_text import hold_alert_text, hold_report
 from vibe_quant.paper.command_channel import (
     CHECKPOINT_BLOCK_MESSAGE,
     RESUME_OWED_MESSAGE,
@@ -3961,7 +3962,7 @@ async def test_hold_alert_once_per_episode(
         assert _guard(node).status()["hold_blocked"] == {"close_all": 2, "halt": 1}
 
         huge = "venue position " + ", ".join(f"ALT{i:03}USDT 1 != session 0" for i in range(400))
-        text = hold_alert_text(node._config.trader_id, node._guard, huge)[0]
+        text = hold_alert_text(node._config.trader_id, huge, hold_report(node._guard, None, None))
         assert len(text) <= _TELEGRAM_MAX
         assert "more; full text in status)" in text
         positions = (
@@ -4167,7 +4168,7 @@ async def test_hold_event_failure_is_logged_by_class_only(
         with caplog.at_level(logging.ERROR):
             result = node.close_all_positions()
             monkeypatch.setattr(_RunningGuard, "cache", property(broken))
-            text = hold_alert_text(node._config.trader_id, node._guard, _H)[0]
+            text = hold_alert_text(node._config.trader_id, _H, hold_report(node._guard, None, None))
 
         assert result.errors == [f"not sent (venue hold): {_H}"]
         assert text == _hold_text(
@@ -4276,6 +4277,28 @@ async def test_latch_checkpoint_carries_the_frozen_state(
         assert status["venue_hold"] == node._venue_hold() is not None
         assert status["venue_hold_action"] == action
         assert status["pid"] == os.getpid(), "P1-R5: the status API keys it to this process"
+
+
+async def test_failed_hold_alert_text_keeps_the_action_in_the_status(
+    seeded: dict[str, Any],  # noqa: F811
+    fake_tradingnode: type[_FakeTradingNode],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The HOLD alert cannot be worded: the operator still finds the NO STOP action in
+    the status, which is then the only place that names the unprotected position."""
+    async with _armed(monkeypatch, seeded) as (node, _trace):
+
+        def broken(*_args: Any, **_kwargs: Any) -> str:
+            raise RuntimeError("no text")
+
+        monkeypatch.setattr(alert_text, "bounded_alert_detail", broken)
+        script = _Script(monkeypatch, node, _MATCH)
+        script.positions = [[_prow("BTCUSDT", "0.010")]]
+        await _settle(node, script)
+
+        status = node._checkpoints.capture().node_status
+        assert status["venue_hold"] is not None
+        assert status["venue_hold_action"] == _protect("BTCUSDT long 0.010")
 
 
 def _limited(status: int, retry_after: str | None = None) -> tuple[object, object]:

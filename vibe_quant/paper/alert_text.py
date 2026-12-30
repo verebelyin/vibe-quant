@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from vibe_quant.paper.guard import HaltReason
-    from vibe_quant.paper.venue_config import VenuePosition
 
 #: Moved out of the node: keep its logger name, so an operator's log filter stays valid.
 logger = logging.getLogger("vibe_quant.paper.node")
@@ -456,23 +455,21 @@ def unreadable_action(unreadable: Sequence[str], session: Sequence[str]) -> str:
 
 def hold_alert_text(
     trader_id: str,
-    guard: Any,
     message: str,
-    venue: Mapping[str, Decimal] | None = None,
-    bot: Mapping[str, Decimal] | None = None,
-    unknown: Sequence[VenuePosition] = (),
-) -> tuple[str, str]:
+    report: tuple[str, dict[str, list[str]] | None],
+    *,
+    venue_read: bool = False,
+) -> str:
     """The one HOLD alert of a latch (R34): what disagrees, what is not sent and what
     may still execute, per position Binance vs the bot with its stop state (stop
-    resting / stop unconfirmed / NO STOP, B3), and the plain action. Returns
-    the text and the action with every name, which the status shows."""
-    positions, exposed_by = hold_report(guard, venue, bot, unknown)
+    resting / stop unconfirmed / NO STOP, B3), and the plain action. ``report`` is
+    :func:`hold_report`'s answer; ``venue_read``: the check read Binance's positions."""
+    positions, exposed_by = report
     source = (
         "Binance as read by the check that froze it"
-        if venue is not None
+        if venue_read
         else "Binance positions not read by this check"
     )
-    action = hold_action(exposed_by)  # every name: the status keeps all
 
     def compose(limit: int) -> str:
         return (
@@ -492,7 +489,7 @@ def hold_alert_text(
     while len(html.escape(text, quote=False)) > HOLD_ALERT_MAX_CHARS and limit > 120:
         limit = limit * 4 // 5
         text = compose(limit)
-    return text, action
+    return text
 
 
 __all__ = [

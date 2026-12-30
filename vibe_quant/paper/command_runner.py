@@ -1,7 +1,8 @@
 """Runs the operator commands queued for a paper session, and reports a failing queue.
 
 The commands (halt, kill, pause, resume, close_all) are claimed from the state DB on their own
-worker thread and executed on the event loop, in queue order. Every claimed row gets an outcome.
+worker thread and executed on the event loop, in queue order. A claimed row whose outcome could
+not be written stays ``running`` until the next start fails it (``fail_stale_running``).
 """
 
 from __future__ import annotations

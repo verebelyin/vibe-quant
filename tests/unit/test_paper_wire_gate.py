@@ -53,7 +53,12 @@ from tests.unit.test_audit_paper_node import _config
 from tests.unit.test_audit_paper_node import seeded as seeded  # noqa: F401  # fixture
 from tests.unit.test_paper_halt_restore import _count_flatten
 from vibe_quant.data.catalog import create_instrument
-from vibe_quant.paper.alert_text import halt_alert_text, hold_alert_text
+from vibe_quant.paper.alert_text import (
+    halt_alert_text,
+    hold_action,
+    hold_alert_text,
+    hold_report,
+)
 from vibe_quant.paper.config import ConfigurationError
 from vibe_quant.paper.guard import (
     GuardListener,
@@ -2198,7 +2203,9 @@ async def test_hold_alert_names_each_stop_state(
         live.held = H
         leg = _leg(live, state, leg_qty)
         reading = None if venue is None else {"BTCUSDT": Decimal(venue)}
-        text, status_action = hold_alert_text("PAPER-007", live.guard, H, reading)
+        report = hold_report(live.guard, reading, None)
+        text = hold_alert_text("PAPER-007", H, report, venue_read=reading is not None)
+        status_action = hold_action(report[1])
 
     assert leg.status == status
     assert live.transport.writes() == []

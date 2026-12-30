@@ -2363,8 +2363,12 @@ class PaperTradingNode:
             self._entry_pause.block(message)
             self._entry_pause.retell()
             try:
-                text, self._hold_action = hold_alert_text(
-                    self._config.trader_id, self._guard, message, venue, bot, unknown
+                report = hold_report(self._guard, venue, bot, unknown)
+                # Before the text: the status names an unprotected position (every name)
+                # even when the alert cannot be worded.
+                self._hold_action = hold_action(report[1])
+                text = hold_alert_text(
+                    self._config.trader_id, message, report, venue_read=venue is not None
                 )
                 self._journal.record(
                     EventType.RISK_CHECK,
